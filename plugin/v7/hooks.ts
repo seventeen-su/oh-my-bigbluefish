@@ -340,6 +340,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         400,
         captured => { notice = captured },
         session.recentT1EntityIds(context.sessionId),
+        { tool: [name, argumentsText].filter(part => part.length > 0).join(' ') },
       )
       // 预取可能被丢弃（报错时重新查、本步已有 T1、工具取消）：不在这里登记 receipt，
       // 只有 post-execute 真正把 text 挂到 additionalContexts 时才登记。
@@ -442,6 +443,10 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             400,
             notice => { generatedNotice = notice },
             session.recentT1EntityIds(sessionId),
+            {
+              ...(failed && resultText.length > 0 ? { error: resultText } : {}),
+              tool: [name, argumentsText].filter(part => part.length > 0).join(' '),
+            },
           ),
           1_500,
         ) ?? ''
@@ -538,10 +543,11 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
           config.residentBudget,
           () => store.stats(),
           notice => session.rememberInjection(sessionId, notice),
-          () => store.preferenceSummaries?.(5) ?? Promise.resolve([]),
+          limit => store.preferenceSummaries?.(limit) ?? Promise.resolve([]),
           // T0 优先读投影看板（两块看板各一条 SQL + 一条新鲜度 SQL）；投影未启动
           // （DB 未就绪/启动失败）时保持旧的 engine/stats 路径，行为与没有读模型前一致。
           deps.boards(),
+          { ...(session.currentTaskId(sessionId) === undefined ? {} : { taskId: session.currentTaskId(sessionId) }) },
         ),
         1_500,
       )
@@ -617,6 +623,11 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             // 先捕获 notice：宿主 reject 的 step 不会追加消息，那时不该登记 receipt/采用等待。
             captured => { notice = captured },
             session.recentT1EntityIds(sessionId),
+            {
+              ...(userText === undefined ? {} : { intent: userText }),
+              ...(failedNow && toolText !== undefined ? { error: toolText } : {}),
+              ...(toolText !== undefined && !failedNow ? { context: toolText } : {}),
+            },
           ),
           1_500,
         ) ?? ''

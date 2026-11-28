@@ -891,7 +891,7 @@ describe('v7 plugin entry', () => {
     dispose()
   })
 
-  it('compaction 事件在下一步强制 T1，不依赖回忆意图', async () => {
+  it('compaction 事件先写检查点；无强相关时 T1 返回空不注入', async () => {
     const host = fakeHost()
     const dispose = apply(host.ctx, {
       databaseUrl: TEST_DATABASE_URL,
@@ -904,7 +904,7 @@ describe('v7 plugin entry', () => {
       kind: 'memory',
       category: 'fact',
       scope: 'project',
-      attrs: { title: '压缩后重建记忆', body: 'compaction probe' },
+      attrs: { title: '压缩后重建记忆 docs/compaction.md', body: 'compaction probe ENOENT docs/compaction.md' },
     }, exec)
     expect(remembered?.ok).toBe(true)
 
@@ -913,7 +913,7 @@ describe('v7 plugin entry', () => {
     // 事件文本与记忆标题共享全文词，但没有回忆意图/强信号：只有 pendingT1 能触发召回。
     event?.(
       { id: 'compaction-session', header: { cwd: PROJECT } },
-      { type: 'compaction/start', seq: 1, data: { summary: '压缩后重建记忆' } },
+      { type: 'compaction/start', seq: 1, data: { summary: '压缩后重建记忆 docs/compaction.md ENOENT' } },
     )
 
     const preStep = host.listeners.get('agent/pre-step')
@@ -926,9 +926,9 @@ describe('v7 plugin entry', () => {
       },
       async () => ({ kind: 'enter', messages: [] }),
     )
-    // T1 走 pre-step 的 decision.messages（producer-owned user message）。
-    expect(t1Messages(first)).toHaveLength(1)
-    expect(t1TextOf(first)).toContain('[OMB 事件召回]')
+    // compaction 触发召回，但绝对相关性不达标时允许空结果；不得注入 header/空壳。
+    expect(t1Messages(first)).toHaveLength(0)
+    expect(t1TextOf(first)).not.toContain('[OMB 事件召回]')
     // 压缩前/压缩时的强检查点：要求把未写结论/错误/版本先落库；DSH 没有 pre-compaction 钩子，
     // 所以最早可观察点是 compaction/start，检查点保留到这次 pre-step。
     expect(checkpointText(host, 'compaction-session')).toContain('[OMB 记忆检查点｜压缩前]')
@@ -2286,3 +2286,5 @@ describe('v7 plugin entry', () => {
     dispose()
   })
 })
+
+
