@@ -221,6 +221,7 @@ describe('T0/T1 逐实体 receipt（真实 PostgreSQL）', () => {
         state: 'kept',
         blockId: 'resident:states',
         title: '逐实体进行中状态',
+        updatedAt: expect.any(String),
       },
     ]))
     expect(keptEntityIds(receipt)).toEqual(expect.arrayContaining([preferenceId, stateId]))

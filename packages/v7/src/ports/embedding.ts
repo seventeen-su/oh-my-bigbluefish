@@ -18,4 +18,14 @@ export interface Embedder {
   readonly dims: number
   available(): Promise<boolean>
   embed(texts: readonly string[]): Promise<number[][]>
+  /**
+   * 查询侧编码（可选）：检索模型常有「查询/文档非对称」口径，例如
+   * bge-small-zh-v1.5 要求查询前加推荐指令前缀、文档侧不加。
+   *
+   * 语义约束：
+   * - **只用于查询**；写入/文档向量必须继续走 `embed()`，否则库里的向量与查询侧不同源；
+   * - 未实现时调用方必须回退到 `embed()`（旧 fake/实现保持兼容）；
+   * - 返回的向量维度仍必须等于 `dims`，不可用时与 `embed()` 一样抛错，不返回零向量。
+   */
+  embedQuery?(texts: readonly string[]): Promise<number[][]>
 }

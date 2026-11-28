@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { OmbFailure } from '../../../../packages/v7/src/domain/errors.js'
 import {
+  BGE_QUERY_INSTRUCTION,
   OnnxEmbedder,
+  bgeQueryText,
   resolveModelDir,
   VOCAB_FILE,
 } from '../../../../packages/v7/src/adapters/embedding/onnx.js'
@@ -387,5 +389,28 @@ describe('OnnxEmbedder 推理路径（假运行时）', () => {
     expect(() => new OnnxEmbedder({ threads: -1 })).toThrow(RangeError)
     expect(() => new OnnxEmbedder({ maxLength: 1 })).toThrow(RangeError)
     expect(() => new OnnxEmbedder({ maxLength: 513 })).toThrow(RangeError)
+  })
+
+  it('给定查询文本当 bgeQueryText 则加检索指令，空文本不把前缀当成有内容', () => {
+    expect(bgeQueryText('部署回滚怎么办')).toBe(`${BGE_QUERY_INSTRUCTION}部署回滚怎么办`)
+    expect(bgeQueryText('')).toBe('')
+    expect(bgeQueryText('   ')).toBe('   ')
+  })
+
+  it('给定查询侧编码当 embedQuery 则输入比文档侧多出指令 token，而 embed 保持不变', async () => {
+    const dir = tempModelDir('bge-query')
+    const events = newEvents()
+    const embedder = new OnnxEmbedder({ modelDir: dir, loadRuntime: async () => fakeRuntime(events) })
+
+    await embedder.embed(['你好'])
+    const documentSeq = events.runs.at(-1)?.seq ?? 0
+    await embedder.embedQuery(['你好'])
+    const querySeq = events.runs.at(-1)?.seq ?? 0
+    await embedder.embed(['你好'])
+    const documentAgainSeq = events.runs.at(-1)?.seq ?? 0
+
+    expect(querySeq).toBeGreaterThan(documentSeq)
+    expect(documentAgainSeq).toBe(documentSeq)
+    await embedder.close()
   })
 })

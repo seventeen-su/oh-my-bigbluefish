@@ -19,8 +19,36 @@ export interface TimeWindow {
   readonly to: string
 }
 
+/**
+ * T1 事件召回的**聚焦查询**：由宿主（hooks）把一步里的不同信号分开传入，
+ * 不再拼成一个「最近两轮 + 工具输出 + 标识符」的大 blob。
+ *
+ * 编译器据此生成不同查询：
+ * - 全文/触发更信 `error`/`tool`（错误码、路径、标识符是精确信号）；
+ * - 向量只吃 `intent`/`context`（自然语言语义），不把工具输出与路径混进语义查询；
+ * - `intent` 还决定时间窗解析（“昨天/最近 3 天”等词通常出现在用户请求里）。
+ *
+ * 所有字段可选且会去空白/截断；全部缺省时回退到 `RecallRequest.query`，
+ * 旧调用方（T2 工具、T0、测试）不需要改。
+ */
+export interface RecallQueryFocus {
+  /** 用户当前请求/意图（自然语言）。 */
+  readonly intent?: string
+  /** 当前工具的错误文本或失败输出（错误码/路径/堆栈首行）。 */
+  readonly error?: string
+  /** 当前工具名与参数（路径、标识符），只在没有错误文本时作为全文聚焦的补充。 */
+  readonly tool?: string
+  /** 短上下文（例如上一条用户消息）；只在 intent 缺省时兜底语义查询，不拼进全文查询。 */
+  readonly context?: string
+}
+
 export interface RecallRequest {
   readonly query: string
+  /**
+   * 聚焦查询（T1 用）。提供后 fulltext/vector/trigger/single_char 各自使用
+   * 不同聚焦文本；不提供时全部退回 `query`（旧调用方语义不变）。
+   */
+  readonly focus?: RecallQueryFocus
   readonly scenario?: RecallScenario
   /** 缺省 'both'：链接与思维链成员都做图扩展；显式 `channels` 时缺省 'none'。 */
   readonly expand?: ExpansionMode
@@ -83,8 +111,10 @@ export type EmptyReasonCode =
   | 'no-stage-one-hits'
   | 'all-channels-failed'
   | 'below-threshold'
+  | 'no-absolute-evidence'
   | 'filtered-out'
   | 'summaries-failed'
+  | 'deadline'
 
 export interface EmptyReason {
   readonly code: EmptyReasonCode
@@ -101,6 +131,10 @@ export interface RecallHit {
   readonly status?: StateStatus
   readonly scope: Scope
   readonly updatedAt: string
+  /** 实体事件时间（状态机等）；T0 任务筛选用它判断“最近状态”，缺省用 updatedAt。 */
+  readonly eventTime?: string
+  /** 状态机/聚合键（`attrs.taskId` 或 `attrs.goalId`）；T0 据此排除其它任务的旧状态。 */
+  readonly taskId?: string
   /** 内容真值状态：active 之外的命中只在历史检索里出现，必须标明「不是当前有效」。 */
   readonly lifecycle: EntityLifecycle
   /** 被取代的时间与取代者（历史条目标记）。 */
@@ -148,6 +182,8 @@ export interface RecallResult {
   /** 本机耗时；仅用于基准与诊断，不参与排序。 */
   readonly timings?: {
     readonly stageOneMs: number
+    /** 后处理（摘要/富化/审计/访问计数）耗时；超预算时这些步骤被跳过或取消。 */
+    readonly postMs?: number
     readonly totalMs: number
   }
 }

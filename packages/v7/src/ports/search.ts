@@ -85,6 +85,11 @@ export interface EntitySummary {
   readonly validTo?: string
   /** 实体事件时间（ISO 8601）；只有带 time 属性的实体（状态机等）才有，缺省表示未知。 */
   readonly eventTime?: string
+  /**
+   * 任务的收敛键（`attrs.taskId`，其次 `attrs.goalId`）：T0 用它把其它任务的旧状态排除，
+   * 只保留「当前任务」的状态。缺省表示该实体没有任务归属，按最近状态窗口处理。
+   */
+  readonly taskId?: string
   readonly updatedAt: string
   readonly historyCount: number
   readonly score?: number

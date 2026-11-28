@@ -34,6 +34,17 @@ export const BGE_MODEL = 'bge-small-zh-v1.5'
 export const BGE_DIMS = 512
 /** 默认模型目录名：`<仓库根>/models/bge-small-zh-v1.5/`。 */
 export const BGE_MODEL_DIR = 'bge-small-zh-v1.5'
+/**
+ * BGE 推荐查询指令前缀（官方模型卡给中文检索任务的口径）。
+ *
+ * 非对称检索：只在**查询侧**加；文档/写入侧保持原文（`deriveSearchText`），
+ * 否则库内向量与查询向量不同源，cosine 不可比。
+ */
+export const BGE_QUERY_INSTRUCTION = '为这个句子生成表示以用于检索相关文章：'
+/** 查询文本 → 带检索指令的模型输入；空文本保持空串（不把前缀当成有内容的查询）。 */
+export function bgeQueryText(text: string, instruction: string = BGE_QUERY_INSTRUCTION): string {
+  return text.trim().length === 0 ? text : `${instruction}${text}`
+}
 /** 词表文件名（BERT WordPiece；行号即 token id）。 */
 export const VOCAB_FILE = 'vocab.txt'
 /** 环境变量：显式指定模型目录（**一旦设置即权威**，解析失败不再回退其他候选）。 */
@@ -280,6 +291,15 @@ export class OnnxEmbedder implements Embedder {
         retryable: true,
       })
     }
+  }
+
+  /**
+   * 查询侧编码：加 BGE 推荐检索指令前缀后走同一条前向。
+   *
+   * 只允许检索路径用它；写入/文档向量必须用 `embed()`，否则两侧不同源。
+   */
+  async embedQuery(texts: readonly string[]): Promise<number[][]> {
+    return this.embed(texts.map(text => bgeQueryText(text)))
   }
 
   /** 释放原生会话（幂等；之后 `available()` 为 false、`embed()` 抛不可用）。 */

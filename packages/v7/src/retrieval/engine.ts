@@ -13,6 +13,7 @@ import {
 } from './compiler.js'
 import type { RetrievalConfig } from './config.js'
 import { DEFAULT_RETRIEVAL_CONFIG } from './config.js'
+import { createDeadline, runWithinDeadline, type Deadline } from './deadline.js'
 import { explainEmpty, explainFiltered, explainHit, type WhyNot } from './explain.js'
 import { collectSeeds, type ChainInfo, type SeedSet } from './expand.js'
 import { applyExpansions, fuseStageOne, sortChannels, type FusionCandidate } from './fuse.js'
@@ -35,7 +36,14 @@ export interface RecallEngineDeps {
   readonly clock: Clock
   /** 审计配置；缺省用 DEFAULT_RETRIEVAL_CONFIG。 */
   readonly config?: RetrievalConfig
-  /** 阶段一 + 阶段二扩展的总预算（ms）；缺省 DEFAULT_STAGE_ONE_BUDGET_MS。 */
+  /**
+   * 整条召回管线的总预算（ms）；缺省 DEFAULT_RECALL_BUDGET_MS（1500）。
+   * summaries/priorFeatures/recall_event/markAccessed 都只能用这块预算的剩余部分。
+   */
+  readonly totalBudgetMs?: number
+  /** 后处理保留预算（ms）；缺省 DEFAULT_POST_PROCESS_RESERVE_MS（300）。 */
+  readonly postReserveMs?: number
+  /** 阶段一 + 阶段二扩展的预算覆盖（ms）；缺省 = 总预算 − 后处理保留。 */
   readonly stageOneBudgetMs?: number
   /** 单个 provider 超时（ms）；缺省 DEFAULT_PROVIDER_TIMEOUT_MS。 */
   readonly providerTimeoutMs?: number
@@ -77,6 +85,12 @@ interface TimeWindowBounds {
 }
 
 const MAX_CHAIN_SIBLINGS = 12
+/** 通道失败审计最多占用的预算：它是审计写入，不能挤掉/拖垮后面的召回后处理。 */
+const CHANNEL_AUDIT_MAX_MS = 100
+/** 后处理写步骤（recall_event / markAccessed）至少需要的剩余预算；不够就不启动。 */
+const MIN_POST_WRITE_MS = 25
+/** 后处理读步骤（summaries / priorFeatures / 同组标题）至少需要的剩余预算。 */
+const MIN_POST_READ_MS = 5
 
 function resolveNowIso(request: RecallRequest, clock: Clock): string {
   if (request.now !== undefined) {
@@ -103,6 +117,15 @@ function withinTimeWindow(bounds: TimeWindowBounds, eventTime: string | undefine
 
 function boundsOf(window: TimeWindow): TimeWindowBounds {
   return { fromMs: Date.parse(window.from), toMs: Date.parse(window.to) }
+}
+
+/**
+ * 后处理失败是不是「预算用尽」导致的：适配器的服务端取消（statement_timeout）
+ * 与 deadline race 都会表现为异常，但语义必须是 deadline 而不是 summaries-failed。
+ */
+function looksLikeTimeout(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /statement timeout|canceling statement|deadline|timeout/i.test(message)
 }
 
 /** 重排先验只需要请求里的少量字段；从计划重建一个只读视图，避免把原 request 透传进来。 */
@@ -204,6 +227,8 @@ export class RecallEngine {
   private readonly store: Store
   private readonly embedder: Embedder
   private readonly clock: Clock
+  private readonly totalBudgetMs: number | undefined
+  private readonly postReserveMs: number | undefined
   private readonly stageOneBudgetMs: number | undefined
   private readonly providerTimeoutMs: number | undefined
   /** 存储缺少批量富化能力只提示一次，不让每次召回都刷同一条 warning。 */
@@ -214,6 +239,8 @@ export class RecallEngine {
     this.embedder = deps.embedder
     this.clock = deps.clock
     this.config = deps.config ?? DEFAULT_RETRIEVAL_CONFIG
+    this.totalBudgetMs = deps.totalBudgetMs
+    this.postReserveMs = deps.postReserveMs
     this.stageOneBudgetMs = deps.stageOneBudgetMs
     this.providerTimeoutMs = deps.providerTimeoutMs
   }
@@ -224,7 +251,9 @@ export class RecallEngine {
       config: this.config,
       now: resolveNowIso(request, this.clock),
       executionAnchorMs: this.executionAnchorMs(),
-      ...(this.stageOneBudgetMs === undefined ? {} : { budgetMs: this.stageOneBudgetMs }),
+      ...(this.totalBudgetMs === undefined ? {} : { totalBudgetMs: this.totalBudgetMs }),
+      ...(this.postReserveMs === undefined ? {} : { postReserveMs: this.postReserveMs }),
+      ...(this.stageOneBudgetMs === undefined ? {} : { retrievalBudgetMs: this.stageOneBudgetMs }),
       ...(this.providerTimeoutMs === undefined ? {} : { providerTimeoutMs: this.providerTimeoutMs }),
     })
   }
@@ -265,6 +294,8 @@ export class RecallEngine {
     const plan = input.plan
     const scenario = this.config.scenarios[plan.scenario]
     const startedAt = performance.now()
+    // 总 deadline 从进入 execute 的这一刻开始：编译/参数校验之后的所有步骤共用它。
+    const deadline = createDeadline(plan.deadline.ms, startedAt)
     const warnings: string[] = []
     if (plan.configVersion !== this.config.version) {
       warnings.push(`plan 由检索配置 ${plan.configVersion} 编译，当前配置 ${this.config.version}：融合/门控按当前配置计算。`)
@@ -278,8 +309,8 @@ export class RecallEngine {
     const stageOneMs = performance.now() - startedAt
     warnings.push(...stageOne.warnings)
     const stageOneHitCount = [...stageOne.hitsByChannel.values()].reduce((sum, hits) => sum + hits.length, 0)
-    // RET-08：通道失败/降级证据在返回前尽力落库；写失败不阻塞召回，只降级为 warning。
-    await this.recordChannelFailures(input, stageOne, warnings)
+    // RET-08：通道失败/降级证据尽力落库；审计写入单独限额，不能占用后处理的全部剩余预算。
+    await this.recordChannelFailures(input, stageOne, warnings, deadline)
 
     // 计划是权威：种子数按 plan.budget.seeds 取（重放一份旧计划时不能悄悄用当前配置的 seedLimit）。
     const seedConfig: RetrievalConfig = plan.budget.seeds === this.config.seedLimit
@@ -305,19 +336,30 @@ export class RecallEngine {
       }
     }
     // 门控阈值以计划为权威：重放一份历史计划时不能悄悄换用当前配置的门控。
+    // 显式 channels（T0 状态看板）是结构查询：跳过语义绝对证据，但保留原始分/相对门控。
     const gate = gateCandidates([...candidates.values()], {
       ...this.config,
       fusedFloor: plan.thresholds.fusedFloor,
       fusionGate: plan.thresholds.fusionGate,
+      absoluteGate: plan.thresholds.absoluteGate,
+    }, {
+      structural: plan.channels !== undefined,
+      // 查询里带“昨天/最近 N 天”等相对时间词：纯时间查询允许 time 通道作为结构证据。
+      timeStructural: plan.time.queryDerived === true,
     })
     // 有结果时 below 统计不会进 emptyReason；用一条 warning 保证门控淘汰不静默。
     if (gate.passed.length > 0 && gate.rejected.length > 0) {
       warnings.push(
         `门控淘汰 ${gate.rejected.length} 条候选（belowRaw=${gate.belowRaw}，belowFused=${gate.belowFused}，`
-        + `belowRelative=${gate.belowRelative}，noConsensus=${gate.belowConsensus}）：证据不足的不进入结果。`,
+        + `belowRelative=${gate.belowRelative}，noConsensus=${gate.belowConsensus}，noAbsolute=${gate.belowAbsolute}）：`
+        + '证据不足的不进入结果。',
       )
     }
 
+    const timingsNow = (): RecallResult['timings'] => {
+      const totalMs = performance.now() - startedAt
+      return { stageOneMs, postMs: Math.max(0, totalMs - stageOneMs), totalMs }
+    }
     const empty = (reason: EmptyReason): RecallResult => ({
       traceId: input.traceId,
       configVersion: this.config.version,
@@ -329,8 +371,22 @@ export class RecallEngine {
       channels: stageOne.reports,
       expansion: expansionStats,
       warnings: [...warnings],
-      timings: { stageOneMs, totalMs: performance.now() - startedAt },
+      timings: timingsNow(),
     })
+    /** 总预算在某个后处理步骤用尽：空结果必须能解释「不是没相关，而是没算完」。 */
+    const deadlineEmpty = (stage: string): RecallResult => {
+      warnings.push(`召回总预算 ${plan.deadline.ms}ms 用尽（${stage}）：返回空结果，不返回不完整命中。`)
+      return empty(explainEmpty({
+        query: plan.query,
+        stageOneHitCount,
+        reports: stageOne.reports,
+        gate,
+        filteredOut: 0,
+        summariesFailed: false,
+        filteredReasons: [],
+        deadlineExceeded: stage,
+      }))
+    }
 
     if (gate.passed.length === 0) {
       return empty(explainEmpty({
@@ -346,10 +402,20 @@ export class RecallEngine {
 
     const summaryMap = new Map<string, EntitySummary>()
     let summariesFailed = false
+    const summaryIds = gate.passed.map(candidate => candidate.entityId)
+    if (deadline.remainingMs() < MIN_POST_READ_MS) return deadlineEmpty('实体摘要读取')
     try {
-      const summaries = await this.store.summaries(gate.passed.map(candidate => candidate.entityId))
-      for (const summary of summaries) summaryMap.set(summary.id, summary)
+      const step = await runWithinDeadline(deadline, '实体摘要读取', timeoutMs => this.store.summaries(summaryIds, timeoutMs))
+      if (step.status === 'deadline') {
+        warnings.push(step.message)
+        return deadlineEmpty('实体摘要读取')
+      }
+      for (const summary of step.value) summaryMap.set(summary.id, summary)
     } catch (error) {
+      if (looksLikeTimeout(error) || deadline.remainingMs() < MIN_POST_READ_MS) {
+        warnings.push(`读取实体摘要超出剩余预算：${toOmbError(error).message}`)
+        return deadlineEmpty('实体摘要读取')
+      }
       summariesFailed = true
       warnings.push(`读取实体摘要失败：${toOmbError(error).message}`)
     }
@@ -469,7 +535,7 @@ export class RecallEngine {
     // 富化窗口 ≥ 计划限制：返回的每一条都拿到实体级证据，截断位置不再是“谁被富化”的依据。
     const enrichWindow = Math.max(0, Math.min(prelim.length, Math.max(this.config.rerankEnrichTopK, plan.limit)))
     const enrichIds = prelim.slice(0, enrichWindow).map(item => item.candidate.entityId)
-    const featuresById = await this.priorFeaturesOf(enrichIds, warnings)
+    const featuresById = await this.priorFeaturesOf(enrichIds, warnings, deadline)
     const scored = prelim.map((item, index) => {
       if (index >= enrichWindow) return item
       const features = featuresById.get(item.candidate.entityId)
@@ -487,14 +553,26 @@ export class RecallEngine {
     for (const item of selected) collectSiblingIds(item.candidate.entityId, expansion.chains, siblingIds)
     const missingSiblingIds = [...siblingIds].filter(id => !summaryMap.has(id)).sort()
     if (missingSiblingIds.length > 0) {
-      try {
-        const summaries = await this.store.summaries(missingSiblingIds)
-        for (const summary of summaries) {
-          summaryMap.set(summary.id, summary)
-          if (summary.title !== undefined) titles.set(summary.id, summary.title)
+      if (deadline.remainingMs() < MIN_POST_READ_MS) {
+        warnings.push('思维链同组标题读取跳过：召回总预算已用尽（同组标题为空，不影响命中）')
+      } else {
+        try {
+          const step = await runWithinDeadline(
+            deadline,
+            '思维链同组标题读取',
+            timeoutMs => this.store.summaries(missingSiblingIds, timeoutMs),
+          )
+          if (step.status === 'deadline') {
+            warnings.push(`${step.message}（同组标题为空，不影响命中）`)
+          } else {
+            for (const summary of step.value) {
+              summaryMap.set(summary.id, summary)
+              if (summary.title !== undefined) titles.set(summary.id, summary.title)
+            }
+          }
+        } catch (error) {
+          warnings.push(`读取思维链同组标题失败：${toOmbError(error).message}`)
         }
-      } catch (error) {
-        warnings.push(`读取思维链同组标题失败：${toOmbError(error).message}`)
       }
     }
 
@@ -515,6 +593,8 @@ export class RecallEngine {
         ...(item.summary.status === undefined ? {} : { status: item.summary.status }),
         scope: item.summary.scope,
         updatedAt: item.summary.updatedAt,
+        ...(item.summary.eventTime === undefined ? {} : { eventTime: item.summary.eventTime }),
+        ...(item.summary.taskId === undefined ? {} : { taskId: item.summary.taskId }),
         lifecycle: item.summary.lifecycle,
         ...(item.summary.supersededAt === undefined ? {} : { supersededAt: item.summary.supersededAt }),
         ...(item.summary.supersededBy === undefined ? {} : { supersededBy: item.summary.supersededBy }),
@@ -532,10 +612,10 @@ export class RecallEngine {
       }
     })
 
-    await this.recordRecall(input, hits, warnings)
+    await this.recordRecall(input, hits, warnings, deadline)
     // 访问计数只记当前有效条目：历史条目的访问不该反过来影响当前重排/遗忘。
     const currentHits = hits.filter(hit => hit.lifecycle === 'active').map(hit => hit.entityId)
-    if (currentHits.length > 0) await this.store.markAccessed?.(currentHits).catch(() => {})
+    if (currentHits.length > 0) await this.markAccessed(currentHits, warnings, deadline)
 
     return {
       traceId: input.traceId,
@@ -547,7 +627,7 @@ export class RecallEngine {
       channels: stageOne.reports,
       expansion: expansionStats,
       warnings,
-      timings: { stageOneMs, totalMs: performance.now() - startedAt },
+      timings: timingsNow(),
     }
   }
 
@@ -582,6 +662,7 @@ export class RecallEngine {
   private async priorFeaturesOf(
     ids: readonly string[],
     warnings: string[],
+    deadline: Deadline,
   ): Promise<Map<string, EntityPriorFeatures>> {
     const features = new Map<string, EntityPriorFeatures>()
     if (ids.length === 0) return features
@@ -592,9 +673,23 @@ export class RecallEngine {
       }
       return features
     }
+    if (deadline.remainingMs() < MIN_POST_READ_MS) {
+      warnings.push('批量富化跳过：召回总预算已用尽（未富化候选按中性先验处理，命中仍有效）')
+      return features
+    }
     try {
-      for (const item of await this.store.priorFeatures(ids)) features.set(item.entityId, item)
+      const read = this.store.priorFeatures.bind(this.store)
+      const step = await runWithinDeadline(deadline, '批量富化', timeoutMs => read(ids, timeoutMs))
+      if (step.status === 'deadline') {
+        warnings.push(`${step.message}（召回总预算不足；未富化候选按中性先验处理，命中仍有效）`)
+        return features
+      }
+      for (const item of step.value) features.set(item.entityId, item)
     } catch (error) {
+      if (looksLikeTimeout(error) || deadline.remainingMs() < MIN_POST_READ_MS) {
+        warnings.push(`批量富化超出剩余预算（未富化候选按中性先验处理）：${toOmbError(error).message}`)
+        return features
+      }
       warnings.push(`批量富化失败（未富化候选按中性先验处理）：${toOmbError(error).message}`)
       return features
     }
@@ -616,6 +711,7 @@ export class RecallEngine {
     execution: RecallExecution,
     stageOne: StageOneOutcome,
     warnings: string[],
+    deadline: Deadline,
   ): Promise<void> {
     const record = this.store.recordRecallChannelErrors
     if (record === undefined) return
@@ -650,10 +746,25 @@ export class RecallEngine {
       })
     }
     if (entries.length === 0) return
+    // 审计写入单独限时：它是证据，不是召回前置条件，不能挤掉摘要/富化预算。
+    if (deadline.remainingMs() < MIN_POST_WRITE_MS) {
+      warnings.push('通道错误审计写入跳过：召回总预算已用尽（错误证据仍保留在 channelErrors/warnings）。')
+      return
+    }
+    const auditBudget = createDeadline(
+      Math.min(Math.max(0, deadline.remainingMs()), CHANNEL_AUDIT_MAX_MS),
+    )
     try {
-      await record.call(this.store, entries)
+      const step = await runWithinDeadline(auditBudget, '通道错误审计', timeoutMs => record.call(this.store, entries, timeoutMs))
+      if (step.status === 'deadline') {
+        warnings.push(`${step.message}（通道错误证据仍保留在 channelErrors/warnings，召回结果不受影响）`)
+      }
     } catch (error) {
-      warnings.push(`通道错误审计写入失败（召回结果不受影响）：${toOmbError(error).message}`)
+      if (looksLikeTimeout(error)) {
+        warnings.push(`通道错误审计写入超出召回预算（服务端已取消；错误证据仍保留在 channelErrors/warnings，召回结果不受影响）：${toOmbError(error).message}`)
+      } else {
+        warnings.push(`通道错误审计写入失败（召回结果不受影响）：${toOmbError(error).message}`)
+      }
     }
   }
 
@@ -661,6 +772,7 @@ export class RecallEngine {
     execution: RecallExecution,
     hits: readonly RecallHit[],
     warnings: string[],
+    deadline: Deadline,
   ): Promise<void> {
     const events: RecallEventInput[] = []
     hits.forEach((hit, index) => {
@@ -683,10 +795,41 @@ export class RecallEngine {
       }
     })
     if (events.length === 0) return
+    if (deadline.remainingMs() < MIN_POST_WRITE_MS) {
+      warnings.push('recall_event 写入跳过：召回总预算已用尽（命中结果仍有效；事件审计缺失不改变召回语义）。')
+      return
+    }
     try {
-      await this.store.recordRecall(events)
+      const step = await runWithinDeadline(
+        deadline,
+        'recall_event 写入',
+        timeoutMs => this.store.recordRecall(events, timeoutMs),
+      )
+      if (step.status === 'deadline') {
+        warnings.push(`${step.message}（召回总预算不足；批量插入是单条语句：服务端要么整批提交要么回滚，不会半写；命中结果仍返回）`)
+      }
     } catch (error) {
-      warnings.push(`recall_event 写入失败：${toOmbError(error).message}`)
+      if (looksLikeTimeout(error)) {
+        warnings.push(`recall_event 写入超出召回总预算（服务端已取消整批写入，不会半写；命中结果仍返回）：${toOmbError(error).message}`)
+      } else {
+        warnings.push(`recall_event 写入失败：${toOmbError(error).message}`)
+      }
+    }
+  }
+
+  /**
+   * 访问计数：只记当前有效条目，且只在剩余预算内尽力更新。
+   * 它不是召回结果的一部分；预算不足直接跳过，超时只留 warning，不把召回判失败。
+   */
+  private async markAccessed(ids: readonly string[], warnings: string[], deadline: Deadline): Promise<void> {
+    const mark = this.store.markAccessed
+    if (mark === undefined) return
+    if (deadline.remainingMs() < MIN_POST_WRITE_MS) return
+    try {
+      const step = await runWithinDeadline(deadline, '访问计数更新', timeoutMs => mark.call(this.store, ids, timeoutMs))
+      if (step.status === 'deadline') warnings.push(`${step.message}（不影响召回结果）`)
+    } catch {
+      // 访问计数失败一直是最佳努力：旧实现也吞掉，不新增用户可见噪声。
     }
   }
 }

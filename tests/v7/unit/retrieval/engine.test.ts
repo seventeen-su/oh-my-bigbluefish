@@ -155,7 +155,8 @@ describe('RecallEngine 阶段一与融合', () => {
 
   it('给定全文零命中且查询很短当召回则跑单字回退', async () => {
     const store = new FakeStore()
-    store.channelHits.single_char = [hit('mem_c', 1, 0.5, 'single_char')]
+    // 连续子串 raw=1.0 才是绝对证据；散落命中（0.5）不再单独放行。
+    store.channelHits.single_char = [hit('mem_c', 1, 1, 'single_char')]
     seedMemory(store, ['mem_c'])
 
     const result = await makeEngine(store).recall({ query: '猫', now: FIXED_NOW })

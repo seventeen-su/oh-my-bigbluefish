@@ -179,13 +179,17 @@ export interface Store {
   vector(spec: VectorSearchSpec): Promise<ChannelHit[]>
   time(spec: TimeSearchSpec): Promise<ChannelHit[]>
   stateBoard(spec: StateBoardSpec): Promise<ChannelHit[]>
-  summaries(ids: readonly string[]): Promise<EntitySummary[]>
+  /**
+   * 实体摘要批量读取。`timeoutMs` 是本次查询的剩余预算：适配器应把它变成服务端取消
+   * （PostgreSQL 事务级 statement_timeout）；忽略它的旧实现仍可用，但做不到真取消。
+   */
+  summaries(ids: readonly string[], timeoutMs?: number): Promise<EntitySummary[]>
   /**
    * 精排富化：**一次批量查询**拿实体级先验字段（confidence/pinned/origin/采用率/标签）。
    * 返回顺序与入参无关，缺失的 id 不返回；调用方按缺失走中性策略。
    * 未实现时精排退化为摘要级先验（对所有候选一致，不产生截断偏差）。
    */
-  priorFeatures?(ids: readonly string[]): Promise<EntityPriorFeatures[]>
+  priorFeatures?(ids: readonly string[], timeoutMs?: number): Promise<EntityPriorFeatures[]>
   /** T0 偏好：全局、标签=偏好、未归档，按显著度排序。 */
   preferenceSummaries?(limit: number): Promise<EntitySummary[]>
   upsertEmbedding(entityId: string, model: string, dims: number, embedding: readonly number[]): Promise<void>
@@ -207,13 +211,17 @@ export interface Store {
   /** 某个依赖标记刷新成功后清除；`attrs` 省略表示清掉该实体全部标记。 */
   clearDependencyMarks(entityId: string, attrs?: readonly DependencyAttributeRef[]): Promise<void>
   rebuildView(id: string): Promise<void>
-  recordRecall(events: readonly RecallEventInput[]): Promise<void>
+  /**
+   * 召回事件批量写入。`timeoutMs` 是剩余预算：适配器用单条语句 + 服务端超时，
+   * 超时要么整批回滚、要么整批提交，不允许半写。
+   */
+  recordRecall(events: readonly RecallEventInput[], timeoutMs?: number): Promise<void>
   /**
    * 通道级失败/deadline 证据落库（RET-08）。召回结果里的 `channelErrors` 只覆盖 provider
    * 报告的问题；runner 级 deadline 只有报告 reason，这一层负责把两类失败都变成可审计行。
    * 旧 fake/只读存储可以不实现；调用方必须允许“审计降级但召回不失败”。
    */
-  recordRecallChannelErrors?(errors: readonly RecallChannelErrorInput[]): Promise<void>
+  recordRecallChannelErrors?(errors: readonly RecallChannelErrorInput[], timeoutMs?: number): Promise<void>
   /**
    * 事件级审计：把该 trace 的 recall_event 标成真正投递（injected=true）。
    * **不再影响采用指标**：Retrieved/机会/采用层级只从 `recordAdoptionReceipt` 派生。
@@ -229,8 +237,8 @@ export interface Store {
    * 与引用候选；quarantined/dropped 永不登记。同 traceId 重复写入按主键幂等合并。
    */
   recordAdoptionReceipt(input: AdoptionReceiptInput): Promise<readonly AdoptionReceiptHit[]>
-  /** 检索命中即记一次访问；旧 fake 可不实现。 */
-  markAccessed?(ids: readonly string[]): Promise<void>
+  /** 检索命中即记一次访问；旧 fake 可不实现。`timeoutMs` 同上，适配器尽力做服务端取消。 */
+  markAccessed?(ids: readonly string[], timeoutMs?: number): Promise<void>
   /** 按静态属性值查活跃实体；后台收敛（goalId/taskId/自动分组键）使用。 */
   findByAttribute?(name: string, value: JsonValue, kind?: EntityKind): Promise<string | undefined>
   /**

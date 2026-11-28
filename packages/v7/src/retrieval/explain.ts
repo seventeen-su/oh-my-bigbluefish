@@ -32,6 +32,8 @@ export type WhyNotCode =
   | 'below-fused'
   | 'below-relative'
   | 'no-consensus'
+  | 'no-absolute'
+  | 'deadline'
   | `filtered-${FilterCode}`
   | 'summaries-failed'
 
@@ -122,6 +124,15 @@ function rejectionWhyNot(rejection: GateRejection): WhyNot {
       message: `below-relative entity=${rejection.entityId} fused=${formatScore(rejection.fused)} floor=${formatScore(rejection.floor)}${ratio}${reference}`,
     }
   }
+  if (rejection.code === 'no-absolute') {
+    const channel = rejection.channel === undefined ? '' : ` channel=${rejection.channel}`
+    const raw = rejection.rawScore === undefined ? '' : ` raw=${formatScore(rejection.rawScore)}`
+    const floor = rejection.floor === 0 ? '' : ` floor=${formatScore(rejection.floor)}`
+    return {
+      code: 'no-absolute',
+      message: `no-absolute entity=${rejection.entityId}${channel}${raw}${floor}`,
+    }
+  }
   return {
     code: 'below-fused',
     message: `below-fused entity=${rejection.entityId} fused=${formatScore(rejection.fused)} floor=${formatScore(rejection.floor)}`,
@@ -139,6 +150,11 @@ export interface EmptyExplanationInput {
   readonly summariesFailed: boolean
   /** 被过滤候选的逐条原因，由引擎用 explainFiltered 生成；空结果时并入 whyNot。 */
   readonly filteredReasons: readonly WhyNot[]
+  /**
+   * 后处理（摘要/富化）在总预算内没完成时的步骤名；命中无法给出可解释结果，
+   * 返回 `deadline` 而不是伪装成 below-threshold/filtered-out。
+   */
+  readonly deadlineExceeded?: string
 }
 
 /**
@@ -149,8 +165,14 @@ export interface EmptyExplanationInput {
  * all-channels-failed；否则退回 no-stage-one-hits，并在行内列出每通道状态，避免把
  * 存储/嵌入不可用误报成“没有相关内容”。deadline 由 provider runner 记录在
  * `ChannelReport.reason` / `channelErrors`，这里只消费不伪造。
+ *
+ * 绝对相关性（no-absolute）与总预算（deadline）是两条独立分支：它们的空结果原因
+ * 不能被泛化成 below-threshold。
  */
 export function explainWhyNot(input: EmptyExplanationInput): readonly WhyNot[] {
+  if (input.deadlineExceeded !== undefined) {
+    return [{ code: 'deadline', message: `deadline ${input.deadlineExceeded}：召回总预算用尽，后处理未完成` }]
+  }
   if (input.stageOneHitCount === 0) {
     if (normalizeText(input.query).length === 0) {
       return [{ code: 'empty-query', message: 'empty-query 归一化后查询为空' }]
@@ -175,6 +197,14 @@ export function explainWhyNot(input: EmptyExplanationInput): readonly WhyNot[] {
     ]
   }
   if (input.gate.passed.length === 0) {
+    // 绝对门控必须单独报：这些候选已经过了原始分/相对/共识，只是没有强相关证据。
+    if (input.gate.belowAbsolute > 0) {
+      const reasons = input.gate.rejected.filter(rejection => rejection.code === 'no-absolute').map(rejectionWhyNot)
+      return reasons.length > 0 ? reasons : [{
+        code: 'no-absolute',
+        message: `no-absolute ${input.gate.belowAbsolute} 条候选没有绝对相关性证据`,
+      }]
+    }
     return input.gate.rejected.map(rejectionWhyNot)
   }
   if (input.summariesFailed) {
@@ -191,6 +221,13 @@ interface EmptyReasonBase {
 
 /** 原有空结果文案与 details 形状保持不变；whyNot 只追加到 message 末尾。 */
 function baseEmptyReason(input: EmptyExplanationInput): EmptyReasonBase {
+  if (input.deadlineExceeded !== undefined) {
+    return {
+      code: 'deadline',
+      message: `召回总预算用尽（${input.deadlineExceeded}）：后处理没有在总预算内完成，为避免返回不完整结果，本次不返回命中。`,
+      details: { stage: input.deadlineExceeded },
+    }
+  }
   if (input.stageOneHitCount === 0) {
     if (normalizeText(input.query).length === 0) {
       return {
@@ -211,6 +248,19 @@ function baseEmptyReason(input: EmptyExplanationInput): EmptyReasonBase {
       code: 'no-stage-one-hits',
       message: '六个通道均无命中：检查查询词、作用域、归档/历史/取代开关是否把目标排除在外。',
       details: { channels: input.reports.map(report => `${report.channel}:${report.status}`) },
+    }
+  }
+  if (input.gate.passed.length === 0 && input.gate.belowAbsolute > 0) {
+    return {
+      code: 'no-absolute-evidence',
+      message: `有 ${input.gate.belowAbsolute} 条候选通过了原始分/相对/共识门控，但没有一条具备绝对相关性证据（精确 trigger/错误码/路径、达到校准下限的全文分或向量余弦）；为避免注入弱相关内容，本次不返回。`,
+      details: {
+        belowAbsolute: input.gate.belowAbsolute,
+        belowRaw: input.gate.belowRaw,
+        belowFused: input.gate.belowFused,
+        ...(input.gate.belowRelative === 0 ? {} : { belowRelative: input.gate.belowRelative }),
+        ...(input.gate.belowConsensus === 0 ? {} : { belowConsensus: input.gate.belowConsensus }),
+      },
     }
   }
   if (input.gate.passed.length === 0) {

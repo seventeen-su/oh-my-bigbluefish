@@ -300,6 +300,11 @@ describe('v7 plugin entry', () => {
     const second = await host.tools.get('omb_remember')?.execute({
       kind: 'memory', category: 'fact', scope: 'project', attrs: { title: '插件冒烟第二', body: 'B' },
     }, exec)
+    // 空 T0 不再注入 header：本用例需要一个真实偏好，才能断言 T0 文本与 trace。
+    const smokePreference = await host.tools.get('omb_remember')?.execute({
+      kind: 'memory', category: 'fact', scope: 'global', attrs: { title: '插件冒烟偏好', tags: ['偏好'] },
+    }, exec)
+    expect(smokePreference?.ok).toBe(true)
     const secondId = /mem_[0-9a-f-]{36}/.exec(second?.text ?? '')?.[0]
     const linked = await host.tools.get('omb_link')?.execute({
       from: id, to: secondId, relation: 'related_to',
@@ -928,9 +933,8 @@ describe('v7 plugin entry', () => {
     // 所以最早可观察点是 compaction/start，检查点保留到这次 pre-step。
     expect(checkpointText(host, 'compaction-session')).toContain('[OMB 记忆检查点｜压缩前]')
     expect(checkpointText(host, 'compaction-session')).toContain('未写结论')
-    // T0 常驻仍走 systemPrompt provider，T1 不得再混进去。
+    // T0 常驻仍走 systemPrompt provider；本轮没有偏好/状态时 T0 为空，T1 绝不能混进去。
     const firstPrompt = host.provider?.({ agent: { session: { id: 'compaction-session' } } }) ?? ''
-    expect(firstPrompt).toContain('[OMB 常驻]')
     expect(firstPrompt).not.toContain('[OMB 事件召回]')
 
     const second = await preStep?.(
@@ -1080,9 +1084,8 @@ describe('v7 plugin entry', () => {
     )
     expect(t1Messages(first)).toHaveLength(1)
     expect(t1TextOf(first)).toContain('[OMB 事件召回]')
-    // T1 只出现在 decision.messages；systemPrompt provider 只承载 T0。
+    // T1 只出现在 decision.messages；systemPrompt provider 只承载 T0（本轮没有内容时为空）。
     const firstPrompt = host.provider?.({ agent: { session: { id: 'stale-clear-session' } } }) ?? ''
-    expect(firstPrompt).toContain('[OMB 常驻]')
     expect(firstPrompt).not.toContain('[OMB 事件召回]')
 
     const second = await preStep?.(
@@ -1097,8 +1100,7 @@ describe('v7 plugin entry', () => {
     )
     expect(t1Messages(second)).toHaveLength(0)
     const prompt = host.provider?.({ agent: { session: { id: 'stale-clear-session' } } }) ?? ''
-    // RUN-04：T0 仍要覆盖写，上一轮的 T1 也不能留在系统提示里。
-    expect(prompt).toContain('[OMB 常驻]')
+    // RUN-04：T0 仍要覆盖写（本轮没有内容时为空），上一轮的 T1 不能留在系统提示里。
     expect(prompt).not.toContain('[OMB 事件召回]')
     dispose()
   })
@@ -1142,7 +1144,6 @@ describe('v7 plugin entry', () => {
     expect(t1Messages(second)).toHaveLength(0)
     const prompt = host.provider?.({ agent: { session: { id: 'repeat-pre-step-session' } } }) ?? ''
     expect(prompt).not.toContain('[OMB 事件召回]')
-    expect(prompt).toContain('[OMB 常驻]')
     dispose()
   })
 
@@ -1430,8 +1431,29 @@ describe('v7 plugin entry', () => {
       residentBudget: 300,
     })
     const session = { id: 'empty-t0-session', header: { cwd: PROJECT } }
+    const exec = { agent: { session } }
     const preStep = host.listeners.get('agent/pre-step')
     const enter = async () => ({ kind: 'enter', messages: [] })
+
+    // 先放入一条真实偏好并等投影，让第一轮 T0 非空；随后归档偏好，第二轮 T0 自然为空。
+    const seeded = await host.tools.get('omb_remember')?.execute({
+      kind: 'memory',
+      category: 'fact',
+      scope: 'global',
+      attrs: { title: '空 T0 前偏好', tags: ['偏好'] },
+    }, exec)
+    const preferenceId = /mem_[0-9a-f-]{36}/.exec(seeded?.text ?? '')?.[0]
+    expect(preferenceId).toBeDefined()
+
+    const db = new PostgresStore(TEST_DATABASE_URL)
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const rows = await db.db.query<{ count: number }>(
+        'select count(*)::int as count from omb.preference_board where entity_id = $1',
+        [preferenceId],
+      )
+      if ((rows.rows[0]?.count ?? 0) === 1) break
+      await wait(25)
+    }
 
     await preStep?.(
       { agent: { session }, messages: [{ source: { kind: 'user' }, content: '你好' }], turn: 1, step: 1 },
@@ -1439,22 +1461,30 @@ describe('v7 plugin entry', () => {
     )
     expect(host.provider?.({ agent: { session } })).toContain('[OMB 常驻]')
 
-    // 本轮 T0 构建超过 1.5s 预算（锁住它读的表即可让构建超时）时 buildResident 返回空，
-    // 这只是“没有 T0 可写”的现实入口；断言的是清旧行为，不是造数据。
-    const blocker = new PostgresStore(TEST_DATABASE_URL)
-    try {
-      await blocker.db.transaction(async client => {
-        await client.query('lock table omb.entity in access exclusive mode')
-        await preStep?.(
-          { agent: { session }, messages: [{ source: { kind: 'user' }, content: '你好' }], turn: 2, step: 1 },
-          enter,
-        )
-      })
-    } finally {
-      await blocker.close()
+    const archived = await host.tools.get('omb_admin')?.execute({
+      action: 'archive',
+      targetId: preferenceId,
+      reason: 'T0 为空用例：归档唯一偏好',
+    }, exec)
+    expect(archived?.ok).toBe(true)
+
+    // 等投影把归档行从读模型删掉：第二轮 T0 的读模型与写模型都为空。
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const rows = await db.db.query<{ count: number }>(
+        'select count(*)::int as count from omb.preference_board where entity_id = $1',
+        [preferenceId],
+      )
+      if ((rows.rows[0]?.count ?? 0) === 0) break
+      await wait(25)
     }
+
+    await preStep?.(
+      { agent: { session }, messages: [{ source: { kind: 'user' }, content: '你好' }], turn: 2, step: 1 },
+      enter,
+    )
     // RUN-04：没有 T0 也必须覆盖写空串，否则上一轮的常驻文本会留在 system prompt。
     expect(host.provider?.({ agent: { session } })).toBe('')
+    await db.close()
     dispose()
   })
 
