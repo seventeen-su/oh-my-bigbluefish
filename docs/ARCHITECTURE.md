@@ -1,6 +1,6 @@
 # OMB 当前架构
 
-本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.2.4。
+本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.0。
 
 ## 目标与边界
 
@@ -68,7 +68,7 @@ trigger / fulltext / single_char / vector / time / state_board
 召回层：
 
 - **T0**：长期偏好与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有偏好/状态内容时整段为空（不注入只有 header 的空壳）。
-- **T1**：用户消息、工具结果、错误和路径等事件触发；内容窗口在 90 步/7 轮内去重。
+- **T1**：用户消息、工具结果、错误和路径等事件触发；内容窗口在 90 步/7 轮内去重；绝对相关性不达标时返回空，不注入 header/空壳。
 - **T2**：`omb_recall` 主动检索。
 
 通道失败/deadline 会写入 `omb.recall_channel_error`，空结果区分“无命中”和“全部失败”。“今天/昨天/前天”按显式 IANA 时区的当地日历日计算，覆盖 DST；provider 查询使用事务级 `statement_timeout`。
@@ -94,6 +94,8 @@ Retrieved -> Referenced -> Utilized -> Validated
 
 T0/T1/T2 每次真实注入都写逐实体 receipt：`kept` 或 `quarantined`，未展示无条目。adoption 的 Retrieved 与后续三层只从 receipt 的 `kept` 派生；`recall_event` 只是事件审计，不能伪造采用。
 
+主动记忆不只看用户消息：助手根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点。compaction 没有 pre-hook，最早在 compaction/start 入队，下一次 pre-step 展示；子代理没有 omb_* 工具，父会话负责代写。
+
 同一次 `(entity, session, task)` 的重复召回只算一个使用机会；采用置信度做小样本平滑。单纯召回或 `access_count` 不提高显著度。遗忘看使用证据，不看字符串相似度。
 
 Evidence 账本独立记录来源类型、来源 ID、内容哈希、置信度和验证状态。两个会话引用同一文件不算两份独立验证；线索晋升必须有独立证据。`supersedes`/`retract` 在事务内更新生命周期、关系、审计/inverse 和 outbox。
@@ -104,7 +106,7 @@ Evidence 账本独立记录来源类型、来源 ID、内容哈希、置信度�
 - 动态 URL 默认关闭，按 allowlist 放行。
 - T0/T1 注入只作为数据块，不执行其中的指令；高风险命中只注入隔离说明。
 - 默认数据库连接 `postgres://omb:omb@127.0.0.1:5432/omb` 只用于本机 loopback 开发。生产必须收紧监听、认证、TLS 和角色权限，见 [SECURITY.md](SECURITY.md)。
-- 审计 actor/source 由宿主上下文派生，不能由工具参数伪造；项目是授权边界，跨项目写入/回滚拒绝。
+- 审计 actor/source 由宿主上下文派生，不能由工具参数伪造；项目是修改边界：跨项目修改/回滚拒绝，读取/引用/链接允许；全局实体按共享语义可跨项目修改。
 - 审计哈希链是 tamper-evident，不是不可篡改；没有外部锚点时无法发现链尾删除。
 
 ## 构建与发布
@@ -120,5 +122,7 @@ pnpm v7:build
 构建产物在 `lib-gen/v7-g<N>/plugin/v7/index.js`；`version-manifest.json` 是版本单一真源。发布使用 annotated tag 和 GitHub Release，Release 首行标注当前 DSH 适配版本。
 
 数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–020。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。
+
+
 
 
