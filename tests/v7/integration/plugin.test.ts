@@ -871,8 +871,8 @@ describe('v7 plugin entry', () => {
     const toolExec = {
       callId: 'call-prefetch-1',
       name: 'bash',
-      // 成功工具只在参数含路径/代码样式标识符时才预取并注入；普通调用不再召回。
-      arguments: { command: 'cat 工具预取命中记忆 spec.md' },
+      // 成功工具只在参数含路径/错误码/上下文标识时才预取并注入；普通调用不再召回。
+      arguments: { command: 'cat ./docs/spec.md 工具预取命中记忆' },
       agent: { session: { id: 'tool-prefetch-session', header: { cwd: PROJECT } } },
     }
     await expect(preExecute?.(toolExec, async () => ({ kind: 'allow' }))).resolves.toEqual({ kind: 'allow' })
@@ -924,6 +924,10 @@ describe('v7 plugin entry', () => {
     // T1 走 pre-step 的 decision.messages（producer-owned user message）。
     expect(t1Messages(first)).toHaveLength(1)
     expect(t1TextOf(first)).toContain('[OMB 事件召回]')
+    // 压缩前/压缩时的强检查点：要求把未写结论/错误/版本先落库；DSH 没有 pre-compaction 钩子，
+    // 所以最早可观察点是 compaction/start，检查点保留到这次 pre-step。
+    expect(checkpointText(host, 'compaction-session')).toContain('[OMB 记忆检查点｜压缩前]')
+    expect(checkpointText(host, 'compaction-session')).toContain('未写结论')
     // T0 常驻仍走 systemPrompt provider，T1 不得再混进去。
     const firstPrompt = host.provider?.({ agent: { session: { id: 'compaction-session' } } }) ?? ''
     expect(firstPrompt).toContain('[OMB 常驻]')
@@ -941,6 +945,8 @@ describe('v7 plugin entry', () => {
     // 待消费事件只用一次：下一步没有新触发就不再召回。
     expect(t1Messages(second)).toHaveLength(0)
     expect(host.provider?.({ agent: { session: { id: 'compaction-session' } } })).not.toContain('[OMB 事件召回]')
+    // 检查点只保留到下一次 pre-step 后节流，不每步刷屏。
+    expect(checkpointText(host, 'compaction-session')).toBe('')
     dispose()
   })
 
@@ -1864,6 +1870,388 @@ describe('v7 plugin entry', () => {
     )
     // 隔离块没有进入注入了的 hits：不应该伪造使用机会。
     expect(metric.rows[0]?.opportunities ?? '0').toBe('0')
+    await db.close()
+    dispose()
+  })
+
+  it('助手根因结论经真实 assistant/message 事件进入检查点，同内容不重复刷屏', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const session = { id: 'assistant-checkpoint-session', header: { cwd: PROJECT } }
+    host.listeners.get('session/event')?.(
+      { id: session.id, header: { cwd: PROJECT } },
+      {
+        type: 'assistant/message',
+        seq: 1,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'assistant',
+            source: { kind: 'model' },
+            content: [{ type: 'text', text: '根因是 requestHeader 快照早于 pre-step。' }],
+          },
+        },
+      },
+    )
+    const preStep = host.listeners.get('agent/pre-step')
+    const enter = async () => ({ kind: 'enter' as const, messages: [] })
+    await preStep?.(
+      {
+        agent: { session },
+        messages: [{ source: { kind: 'user' }, content: '继续修' }],
+        turn: 1,
+        step: 2,
+      },
+      enter,
+    )
+    expect(checkpointText(host, session.id)).toContain('根因/排障结论')
+    expect(checkpointText(host, session.id)).toContain('requestHeader')
+    // 同一内容同轮已显示：下一步不再刷屏（检查点覆盖写空串）。
+    await preStep?.(
+      {
+        agent: { session },
+        messages: [{ source: { kind: 'user' }, content: '继续修' }],
+        turn: 1,
+        step: 3,
+      },
+      enter,
+    )
+    expect(checkpointText(host, session.id)).toBe('')
+    dispose()
+  })
+
+  it('宿主把助手消息并入 pre-step 时，同一检查点路径也能识别结论', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const session = { id: 'assistant-claim-session', header: { cwd: PROJECT } }
+    await host.listeners.get('agent/pre-step')?.(
+      {
+        agent: { session },
+        messages: [
+          { source: { kind: 'user' }, content: '总结一下' },
+          {
+            role: 'assistant',
+            source: { kind: 'model' },
+            content: [{ type: 'text', text: '结论是 T0 的读模型回退原因需要落 trace。' }],
+          },
+        ],
+        turn: 1,
+        step: 1,
+      },
+      async () => ({ kind: 'enter', messages: [] }),
+    )
+    expect(checkpointText(host, session.id)).toContain('根因/排障结论')
+    expect(checkpointText(host, session.id)).toContain('读模型回退')
+    dispose()
+  })
+
+  it('短确认只有在上一条助手提方案时才入检查点', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const session = { id: 'confirm-checkpoint-session', header: { cwd: PROJECT } }
+    host.listeners.get('session/event')?.(
+      { id: session.id, header: { cwd: PROJECT } },
+      {
+        type: 'assistant/message',
+        seq: 1,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: '我的计划是：先改 hooks.ts，再补测试，最后跑 typecheck。' }],
+          },
+        },
+      },
+    )
+    const preStep = host.listeners.get('agent/pre-step')
+    const enter = async () => ({ kind: 'enter' as const, messages: [] })
+    await preStep?.(
+      {
+        agent: { session },
+        messages: [{ source: { kind: 'user' }, content: '好' }],
+        turn: 2,
+        step: 1,
+      },
+      enter,
+    )
+    expect(checkpointText(host, session.id)).toContain('决定/结论')
+    expect(checkpointText(host, session.id)).toContain('确认上一条助手方案')
+    dispose()
+
+    // 没有方案上下文：普通“好”不触发。
+    const plainHost = fakeHost()
+    const plainDispose = apply(plainHost.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const plainSession = { id: 'confirm-plain-session', header: { cwd: PROJECT } }
+    await plainHost.listeners.get('agent/pre-step')?.(
+      {
+        agent: { session: plainSession },
+        messages: [{ source: { kind: 'user' }, content: '好' }],
+        turn: 1,
+        step: 1,
+      },
+      enter,
+    )
+    expect(checkpointText(plainHost, plainSession.id)).toBe('')
+    plainDispose()
+  })
+
+  it('team/task completed 用真实 task 字段触发阶段完成检查点', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const session = { id: 'task-checkpoint-session', header: { cwd: PROJECT } }
+    host.listeners.get('session/event')?.(
+      { id: session.id, header: { cwd: PROJECT } },
+      {
+        type: 'team/task',
+        seq: 1,
+        data: {
+          version: 2,
+          teamId: 'team-1',
+          task: {
+            id: 'task-76',
+            revision: 2,
+            subject: '记忆触发扩展',
+            description: '实现 hooks 与检查点',
+            status: 'completed',
+            blockedBy: [],
+            writeScopes: [],
+          },
+        },
+      },
+    )
+    await host.listeners.get('agent/pre-step')?.(
+      {
+        agent: { session },
+        messages: [{ source: { kind: 'user' }, content: '下一项' }],
+        turn: 2,
+        step: 1,
+      },
+      async () => ({ kind: 'enter', messages: [] }),
+    )
+    const text = checkpointText(host, session.id)
+    expect(text).toContain('[OMB 记忆检查点｜阶段完成]')
+    expect(text).toContain('task-76')
+    expect(text).toContain('记忆触发扩展')
+    expect(text).toContain('未决问题')
+    dispose()
+  })
+
+  it('子代理结算进入父会话检查点，并提示父会话代写子代理发现', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const session = { id: 'subagent-checkpoint-session', header: { cwd: PROJECT } }
+    // 真实父会话可见形状：user/message + source.kind='subagent-settled'。
+    host.listeners.get('session/event')?.(
+      { id: session.id, header: { cwd: PROJECT } },
+      {
+        type: 'user/message',
+        seq: 1,
+        data: {
+          source: {
+            kind: 'subagent-settled',
+            form: 'notice',
+            summary: 'Background subagent memo finished.',
+            stopReason: 'completed',
+            senderSessionId: 'child-memo',
+          },
+          content: [{ type: 'text', text: '子代理发现 T1 去重窗口过宽' }],
+        },
+      },
+    )
+    await host.listeners.get('agent/pre-step')?.(
+      {
+        agent: { session },
+        messages: [{ source: { kind: 'user' }, content: '继续' }],
+        turn: 2,
+        step: 1,
+      },
+      async () => ({ kind: 'enter', messages: [] }),
+    )
+    const text = checkpointText(host, session.id)
+    expect(text).toContain('[OMB 记忆检查点｜子代理完成]')
+    expect(text).toContain('child-memo')
+    expect(text).toContain('代写')
+    expect(text).toContain('没有 omb_* 工具')
+    dispose()
+
+    // 结算消息在 pre-step 被认领（日志事件晚于 pre-step）时，本步就要看到检查点。
+    const claimedHost = fakeHost()
+    const claimedDispose = apply(claimedHost.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const claimedSession = { id: 'subagent-claimed-session', header: { cwd: PROJECT } }
+    await claimedHost.listeners.get('agent/pre-step')?.(
+      {
+        agent: { session: claimedSession },
+        messages: [{
+          source: { kind: 'subagent-settled', senderSessionId: 'child-claimed', stopReason: 'completed' },
+          content: [{ type: 'text', text: '子代理发现压缩检查点缺失' }],
+        }],
+        turn: 1,
+        step: 1,
+      },
+      async () => ({ kind: 'enter', messages: [] }),
+    )
+    expect(checkpointText(claimedHost, claimedSession.id)).toContain('child-claimed')
+    claimedDispose()
+  })
+
+  it('空召回不注入 T1 头/空壳，工具失败无命中也不挂 additionalContexts', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const session = { id: 'empty-recall-session', header: { cwd: PROJECT } }
+    const preStep = host.listeners.get('agent/pre-step')
+    const decision = await preStep?.(
+      {
+        agent: { session },
+        messages: [{ source: { kind: 'user' }, content: '上次的 ENOENT 报错怎么修' }],
+        turn: 1,
+        step: 1,
+      },
+      async () => ({ kind: 'enter', messages: [] }),
+    )
+    expect(t1Messages(decision)).toHaveLength(0)
+    expect(host.provider?.({ agent: { session } })).not.toContain('[OMB 事件召回]')
+
+    const tool = await host.listeners.get('tools/post-execute')?.(
+      {
+        callId: 'call-empty-recall',
+        name: 'bash',
+        arguments: { command: 'cat ./docs/missing.md' },
+        agent: { session },
+      },
+      { isError: false, content: [{ type: 'text', text: 'all good' }] },
+      async () => ({ kind: 'accept' }),
+    ) as { additionalContexts?: unknown[] } | undefined
+    expect(tool?.additionalContexts).toBeUndefined()
+    dispose()
+  })
+
+  it('“0 errors”不算工具失败，不触发 T1 注入', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const exec = { agent: { session: { id: 'zero-errors-session', header: { cwd: PROJECT } } } }
+    const remembered = await host.tools.get('omb_remember')?.execute({
+      kind: 'memory',
+      category: 'fact',
+      scope: 'project',
+      attrs: { title: '测试输出探针', body: 'pnpm test output 0 errors 处理', tools: ['bash'] },
+    }, exec)
+    expect(remembered?.ok).toBe(true)
+
+    const decision = await host.listeners.get('tools/post-execute')?.(
+      {
+        callId: 'call-zero-errors',
+        name: 'bash',
+        arguments: { command: 'pnpm test' },
+        agent: exec.agent,
+      },
+      { isError: false, content: [{ type: 'text', text: 'Tests: 10 passed, 0 errors, 0 warnings' }] },
+      async () => ({ kind: 'accept' }),
+    ) as { additionalContexts?: unknown[] } | undefined
+    expect(decision?.additionalContexts).toBeUndefined()
+    dispose()
+  })
+
+  it('pre-step T1 查询只聚焦当前失败工具，不拼用户文本', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const session = { id: 'focus-query-session', header: { cwd: PROJECT } }
+    const remembered = await host.tools.get('omb_remember')?.execute({
+      kind: 'memory',
+      category: 'fact',
+      scope: 'project',
+      attrs: { title: '工具失败聚焦探针', body: 'ENOENT 处理方式' },
+    }, { agent: { session } })
+    expect(remembered?.ok).toBe(true)
+
+    const preStep = host.listeners.get('agent/pre-step')
+    const enter = async () => ({ kind: 'enter' as const, messages: [] })
+    await preStep?.({
+      agent: { session },
+      messages: [{ source: { kind: 'user' }, content: '列出当前目录' }],
+      turn: 1,
+      step: 1,
+    }, enter)
+    await host.listeners.get('tools/post-execute')?.({
+      callId: 'call-focus-1',
+      name: 'bash',
+      arguments: { command: 'cat ./docs/missing.md' },
+      agent: { session },
+    }, {
+      isError: true,
+      content: [{ type: 'text', text: 'ENOENT 无法打开 ./docs/missing.md' }],
+    }, async () => ({ kind: 'accept' }))
+
+    // 下一步的 claimed 消息同时有用户原话和失败工具结果：查询不能把用户原话拼进来。
+    await preStep?.({
+      agent: { session },
+      messages: [
+        { source: { kind: 'user' }, content: '列出当前目录' },
+        { source: { kind: 'tool' }, role: 'tool', content: 'ENOENT 无法打开 ./docs/missing.md' },
+      ],
+      turn: 1,
+      step: 2,
+    }, enter)
+
+    const db = new PostgresStore(TEST_DATABASE_URL)
+    const rows = await db.db.query<{ query: string }>(
+      'select query from omb.recall_event where session_id = $1 order by id desc limit 1',
+      ['focus-query-session'],
+    )
+    const query = rows.rows[0]?.query ?? ''
+    expect(query).toContain('ENOENT')
+    expect(query).not.toContain('列出当前目录')
     await db.close()
     dispose()
   })

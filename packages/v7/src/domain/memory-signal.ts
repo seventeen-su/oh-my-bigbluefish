@@ -2,11 +2,27 @@
  * 主动记忆的“可写信号”识别：只做保守的正则/结构判断，不调用 LLM。
  *
  * 为什么放在 domain：它是纯文本规则，不依赖宿主、数据库或插件状态；单元测试可以直接锁住
- * “哪些用户话值得写长期记忆”。识别结果只用于**提醒**，不自动写库；模型仍要自己调用
+ * “哪些话值得写长期记忆”。识别结果只用于**提醒**，不自动写库；模型仍要自己调用
  * `omb_remember`，因此误判只会多一次可见检查点，不会污染记忆。
+ *
+ * 两类来源分开识别，避免把用户话的规则套到模型长文上：
+ * - `detectDurableSignals`：用户消息里的偏好/决定/事实/边界/纠正；
+ * - `detectAssistantSignals`：助手自己产出的根因、排障结论、阶段完成、项目错误与遗漏、
+ *   版本/commit/GitHub 链接、未决问题。助手文本远比用户话长，规则必须更精确，且只返回
+ *   strong；同一句最多一条，调用方再按会话和内容去重。
  */
 
-export const DURABLE_SIGNAL_KINDS = ['preference', 'decision', 'fact', 'constraint', 'correction'] as const
+export const DURABLE_SIGNAL_KINDS = [
+  'preference',
+  'decision',
+  'fact',
+  'constraint',
+  'correction',
+  'finding',
+  'stage',
+  'project-state',
+  'open-question',
+] as const
 
 export type DurableSignalKind = (typeof DURABLE_SIGNAL_KINDS)[number]
 
@@ -16,7 +32,14 @@ export const DURABLE_SIGNAL_LABELS: Record<DurableSignalKind, string> = {
   fact: '事实',
   constraint: '约束/边界',
   correction: '纠正/更正',
+  finding: '根因/排障结论',
+  stage: '阶段完成',
+  'project-state': '项目状态/证据',
+  'open-question': '未决问题',
 }
+
+/** 信号来源：用户话、助手自述、任务完成事件、子代理结算。 */
+export type DurableSignalSource = 'user' | 'assistant' | 'task' | 'subagent'
 
 export interface DurableSignal {
   readonly kind: DurableSignalKind
@@ -24,10 +47,15 @@ export interface DurableSignal {
   readonly text: string
   /** strong 才进入提醒队列；weak 保留给诊断/测试，避免任务指令被当成长期偏好。 */
   readonly strength: 'strong' | 'weak'
+  /** 缺省表示旧调用方（用户消息）没有标注来源。 */
+  readonly source?: DurableSignalSource
 }
 
 const MAX_SIGNAL_TEXT = 180
 const MAX_SIGNALS = 3
+/** 助手消息的扫描上限：长回答只取前 12k 字符，避免正则扫整段会话。 */
+const MAX_ASSISTANT_INPUT = 12_000
+const MAX_ASSISTANT_SIGNALS = 3
 
 const CODE_FENCE = /```[\s\S]*?```/g
 const INLINE_CODE = /`[^`\n]*`/g
@@ -54,20 +82,62 @@ const SELF_FACT = /(?:我是|我的|我在|我用|我用的是|我们用的是|�
 const PROJECT_FACT = /(?:仓库|项目|路径|端口|版本|环境|数据库|生产|repo(?:sitory)?|\bpath\b|\bport\b|\bversion\b|\bdatabase\b|\benvironment\b)/i
 const PROJECT_ASSERTION = /(?:是|用|在|为|：|:)/
 
+/** 助手侧：根因/定位/触发点。 */
+const ROOT_CAUSE = /(?:根因|根本原因|原因是|问题出在|问题在于|定位到|定位在|导致(?:了)?|触发(?:了)?|root\s+cause|caused\s+by|the\s+(?:issue|problem|bug)\s+(?:is|was))/i
+
+/** 助手侧：明确结论/验证结果，而不是普通解释。 */
+const CONCLUSION = /(?:结论(?:是|为|：|:)|排障结论|已确认|确认(?:了|为)|验证(?:通过|成功)|测试通过|修复(?:了|完成)|已修复|解决(?:了|完成)|已解决|最终(?:结论|方案))/i
+
+/** 助手侧：阶段/任务完成。 */
+const STAGE_DONE = /(?:阶段(?:完成|收尾|结束)|第[0-9一二三四五六七八九十]+阶段(?:完成|结束)|第[0-9一二三四五六七八九十]+步(?:完成|结束|做完)|已完成(?:第[0-9一二三四五六七八九十]+阶段|阶段|任务|全部)|任务(?:完成|结束)|全部完成|收尾完成|验收通过|里程碑|phase\s*\d+\s*(?:done|complete)|stage\s+\d+\s+(?:done|complete))/i
+
+/** 助手侧：项目里的错误、回归、缺失与未覆盖项。 */
+const PROJECT_ISSUE = /(?:遗漏|漏掉|漏了|缺少|缺失|未覆盖|未实现|未处理|没有覆盖|缺陷|回归|regression|失败原因|无法(?:运行|解析|启动|加载)|不兼容|破坏性|已知限制)/i
+
+/** “0 errors”“no error”“没有错误”不能算项目错误。 */
+const NEGATED_ISSUE = /(?:\b(?:no|zero|without)\b\s+(?:obvious\s+)?(?:errors?|failures?|bugs?|issues?)|0\s*(?:errors?|failures?|bugs?)|(?:没有|无|未发现|不存在)(?:明显)?(?:的)?(?:错误|失败|缺陷|遗漏|问题))/gi
+
+/** 版本：只有语义化版本且有版本/发布上下文，或明确的 OMB/DSH 版本。 */
+const VERSION_CONTEXT = /(?:版本|version|发布|release|升级|bump|tag)/i
+const SEMVER = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/
+const PRODUCT_VERSION = /(?:OMB|DSH|oh-my-bigbluefish|插件|包)\s*v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/i
+
+/** commit：哈希必须有 commit/提交/sha/HEAD 上下文，避免把随机十六进制当提交。 */
+const COMMIT_CONTEXT = /(?:commit|提交|sha|哈希|HEAD|revision)/i
+const COMMIT_HASH = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i
+
+/** GitHub issue/PR/release/commit 链接。 */
+const GITHUB_LINK = /https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:issues|pull|releases|commit|actions|discussions|blob|tree)\/[^\s)）]+/i
+
+/** 未决问题：明确的未完成/待确认措辞。 */
+const OPEN_QUESTION = /(?:未决|待定|待确认|尚未(?:确认|实现|完成)|暂未|还需要(?:你)?确认|需要确认|留待|遗留(?:问题|事项)|open\s+question|\bTODO\b|\bFIXME\b|\bblocked\b|阻塞)/i
+
+/** 短确认：只认“好/可以/行/就这样/没问题/OK/对”等独立短句。 */
+const SHORT_CONFIRMATION = /^(?:好|好的|好啊|好滴|好呀|可以|可以的|行|行的|行吧|就这样|就这个|就按这个|没问题|没毛病|对|对的|没错|同意|准了|安排|干吧|开始吧|嗯|嗯嗯|ok|okay|yes|yep|yeah|sure|sounds good|go ahead|do it|lgtm)$/i
+
+/** 助手上一条在提方案/计划/建议/步骤：短确认只有落在这种上下文里才算决定。 */
+const PROPOSAL = /(?:方案|计划|步骤|建议|我准备|我打算|我计划|接下来(?:我)?(?:会|先|将)|下一步(?:我)?(?:会|先|将)|可以这样|按以下|执行计划|分[0-9一二三四五六七八九十]+步|先[^。！？!?\n]{0,40}再|proposal|\bplan\b|\bsteps?\b|i(?:'ll|\s+will)|let's|we\s+could)/i
+const NUMBERED_PLAN = /(?:^|\n)\s*(?:1[.、)]|一[、.]|第一步)/
+
 /** 去掉代码块，避免把代码里的 `以后`/`记住` 或路径当成用户长期信号。 */
 function withoutCode(input: string): string {
   return input.replace(CODE_FENCE, ' ').replace(INLINE_CODE, ' ')
+}
+
+/** 助手文本只去掉围栏代码：行内代码里的版本/提交/链接往往正是要记的证据。 */
+function withoutFencedCode(input: string): string {
+  return input.replace(CODE_FENCE, ' ')
 }
 
 function compact(input: string): string {
   return input.replace(/\s+/g, ' ').trim()
 }
 
-function excerpt(input: string): string {
+function excerpt(input: string, limit = MAX_SIGNAL_TEXT): string {
   const text = compact(input)
-  if (text.length <= MAX_SIGNAL_TEXT) return text
+  if (text.length <= limit) return text
   // 不把代理对截成半个字符。
-  let end = MAX_SIGNAL_TEXT
+  let end = limit
   const last = text.charCodeAt(end - 1)
   if (last >= 0xd800 && last <= 0xdbff) end -= 1
   return `${text.slice(0, end)}…`
@@ -76,6 +146,14 @@ function excerpt(input: string): string {
 function sentences(input: string): string[] {
   return withoutCode(input)
     // 中文标点和换行是可靠边界；英文句点不切，避免把路径/版本号切碎。
+    .split(/[。！？!?；;\n]+/)
+    .map(part => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, '').trim())
+    .filter(part => part.length > 0)
+}
+
+/** 助手侧分句：保留行内代码，只去掉围栏代码。 */
+function assistantSentences(input: string): string[] {
+  return withoutFencedCode(input)
     .split(/[。！？!?；;\n]+/)
     .map(part => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, '').trim())
     .filter(part => part.length > 0)
@@ -90,6 +168,24 @@ function classify(sentence: string): { kind: DurableSignalKind; strength: 'stron
   if (PROJECT_FACT.test(sentence) && PROJECT_ASSERTION.test(sentence)) return { kind: 'fact', strength: 'strong' }
   // 弱信号不进入主动提醒，但仍返回给诊断/测试；避免“必须完成这个任务”这类当前指令刷屏。
   if (CONSTRAINT_WEAK.test(sentence)) return { kind: 'constraint', strength: 'weak' }
+  return undefined
+}
+
+/** “没有错误/0 errors”先剔掉，再判断是否真的报了项目问题。 */
+function hasProjectIssue(sentence: string): boolean {
+  const cleaned = sentence.replace(NEGATED_ISSUE, ' ')
+  return PROJECT_ISSUE.test(cleaned)
+}
+
+/** 助手侧分类：顺序即优先级，证据类（链接/版本/提交）先于泛化的结论。 */
+function classifyAssistant(sentence: string): DurableSignalKind | undefined {
+  if (GITHUB_LINK.test(sentence)) return 'project-state'
+  if ((VERSION_CONTEXT.test(sentence) && SEMVER.test(sentence)) || PRODUCT_VERSION.test(sentence)) return 'project-state'
+  if (COMMIT_CONTEXT.test(sentence) && COMMIT_HASH.test(sentence)) return 'project-state'
+  if (ROOT_CAUSE.test(sentence) || CONCLUSION.test(sentence)) return 'finding'
+  if (STAGE_DONE.test(sentence)) return 'stage'
+  if (hasProjectIssue(sentence)) return 'project-state'
+  if (OPEN_QUESTION.test(sentence)) return 'open-question'
   return undefined
 }
 
@@ -110,8 +206,77 @@ export function detectDurableSignals(input: string, limit = MAX_SIGNALS): Durabl
     const classified = classify(sentence)
     if (classified === undefined) continue
     seen.add(text)
-    signals.push({ ...classified, text })
+    signals.push({ ...classified, text, source: 'user' })
     if (signals.length >= limitValue) break
   }
   return signals
+}
+
+/**
+ * 从助手自己产出的一段文本里识别值得落库的结论。
+ *
+ * 只返回 strong：根因/排障结论、阶段完成、项目错误与遗漏、版本/commit/GitHub 链接、未决问题。
+ * 普通解释、代码修改过程、工具调用前言都不返回；调用方还必须按内容哈希去重，避免每步刷屏。
+ */
+export function detectAssistantSignals(input: string, limit = MAX_ASSISTANT_SIGNALS): DurableSignal[] {
+  if (input.trim().length === 0) return []
+  const limitValue = Number.isSafeInteger(limit)
+    ? Math.max(1, Math.min(MAX_ASSISTANT_SIGNALS, limit))
+    : MAX_ASSISTANT_SIGNALS
+  // 长回答的结论既可能在开头也可能在结尾：只取首尾各 6k，避免扫描整段超长文本。
+  const scoped = input.length > MAX_ASSISTANT_INPUT
+    ? `${input.slice(0, MAX_ASSISTANT_INPUT / 2)}\n${input.slice(-MAX_ASSISTANT_INPUT / 2)}`
+    : input
+  const seen = new Set<string>()
+  const signals: DurableSignal[] = []
+  for (const sentence of assistantSentences(scoped)) {
+    if (sentence.length < 6) continue
+    const kind = classifyAssistant(sentence)
+    if (kind === undefined) continue
+    const text = excerpt(sentence)
+    if (text.length === 0 || seen.has(text)) continue
+    seen.add(text)
+    signals.push({ kind, strength: 'strong', text, source: 'assistant' })
+    if (signals.length >= limitValue) break
+  }
+  return signals
+}
+
+/** 归一化后的短确认判定：去掉尾部标点后整句必须就是一个确认词。 */
+export function isShortConfirmation(input: string): boolean {
+  const normalized = compact(input)
+    .replace(/[。！!，,、~～\s]+$/u, '')
+    .toLowerCase()
+  if (normalized.length === 0 || normalized.length > 12) return false
+  return SHORT_CONFIRMATION.test(normalized)
+}
+
+/** 上一条助手消息是否在提方案/计划/建议/步骤（短确认只有在此上下文里才算决定）。 */
+export function looksLikeAssistantProposal(input: string): boolean {
+  const text = input.trim()
+  if (text.length < 12) return false
+  return PROPOSAL.test(text) || NUMBERED_PLAN.test(text)
+}
+
+/**
+ * 用户短确认 + 上一条助手在提方案 = 决定类信号。
+ *
+ * 普通“好”没有方案上下文时不返回；这样既不会把寒暄写成记忆，也不会漏掉“就这样”这种
+ * 用户已经拍板的结论。
+ */
+export function detectConfirmationSignal(
+  userText: string,
+  lastAssistantText: string | undefined,
+): DurableSignal | undefined {
+  if (lastAssistantText === undefined || lastAssistantText.trim().length === 0) return undefined
+  if (!isShortConfirmation(userText)) return undefined
+  if (!looksLikeAssistantProposal(lastAssistantText)) return undefined
+  const confirmation = excerpt(userText, 40)
+  const proposal = excerpt(lastAssistantText, 120)
+  return {
+    kind: 'decision',
+    strength: 'strong',
+    source: 'user',
+    text: `${confirmation}（确认上一条助手方案：${proposal}）`,
+  }
 }

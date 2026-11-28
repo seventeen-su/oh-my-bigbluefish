@@ -1,11 +1,21 @@
 /**
  * 宿主钩子层：agent/pre-step（T0 常驻 + T1 事件注入）、tools/pre-execute（派发前预取）、
  * tools/post-execute（工具结果即时召回）、session/disposed（会话态清理），以及
- * session/event 的原始事件观察（adoption / T1 触发）。
+ * session/event 的原始事件观察（adoption / T1 触发 / 记忆检查点）。
  *
  * 本模块只做「何时召回、怎么装配」：会话态与 receipt 记账在 `t1-session.ts`，
- * 检索与预算在 retrieval/recall 层，宿主接线由 `wireHostHook` 记进 Supervisor。
- * 事件/工具钩子里的异常一律转日志或放行，绝不把异常抛回宿主。
+ * 检查点账本在 `memory-check.ts`，检索与预算在 retrieval/recall 层，宿主接线由
+ * `wireHostHook` 记进 Supervisor。事件/工具钩子里的异常一律转日志或放行，绝不把异常
+ * 抛回宿主。
+ *
+ * 记忆检查点的真实事件来源（7.4 核对 DSH 0.2.2 源码后确定）：
+ * - 助手结论：`assistant/message` 会话事件（agent/pre-step 的 payload.messages 只有
+ *   inbox 认领的消息，不含历史 assistant 消息；宿主若把 assistant 消息并入本步也会扫描）；
+ * - 压缩：`compaction/start|summary|end|prune` 会话事件。DSH 没有 pre-compaction 插件钩子，
+ *   最早可观察点是 `compaction/start`（摘要之前落库）；检查点保留到下一次 pre-step；
+ * - 任务完成：`team/task`（status=completed）或 `goal/change`（operation=complete）；
+ * - 子代理结算：父会话可见的是 `user/message` 且 `source.kind='subagent-settled'`；
+ *   `subagent/end` 是 subagent 服务的 Cordis 生命周期事件，不是 session/event。
  */
 import { randomUUID } from 'node:crypto'
 import { asRecord, sessionFromExec } from '../../packages/v7/src/adapters/dsh/host.js'
@@ -19,23 +29,24 @@ import type { RecallScenario } from '../../packages/v7/src/retrieval/types.js'
 import type { ResidentBoardsOptions, RecallNotice } from '../../packages/v7/src/recall/resident.js'
 import { buildEventRecallText, buildResident } from '../../packages/v7/src/recall/resident.js'
 import { recallScenarioForQuery } from '../../packages/v7/src/app/recall.js'
-import { extractQuerySignals } from '../../packages/v7/src/domain/text.js'
 import type { Logger } from '../../packages/v7/src/ports/jobs.js'
 import type { JobQueue } from '../../packages/v7/src/ports/jobs.js'
 import { wireHostHook, type Supervisor } from './supervisor.js'
 import { appendT1Message, isEnterDecisionLike } from './t1-message.js'
 import {
+  buildT1QueryPlan,
   hasStrongSignal,
   isRecallTriggerEvent,
   recallContentFingerprint,
+  scenarioForT1,
   shouldRecallOnPreStep,
   shouldRecallToolResult,
   stepKeyOf,
   toolFailed,
 } from './t1.js'
 import {
+  contentText,
   eventText,
-  lastRoundsText,
   lastToolText,
   lastUserText,
   messageOf,
@@ -45,6 +56,7 @@ import {
 import { evidenceFromSessionEvent } from './adoption-evidence.js'
 import type { V7Config } from './config.js'
 import { rememberSessionState, type PrefetchedT1, type T1Session } from './t1-session.js'
+import type { SubagentSettlementObservation } from './memory-check.js'
 
 /**
  * 一次 pre-step 里 T1 的准备结果。
@@ -65,6 +77,99 @@ interface PreparedT1Injection {
   readonly step?: number
   /** 本次装配的 receipt/命中；只有文本真的追加进 decision.messages 时才登记采用。 */
   readonly notice?: RecallNotice
+}
+
+/** 本步 claimed 消息里的助手文本（正常 DSH 不会出现在 pre-step，宿主变体/测试可能）。 */
+interface ClaimedAssistantText {
+  readonly text: string
+  readonly turn?: number
+  readonly step?: number
+}
+
+function positionOf(
+  turn: number | undefined,
+  step: number | undefined,
+): { turn?: number; step?: number } {
+  return {
+    ...(turn === undefined ? {} : { turn }),
+    ...(step === undefined ? {} : { step }),
+  }
+}
+
+/** pre-step 的 messages 正常只有 inbox 消息；宿主若把 assistant 消息并入本步，也一并观察。 */
+function assistantMessagesOf(messages: unknown): ClaimedAssistantText[] {
+  if (!Array.isArray(messages)) return []
+  const claims: ClaimedAssistantText[] = []
+  for (const raw of messages) {
+    const record = asRecord(raw)
+    if (record === undefined) continue
+    const source = asRecord(record['source'])
+    const assistant = record['role'] === 'assistant' || source?.['kind'] === 'model'
+    if (!assistant) continue
+    const text = contentText(record['content'])
+    if (text.trim().length === 0) continue
+    const turn = typeof record['turn'] === 'number' ? record['turn'] : undefined
+    const step = typeof record['step'] === 'number' ? record['step'] : undefined
+    claims.push({ text, ...positionOf(turn, step) })
+  }
+  return claims
+}
+
+/** 父会话里的子代理结算消息：真实形状是 `user/message` 的 `source.kind='subagent-settled'`。 */
+function subagentSettlementsOf(messages: unknown): SubagentSettlementObservation[] {
+  if (!Array.isArray(messages)) return []
+  const claims: SubagentSettlementObservation[] = []
+  for (const raw of messages) {
+    const record = asRecord(raw)
+    const source = asRecord(record?.['source'])
+    if (source?.['kind'] !== 'subagent-settled') continue
+    const childSessionId = typeof source['senderSessionId'] === 'string' ? source['senderSessionId'] : undefined
+    const stopReason = typeof source['stopReason'] === 'string' ? source['stopReason'] : undefined
+    claims.push({
+      text: contentText(record?.['content']),
+      ...(childSessionId === undefined ? {} : { childSessionId }),
+      ...(stopReason === undefined ? {} : { stopReason }),
+    })
+  }
+  return claims
+}
+
+function subagentSettlementOfEvent(data: unknown): SubagentSettlementObservation | undefined {
+  const record = asRecord(data)
+  const source = asRecord(record?.['source'])
+  if (source?.['kind'] !== 'subagent-settled') return undefined
+  const childSessionId = typeof source['senderSessionId'] === 'string' ? source['senderSessionId'] : undefined
+  const stopReason = typeof source['stopReason'] === 'string' ? source['stopReason'] : undefined
+  return {
+    text: contentText(record?.['content']),
+    ...(childSessionId === undefined ? {} : { childSessionId }),
+    ...(stopReason === undefined ? {} : { stopReason }),
+  }
+}
+
+/**
+ * 事件的聚焦文本：只取一个来源的自然语言，不把整个事件 JSON 当查询。
+ *
+ * 真实 DSH 事件：`compaction/summary.summary` 是 ContentBlock[]；`team/task.task`
+ * 有 subject/description；`goal/change.goal.objective` 是目标文本。
+ */
+function eventFocusText(type: string, data: unknown): string {
+  const record = asRecord(data)
+  if (record === undefined) return ''
+  // 真实事件只有 compaction/summary 带摘要；兼容旧宿主/测试把 summary 放在 start 上。
+  if (type.startsWith('compaction/')) return contentText(record['summary'])
+  if (type === 'team/task') {
+    const task = asRecord(record['task'])
+    return [task?.['subject'], task?.['description']]
+      .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+      .join(' ')
+  }
+  if (type === 'goal/change') {
+    const goal = asRecord(record['goal'])
+    return typeof goal?.['objective'] === 'string' ? goal['objective'] : ''
+  }
+  if (type === 'user/message') return contentText(record['content'])
+  return ''
 }
 
 export interface HostHooksDeps {
@@ -102,37 +207,83 @@ export interface HostHooksHandle {
 export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
   const { ctx, supervisor, logger, config, store, engine, promptSink, checkpointSink, session } = deps
 
+  /**
+   * 最近一次 post-execute 的工具失败状态：pre-step 的 scenario 只能看当前工具结果。
+   * 这不是检索缓存，只在同一 (turn, step+1) 内有效；不拼用户文本或历史轮次。
+   */
+  const lastToolFailure = new Map<string, { readonly turn?: number; readonly step?: number; readonly failed: boolean }>()
+
   /** 清掉一个 session 的全部 T0/T1 会话态，并清空它的 system prompt 文本。 */
   const clearSessionState = (sessionId: string): void => {
     session.clear(sessionId)
+    lastToolFailure.delete(sessionId)
     promptSink.write(sessionId, '')
+    checkpointSink.write(sessionId, '')
   }
 
   /**
-   * session/event 的单一入口：先按事件形状归一化成采用证据，再处理 T1 触发/压缩。
+   * session/event 的单一入口：先按事件形状归一化成采用证据，再处理 T1 触发/压缩/检查点。
    *
    * 返回 Promise 只为了让测试/组合根能在事件处理完后读取证据；宿主忽略返回值也不影响
    * 投递。这里不做“看到标题/ID 就 adopted”：引用由 adoption-evidence 判定，验证由
    * 独立的用户确认/工具成功/任务完成触发。
    */
   const observeEvent = (sessionId: string, type: string, data: unknown): void | Promise<void> => {
-    const text = eventText(data)
+    const dataRecord = asRecord(data)
+    // 助手侧结论：真实事件是 assistant/message；只进检查点账本，不产生采用证据。
+    if (type === 'assistant/message') {
+      const message = asRecord(dataRecord?.['message'])
+      const text = contentText(message?.['content'] ?? dataRecord?.['content'])
+      const turn = typeof dataRecord?.['turn'] === 'number' ? dataRecord['turn'] : undefined
+      const step = typeof dataRecord?.['step'] === 'number' ? dataRecord['step'] : undefined
+      if (text.trim().length > 0) {
+        session.observeAssistantMessage(sessionId, text, positionOf(turn, step))
+      }
+    }
+    // 子代理结算：父会话可见的 user/message（source.kind='subagent-settled'）。
+    // 子代理会话没有 omb_* 工具，所以由父会话代写它的发现。
+    if (type === 'user/message') {
+      const settlement = subagentSettlementOfEvent(data)
+      if (settlement !== undefined) session.observeSubagentSettled(sessionId, settlement)
+    }
     const evidence = evidenceFromSessionEvent(type, data)
     // 任务边界必须先同步生效：后续 Exposure/证据才能落到正确的 (session, task) 机会。
     for (const item of evidence) {
       if (item.kind === 'task-state') session.observeTaskState(sessionId, item.taskId, item.taskStatus ?? 'active')
       // 完成的任务不再作为后续 Exposure 的当前任务；验证本身由事件显式 taskId 定位。
-      if (item.kind === 'task-completed') session.observeTaskState(sessionId, item.taskId, 'cleared')
+      if (item.kind === 'task-completed') {
+        session.observeTaskState(sessionId, item.taskId, 'cleared')
+        // 真实 task 字段：team/task.task.subject/description 或 goal/change.goal.objective。
+        // 任务完成不只是切边界，还要提醒写本阶段结论、证据与未决问题。
+        if (item.taskId !== undefined) {
+          session.observeTaskCompleted(sessionId, {
+            taskId: item.taskId,
+            text: item.text,
+            ...(item.eventType === undefined ? {} : { eventType: item.eventType }),
+          })
+        }
+      }
     }
     const actionable = evidence.filter(item => item.kind !== 'task-state')
     const ingestion = actionable.length === 0 ? undefined : session.ingestEvidence(sessionId, actionable)
     if (type.startsWith('compaction/')) {
+      session.observeCompaction(
+        sessionId,
+        type,
+        typeof dataRecord?.['compactionId'] === 'string' ? dataRecord['compactionId'] : undefined,
+      )
       session.residentCache.delete(sessionId)
       // 压缩后旧工具结果的 T1 已经过期；丢掉 immediateT1 与指纹，让待消费事件重新召回。
       session.immediateT1.delete(sessionId)
       session.lastT1.delete(sessionId)
       session.clearT1Content(sessionId)
-      session.pendingT1.set(sessionId, { scenario: 'session-start', query: text.slice(0, 4_000) })
+      // DSH 没有 pre-compaction 钩子：compaction/start 是最早可观察点，检查点留到下一次
+      // pre-step。summary 有真实摘要文本时用它做重召回查询，start/end 不塞 JSON。
+      const focus = eventFocusText(type, data).slice(0, 4_000)
+      const existing = session.pendingT1.get(sessionId)
+      if (focus.trim().length > 0 || existing === undefined) {
+        session.pendingT1.set(sessionId, { scenario: 'session-start', query: focus })
+      }
       return ingestion
     }
     if (isRecallTriggerEvent(type)) {
@@ -141,7 +292,10 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       session.lastT1.delete(sessionId)
       // 只清待消费事件，不清内容窗口：task/team/subagent 事件在长任务里很频繁，
       // 若每次触发都清窗口，60–90 步内同一段 T1 会反复注入。只有 compaction/* 才重计。
-      session.pendingT1.set(sessionId, { scenario: 'session-start', query: text.slice(0, 4_000) })
+      session.pendingT1.set(sessionId, {
+        scenario: 'manual',
+        query: eventFocusText(type, data).slice(0, 4_000),
+      })
     }
     return ingestion
   }
@@ -161,17 +315,19 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     const callId = typeof record?.['callId'] === 'string' ? record['callId'] : undefined
     const name = typeof record?.['name'] === 'string' ? record['name'] : ''
     if (callId === undefined || name.length === 0 || name.startsWith('omb_')) return
-    const raw = [name, eventText(record?.['arguments'])].filter(part => part.length > 0).join('\n').slice(0, 8_000)
+    const argumentsText = eventText(record?.['arguments'])
+    const raw = [name, argumentsText].filter(part => part.length > 0).join('\n').slice(0, 8_000)
     if (raw.trim().length === 0) return
-    // 只有路径/错误码/代码样式标识符才值得在派发前先查一次；普通成功工具不预取。
+    // 只有路径/错误码/带上下文标识才值得在派发前先查一次；普通成功工具不预取。
     if (!hasStrongSignal(raw)) return
     // 本步已经投递过 T1（pre-step 或前一个工具结果），不再为第二个工具预取。
     const position = sessionId === undefined ? undefined : session.currentStep.get(sessionId)
     if (sessionId !== undefined && position !== undefined && session.t1Step.get(sessionId) === position.key) return
-    const query = (() => {
-      const signals = extractQuerySignals(raw)
-      return [raw, ...signals.paths, ...signals.errorCodes, ...signals.identifiers.slice(0, 8)].join(' ')
-    })()
+    const plan = buildT1QueryPlan({
+      toolName: name,
+      ...(argumentsText.length === 0 ? {} : { toolArguments: argumentsText }),
+    })
+    if (plan.query.trim().length === 0) return
     const promise = (async (): Promise<PrefetchedT1> => {
       const context = await deps.resolveContext(exec)
       if (context === undefined) return { text: '' }
@@ -179,7 +335,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       const text = await buildEventRecallText(
         engine,
         context,
-        query,
+        plan.query,
         'tool-before',
         400,
         captured => { notice = captured },
@@ -235,7 +391,13 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       const raw = [name, argumentsText, resultText].filter(part => part.length > 0).join('\n').slice(0, 8_000)
       if (raw.trim().length === 0) return decision
       const failed = toolFailed(resultRecord?.['isError'] === true, resultText)
-      // 普通成功工具不召回：只有失败，或参数/结果带路径、错误码、代码样式标识符才进入 T1。
+      // scenario 只看当前工具结果/isError：把状态留在会话里，下一步 pre-step 不再拼用户文本。
+      const failurePosition = session.currentStep.get(sessionId)
+      rememberSessionState(lastToolFailure, sessionId, {
+        ...(failurePosition === undefined ? {} : { turn: failurePosition.turn, step: failurePosition.step }),
+        failed,
+      })
+      // 普通成功工具不召回：只有失败，或参数/结果带路径、错误码、上下文标识才进入 T1。
       if (!shouldRecallToolResult({ failed, argumentsText, resultText })) {
         if (callId !== undefined) session.prefetchedT1.delete(callId)
         return decision
@@ -246,10 +408,18 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         if (callId !== undefined) session.prefetchedT1.delete(callId)
         return decision
       }
-      const signals = extractQuerySignals(raw)
-      const query = [raw, ...signals.paths, ...signals.errorCodes, ...signals.identifiers.slice(0, 8)].join(' ')
+      const plan = buildT1QueryPlan({
+        toolName: name,
+        ...(argumentsText.length === 0 ? {} : { toolArguments: argumentsText }),
+        ...(resultText.length === 0 ? {} : { toolResult: resultText }),
+        failedTool: failed,
+      })
+      if (plan.query.trim().length === 0) {
+        if (callId !== undefined) session.prefetchedT1.delete(callId)
+        return decision
+      }
       // 跨 step 内容指纹：同一个工具结果重复出现时不重复注入；步内配额由 t1Step 负责。
-      const fingerprint = recallContentFingerprint({ sessionId, query, result: resultText })
+      const fingerprint = recallContentFingerprint({ sessionId, query: plan.query, result: resultText })
       if (session.lastT1.get(sessionId) === fingerprint) {
         if (callId !== undefined) session.prefetchedT1.delete(callId)
         return decision
@@ -267,7 +437,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
           buildEventRecallText(
             engine,
             context,
-            query,
+            plan.query,
             failed ? 'tool-error' : 'tool-before',
             400,
             notice => { generatedNotice = notice },
@@ -314,7 +484,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
   }
 
   /**
-   * 汇总本步的 T1 准备结果（只计算 + 写 T0），不碰 decision：
+   * 汇总本步的 T1 准备结果（只计算 + 写 T0/检查点），不碰 decision：
    * - T0（常驻）仍写 `systemPrompt.context` provider（promptSink）；空 T0 也覆盖写空串（RUN-04）；
    * - T1（事件召回）不再写 promptSink：provider 是装配期快照，逐步骤高频 T1 会退化成
    *   整段重装配（历史审查结论）。T1 的注入口是 pre-step 的
@@ -338,6 +508,19 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     // 主动记忆：每次 pre-step 都看最后一条真实用户消息（同一文本在同 turn 只入队一次），
     // 再把检查点写到独立的 context 通道。空串也覆盖写，避免上一轮检查点残留。
     if (userText !== undefined) session.observeUserMessage(sessionId, userText, { turn, step })
+    // 助手侧结论：DSH 的真实来源是 assistant/message 会话事件；这里 defensive 地再扫一遍
+    // 本步 claimed 消息（宿主变体可能把 assistant 消息并入 pre-step）。
+    for (const claim of assistantMessagesOf(record['messages'])) {
+      session.observeAssistantMessage(
+        sessionId,
+        claim.text,
+        positionOf(claim.turn ?? turn, claim.step ?? step),
+      )
+    }
+    // 子代理结算消息在本步被认领时，父会话要在本步就看到检查点（事件到达晚于 pre-step）。
+    for (const settlement of subagentSettlementsOf(record['messages'])) {
+      session.observeSubagentSettled(sessionId, settlement, { turn, step })
+    }
     checkpointSink.write(sessionId, session.renderMemoryCheckpoint(sessionId, { turn, step }))
     const triggered = session.pendingT1.get(sessionId)
     if (triggered !== undefined) {
@@ -390,11 +573,19 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       }
       rememberSessionState(session.residentCache, sessionId, { turn, text: resident })
     }
+    // 聚焦查询：只取“本步当前”的事件、用户消息、工具结果；最近两轮不再拼进查询。
     const toolText = lastToolText(record['messages'])
-    const recentText = lastRoundsText(record['messages'], 2)
-    const eventSource = [triggered?.query, recentText, userText, toolText]
-      .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
-      .join('\n')
+    const failure = lastToolFailure.get(sessionId)
+    const failedNow = failure?.failed === true
+      && (failure.turn === undefined || turn === undefined || failure.turn === turn)
+      && (failure.step === undefined || step === undefined || step === failure.step + 1)
+    const plan = buildT1QueryPlan({
+      ...(triggered?.query !== undefined && triggered.query.trim().length > 0 ? { eventText: triggered.query } : {}),
+      ...(userText === undefined ? {} : { userText }),
+      ...(toolText === undefined ? {} : { toolResult: toolText }),
+      failedTool: failedNow,
+    })
+    const eventSource = plan.query
     // 跨 step 的内容指纹不含 turn/step：同一段事件源在下一步不能因步号变化重复召回。
     const contentFingerprint = recallContentFingerprint({ sessionId, query: eventSource })
     // 工具结果已通过 additionalContexts 投递过 T1：本步不再追加同一段文本。
@@ -409,19 +600,18 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     } else if (shouldRecallOnPreStep({ pending: triggered !== undefined, text: eventSource })) {
       const alreadyRecalled = stepKey !== undefined && session.t1Step.get(sessionId) === stepKey
       if (!alreadyRecalled && session.lastT1.get(sessionId) !== contentFingerprint) {
-        const signals = extractQuerySignals(eventSource)
-        const query = [eventSource, ...signals.paths, ...signals.errorCodes, ...signals.identifiers.slice(0, 8)].join(' ')
         const scenario: RecallScenario = triggered?.scenario
-          ?? (userText !== undefined && recallScenarioForQuery(userText) === 'last-time'
-            ? 'last-time'
-            : toolFailed(false, eventSource)
-              ? 'tool-error'
-              : turn === 1 ? 'session-start' : 'manual')
+          ?? scenarioForT1({
+            failedTool: failedNow,
+            ...(userText === undefined ? {} : { userText }),
+            ...(turn === undefined ? {} : { turn }),
+            lastTime: userText !== undefined && recallScenarioForQuery(userText) === 'last-time',
+          })
         injected = await withTimeout(
           buildEventRecallText(
             engine,
             context,
-            query,
+            eventSource,
             scenario,
             400,
             // 先捕获 notice：宿主 reject 的 step 不会追加消息，那时不该登记 receipt/采用等待。
@@ -536,4 +726,3 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     },
   }
 }
-
