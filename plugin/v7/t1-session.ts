@@ -44,7 +44,12 @@ import {
   type TaskStatus,
 } from './adoption-evidence.js'
 import { T1ContentWindow, type StepPosition } from './t1.js'
-import { MemoryCheckpointLedger, type MemoryPosition } from './memory-check.js'
+import {
+  MemoryCheckpointLedger,
+  type MemoryPosition,
+  type SubagentSettlementObservation,
+  type TaskCompletionObservation,
+} from './memory-check.js'
 
 const SESSION_STATE_LIMIT = 256
 /** 每个会话保留最近 N 次注入的候选；更早的候选已被观察过，不必为引用无限保留。 */
@@ -192,6 +197,18 @@ export interface T1Session {
   flushEvidence(sessionId: string): Promise<void>
   /** 观察真实用户消息：只有值得长期保存的 strong 信号进入检查点队列。 */
   observeUserMessage(sessionId: string, text: string, position?: MemoryPosition): void
+  /** 观察助手消息：根因/阶段完成/项目错误与遗漏/版本/commit/链接/未决问题等 strong 结论入队。 */
+  observeAssistantMessage(sessionId: string, text: string, position?: MemoryPosition): void
+  /** 压缩事件：登记一条保留到下一次 pre-step 的强检查点（DSH 没有 pre-compaction 钩子）。 */
+  observeCompaction(sessionId: string, kind: string, compactionId?: string): void
+  /** 任务完成（真实 team/task 或 goal/change）：登记“本阶段结论、证据、未决问题”检查点。 */
+  observeTaskCompleted(sessionId: string, observation: TaskCompletionObservation, position?: MemoryPosition): void
+  /** 子代理结算：提醒父会话代写子代理发现（子代理会话没有 omb_* 工具）。 */
+  observeSubagentSettled(
+    sessionId: string,
+    observation: SubagentSettlementObservation,
+    position?: MemoryPosition,
+  ): void
   /** 本次 pre-step 要显示的检查点文本；空串表示不显示并应覆盖写空。 */
   renderMemoryCheckpoint(sessionId: string, position?: MemoryPosition): string
   /** 成功的 omb_remember/omb_update 销账。 */
@@ -748,6 +765,13 @@ export function createT1Session(deps: { readonly store: PostgresStore; readonly 
     observeTaskState,
     flushEvidence,
     observeUserMessage: (sessionId, text, position) => memory.observeUserMessage(sessionId, text, position ?? {}),
+    observeAssistantMessage: (sessionId, text, position) =>
+      memory.observeAssistantMessage(sessionId, text, position ?? {}),
+    observeCompaction: (sessionId, kind, compactionId) => memory.observeCompaction(sessionId, kind, compactionId),
+    observeTaskCompleted: (sessionId, observation, position) =>
+      memory.observeTaskCompleted(sessionId, observation, position ?? {}),
+    observeSubagentSettled: (sessionId, observation, position) =>
+      memory.observeSubagentSettled(sessionId, observation, position ?? {}),
     renderMemoryCheckpoint: (sessionId, position) => memory.render(sessionId, position ?? {}),
     noteMemoryWrite: (sessionId, position) => memory.noteWrite(sessionId, position ?? {}),
     memoryPendingCount: sessionId => memory.pendingCount(sessionId),

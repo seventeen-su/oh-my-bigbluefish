@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { detectDurableSignals } from '../../../packages/v7/src/domain/memory-signal.js'
+import {
+  detectAssistantSignals,
+  detectConfirmationSignal,
+  detectDurableSignals,
+  isShortConfirmation,
+  looksLikeAssistantProposal,
+} from '../../../packages/v7/src/domain/memory-signal.js'
 
 describe('主动记忆信号识别', () => {
   it('识别以后/不要再这类跨会话偏好', () => {
@@ -49,5 +55,99 @@ describe('主动记忆信号识别', () => {
     const signals = detectDurableSignals('以后用 pnpm；以后用 pnpm；我本机有 gh；我们决定采用方案 B；端口是 5432')
     expect(signals).toHaveLength(3)
     expect(new Set(signals.map(signal => signal.text)).size).toBe(signals.length)
+  })
+})
+
+describe('助手侧结论信号', () => {
+  it('识别根因/排障结论与阶段完成', () => {
+    expect(detectAssistantSignals('根因是 requestHeader 快照早于 pre-step。')[0]).toMatchObject({
+      kind: 'finding',
+      strength: 'strong',
+      source: 'assistant',
+    })
+    expect(detectAssistantSignals('第二阶段完成了，验收通过。')[0]).toMatchObject({
+      kind: 'stage',
+      strength: 'strong',
+    })
+  })
+
+  it('识别项目错误与遗漏，但 0 errors/no error 不算', () => {
+    expect(detectAssistantSignals('这里有一个回归：未覆盖 compaction/start。')[0]).toMatchObject({
+      kind: 'project-state',
+    })
+    expect(detectAssistantSignals('构建通过，0 errors，0 warnings。')).toEqual([])
+    expect(detectAssistantSignals('测试结果 no error。')).toEqual([])
+    expect(detectAssistantSignals('没有错误，也没有遗漏。')).toEqual([])
+  })
+
+  it('识别版本/commit/GitHub 链接', () => {
+    expect(detectAssistantSignals('OMB 7.4.0 已发布。')[0]).toMatchObject({ kind: 'project-state' })
+    expect(detectAssistantSignals('commit 8459bab.')[0]).toMatchObject({ kind: 'project-state' })
+    expect(detectAssistantSignals('见 https://github.com/example/repo/pull/42 。')[0]).toMatchObject({
+      kind: 'project-state',
+    })
+  })
+
+  it('识别未决问题', () => {
+    expect(detectAssistantSignals('压缩钩子尚未确认，留待下一轮。')[0]).toMatchObject({
+      kind: 'open-question',
+    })
+  })
+
+  it('普通解释、代码修改过程和寒暄不触发', () => {
+    expect(detectAssistantSignals('我先读一下文件，然后改函数。')).toEqual([])
+    expect(detectAssistantSignals('这个函数的返回值是数组。')).toEqual([])
+    expect(detectAssistantSignals('好的，继续。')).toEqual([])
+  })
+
+  it('忽略围栏代码里的内容，但保留行内代码中的版本/链接', () => {
+    expect(detectAssistantSignals('```ts\n// 根因是这里\n```')).toEqual([])
+    expect(detectAssistantSignals('升级到 `7.4.0` 了。')[0]).toMatchObject({ kind: 'project-state' })
+  })
+
+  it('超长回答只看首尾各 6k，结尾的结论仍能识别', () => {
+    const filler = '这里是普通说明。'.repeat(1_600)
+    expect(filler.length).toBeGreaterThan(12_000)
+    const signals = detectAssistantSignals(`${filler}结论是 T1 查询需要拆成 fulltext 与 vector。`)
+    expect(signals[0]).toMatchObject({ kind: 'finding' })
+  })
+})
+
+describe('短确认与方案上下文', () => {
+  it.each([
+    ['好', true],
+    ['好的！', true],
+    ['可以', true],
+    ['行', true],
+    ['就这样', true],
+    ['没问题', true],
+    ['OK', true],
+    ['对', true],
+    ['嗯', true],
+    ['好，那我们开始改 hooks 和 t1', false],
+    ['继续', false],
+    ['这个函数改成 async', false],
+  ])('给定 %s 当判断短确认则 %s', (text, expected) => {
+    expect(isShortConfirmation(text)).toBe(expected)
+  })
+
+  it('识别助手在提方案/计划/步骤', () => {
+    expect(looksLikeAssistantProposal('我的计划是：先改 hooks，再补测试。')).toBe(true)
+    expect(looksLikeAssistantProposal('建议按以下步骤执行：1. 改代码 2. 跑测试')).toBe(true)
+    expect(looksLikeAssistantProposal('当前目录里有两个文件。')).toBe(false)
+    expect(looksLikeAssistantProposal('好的')).toBe(false)
+  })
+
+  it('短确认 + 上一条助手在提方案 = 决定信号', () => {
+    const signal = detectConfirmationSignal('就这样', '我的计划是：先改 hooks，再补测试，最后跑 typecheck。')
+    expect(signal).toMatchObject({ kind: 'decision', strength: 'strong' })
+    expect(signal?.text).toContain('就这样')
+    expect(signal?.text).toContain('确认上一条助手方案')
+  })
+
+  it('短确认没有方案上下文/没有助手消息不触发', () => {
+    expect(detectConfirmationSignal('好', undefined)).toBeUndefined()
+    expect(detectConfirmationSignal('好', '当前目录里有两个文件。')).toBeUndefined()
+    expect(detectConfirmationSignal('继续', '我的计划是：先改 hooks，再补测试。')).toBeUndefined()
   })
 })
