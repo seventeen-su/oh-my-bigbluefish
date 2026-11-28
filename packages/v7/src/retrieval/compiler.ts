@@ -1,7 +1,7 @@
 import type { Category, EntityKind, StateStatus } from '../domain/entity.js'
 import { fail, invalid } from '../domain/errors.js'
 import { extractQuerySignals, normalizeText, tokenize } from '../domain/text.js'
-import type { FusionGate, RetrievalConfig, ScenarioConfig } from './config.js'
+import type { AbsoluteGate, FusionGate, RetrievalConfig, ScenarioConfig } from './config.js'
 import { RECALL_SCENARIOS, STAGE_ONE_CHANNELS } from './constants.js'
 import { isValidTimeZone, localDayStartDaysAgo } from './timezone.js'
 import type { ExpansionMode, RecallRequest, RecallScenario, StageOneChannel, TimeWindow } from './types.js'
@@ -25,10 +25,26 @@ import type { ExpansionMode, RecallRequest, RecallScenario, StageOneChannel, Tim
  */
 
 /** 计划 schema 版本；字段不兼容变更必须升版本，`parseRetrievalPlan` 会拒绝旧版本。 */
-export const PLAN_SCHEMA = 'omb.retrieval-plan/2'
+export const PLAN_SCHEMA = 'omb.retrieval-plan/3'
 
-/** 阶段一 + 阶段二扩展的总预算（ms）；缺省值对齐宿主 pre-step 的 1.5s 上限。 */
-export const DEFAULT_STAGE_ONE_BUDGET_MS = 1500
+/**
+ * 整条召回管线的总预算（ms）：阶段一/图扩展 + 摘要/富化/事件写入都要在这个预算内。
+ * 缺省对齐宿主 pre-step 的 1.5s 上限（T1 的 withTimeout 也按它）。
+ */
+export const DEFAULT_RECALL_BUDGET_MS = 1500
+
+/**
+ * 从总预算里预留的后处理预算（ms）：检索一结束就只剩这块时间给 summaries /
+ * priorFeatures / recall_event / markAccessed。取 300ms 是给 2 条批量 SQL + 1~2 条
+ * 审计写入留余量；实际剩余时间少于此值时后处理步骤会被跳过（不会启动再等）。
+ */
+export const DEFAULT_POST_PROCESS_RESERVE_MS = 300
+
+/** 阶段一 + 图扩展的缺省预算（总预算 − 后处理保留）。 */
+export const DEFAULT_RETRIEVAL_BUDGET_MS = DEFAULT_RECALL_BUDGET_MS - DEFAULT_POST_PROCESS_RESERVE_MS
+
+/** 阶段一 + 阶段二扩展的总预算（ms）；旧名保留，值已改为「总预算减去后处理保留」。 */
+export const DEFAULT_STAGE_ONE_BUDGET_MS = DEFAULT_RETRIEVAL_BUDGET_MS
 
 /** 单个 provider 的超时（ms）；实际生效值 = min(本值, 计划剩余预算)。 */
 export const DEFAULT_PROVIDER_TIMEOUT_MS = 1000
@@ -51,6 +67,30 @@ interface PlanQuerySignals {
   readonly identifiers: readonly string[]
   readonly errorCodes: readonly string[]
 }
+
+/**
+ * 聚焦查询的落盘形状：不同通道用不同文本，审计时能直接看到「这次到底拿什么去查」。
+ *
+ * - `fulltext`：精确诊断文本（error/tool）+ 用户意图，词表从它编译；
+ * - `vector`：只吃用户意图/短上下文（自然语言语义）；
+ * - `singleChar`：语义聚焦文本（很短时才触发单字回退）；
+ * - `trigger`：与全文同一份聚焦文本（正则触发只在这个文本上匹配）。
+ */
+interface PlanQueries {
+  readonly fulltext: string
+  readonly vector: string
+  readonly singleChar: string
+  readonly trigger: string
+}
+
+/** 单个聚焦片段的上限：工具输出可能很长，但查询编译只需要有界词表。 */
+const FOCUS_PART_MAX = 1200
+/** 全文聚焦文本的总上限；超过部分靠词表预算（48 词）裁剪。 */
+const FOCUS_TOTAL_MAX = 2400
+/** 合并多段文本的 signals 上限（单段 extractQuerySignals 自带更小的段内上限）。 */
+const MERGED_PATH_MAX = 12
+const MERGED_ERROR_CODE_MAX = 12
+const MERGED_IDENTIFIER_MAX = 24
 
 /** 查询词的权重来源；provider 只按顺序消费 term，权重用于裁剪与审计。 */
 type WeightedTermKind = 'signal' | 'path' | 'phrase' | 'term'
@@ -82,6 +122,11 @@ interface PlanTime {
   readonly lookback: TimeWindow
   /** 显式且合法的请求时间窗；只有它会收窄最终候选。 */
   readonly explicit?: TimeWindow
+  /**
+   * 回看窗由**查询里的相对时间词**推出（今天/昨天/最近 N 天）：这类纯时间查询
+   * 允许 time 通道提供结构绝对证据（"昨天做了什么"不能因为没有内容词而永远空）。
+   */
+  readonly queryDerived: boolean
   /** 请求里给了非法 timeWindow 时的回退原因；序列化在计划里，重放也能解释。 */
   readonly fallbackReason?: string
 }
@@ -113,13 +158,17 @@ interface PlanThresholds {
   readonly fusedFloor: number
   /** 本次计划生效的融合层相对/一致性门控快照（含场景校准）。 */
   readonly fusionGate: FusionGate
+  /** 本次计划生效的绝对相关性门控快照；`null` = 显式关闭（结构查询/单测隔离）。 */
+  readonly absoluteGate: AbsoluteGate | null
 }
 
 interface PlanDeadline {
-  /** 编译锚点 + 预算；绝对时刻，用于审计与队列超时。 */
+  /** 编译锚点 + 总预算；绝对时刻，用于审计与队列超时。 */
   readonly atMs: number
-  /** 执行预算（ms）；运行时按执行锚点重新展开成绝对期限。 */
+  /** 整条召回管线的总预算（ms），含后处理。 */
   readonly ms: number
+  /** 阶段一 + 图扩展的预算（ms）；`ms - retrievalMs` 留给后处理。 */
+  readonly retrievalMs: number
 }
 
 export interface RetrievalPlan {
@@ -127,9 +176,13 @@ export interface RetrievalPlan {
   readonly configVersion: string
   readonly scenario: RecallScenario
   readonly query: string
+  /** 聚焦查询快照；旧请求的四个字段都等于 `query`。 */
+  readonly queries: PlanQueries
   readonly normalizedQuery: string
   readonly expand: ExpansionMode
   readonly hops: 1 | 2
+  /** 显式通道限定（T0 看板）：结构查询不要求语义绝对证据，也跳过图扩展。 */
+  readonly channels?: readonly StageOneChannel[]
   readonly filters: PlanFilters
   readonly time: PlanTime
   readonly signals: PlanQuerySignals
@@ -152,6 +205,13 @@ export interface PlanCompileContext {
   readonly executionAnchorMs: number
   /** 日历日时区（IANA）；请求里的 `timezone` 优先，其次这里，最后用配置的 `timezone`。 */
   readonly timezone?: string
+  /** 整条召回管线预算（ms）；缺省 DEFAULT_RECALL_BUDGET_MS。 */
+  readonly totalBudgetMs?: number
+  /** 后处理保留预算（ms）；缺省 DEFAULT_POST_PROCESS_RESERVE_MS，且 ≤ 总预算−1。 */
+  readonly postReserveMs?: number
+  /** 阶段一 + 图扩展预算；缺省 = 总预算 − 后处理保留。 */
+  readonly retrievalBudgetMs?: number
+  /** 旧名兼容：等同 retrievalBudgetMs（调用方仍按「阶段一预算」理解）。 */
   readonly budgetMs?: number
   readonly providerTimeoutMs?: number
   readonly termBudget?: number
@@ -222,27 +282,111 @@ function resolveTimeZone(request: RecallRequest, context: PlanCompileContext): s
   return requested
 }
 
-function compileTime(request: RecallRequest, scenario: ScenarioConfig, anchorMs: number, timeZone: string): PlanTime {
+function compileTime(
+  request: RecallRequest,
+  scenario: ScenarioConfig,
+  anchorMs: number,
+  timeZone: string,
+  semanticQuery: string,
+): PlanTime {
   const now = new Date(anchorMs).toISOString()
   const explicit = validTimeWindow(request.timeWindow)
-  if (explicit !== undefined) return { now, timezone: timeZone, lookback: explicit, explicit }
+  if (explicit !== undefined) return { now, timezone: timeZone, lookback: explicit, explicit, queryDerived: false }
   const fallback = request.timeWindow === undefined ? {} : { fallbackReason: INVALID_WINDOW_REASON }
-  const queryWindow = queryTimeWindow(request.query, now, timeZone)
-  if (queryWindow !== undefined) return { now, timezone: timeZone, lookback: queryWindow, ...fallback }
+  const queryWindow = queryTimeWindow(semanticQuery, now, timeZone)
+  if (queryWindow !== undefined) {
+    return { now, timezone: timeZone, lookback: queryWindow, queryDerived: true, ...fallback }
+  }
   return {
     now,
     timezone: timeZone,
     lookback: { from: new Date(anchorMs - scenario.timeWindowDays * DAY_MS).toISOString(), to: now },
+    queryDerived: false,
     ...fallback,
   }
 }
 
-function compileSignals(query: string): PlanQuerySignals {
-  const signals = extractQuerySignals(query)
+/** 单个聚焦片段：压成一行、去空白、限长；空串视为缺省。 */
+function cleanFocusPart(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  const text = value.replace(/\s+/g, ' ').trim()
+  if (text.length === 0) return undefined
+  return text.length <= FOCUS_PART_MAX ? text : text.slice(0, FOCUS_PART_MAX)
+}
+
+/** 按顺序拼接去重片段，总长有界；没有片段时返回空串（调用方再回退 query）。 */
+function joinFocusParts(parts: readonly (string | undefined)[]): string {
+  const seen = new Set<string>()
+  const kept: string[] = []
+  let length = 0
+  for (const part of parts) {
+    if (part === undefined || seen.has(part)) continue
+    seen.add(part)
+    if (length + part.length > FOCUS_TOTAL_MAX && kept.length > 0) break
+    kept.push(part)
+    length += part.length + 1
+  }
+  return kept.join('\n').slice(0, FOCUS_TOTAL_MAX).trim()
+}
+
+/**
+ * 聚焦查询编译：同一份 focus 生成四种用途的文本（见 PlanQueries）。
+ *
+ * 关键取舍：
+ * - 全文可以同时吃 error/tool/intent（都是这一步的聚焦片段），但**不含** context；
+ * - 向量只吃 intent/context：工具输出、路径、错误码是精确信号，不是语义；
+ * - trigger 正则与全文同源；字面 key 由合并 signals 单独提供。
+ */
+function compileQueries(request: RecallRequest): PlanQueries {
+  const focus = request.focus
+  if (focus === undefined) {
+    return { fulltext: request.query, vector: request.query, singleChar: request.query, trigger: request.query }
+  }
+  const intent = cleanFocusPart(focus.intent)
+  const error = cleanFocusPart(focus.error)
+  const tool = cleanFocusPart(focus.tool)
+  const context = cleanFocusPart(focus.context)
+  const fulltext = joinFocusParts([error, tool, intent]) || request.query
+  const vector = joinFocusParts([intent, context]) || error || tool || request.query
+  const singleChar = intent ?? context ?? request.query
+  return { fulltext, vector, singleChar, trigger: fulltext }
+}
+
+/** 语义查询（时间窗解析/单字回退）：用户意图优先，其次短上下文，最后才用整段 query。 */
+function semanticQueryOf(request: RecallRequest, queries: PlanQueries): string {
+  const focus = request.focus
+  if (focus === undefined) return queries.vector
+  return joinFocusParts([cleanFocusPart(focus.intent), cleanFocusPart(focus.context)]) || queries.vector
+}
+
+/**
+ * signals（路径/错误码/标识符）从**所有聚焦片段**合并：错误文本与工具参数里的精确信号
+ * 不该被丢弃，但也不能让一个长工具输出挤掉用户请求里的信号。顺序：错误 → 工具 → 意图 →
+ * 上下文，各段内部保持原顺序，跨段去重后有界；focus 全空时才回退到旧 `query`。
+ */
+function compileSignals(request: RecallRequest): PlanQuerySignals {
+  const parts = request.focus === undefined
+    ? [request.query]
+    : [
+        request.focus.error,
+        request.focus.tool,
+        request.focus.intent,
+        request.focus.context,
+      ].filter((part): part is string => part !== undefined && part.trim().length > 0)
+  const effectiveParts = parts.length > 0 ? parts : [request.query]
+  const paths: string[] = []
+  const identifiers: string[] = []
+  const errorCodes: string[] = []
+  for (const part of effectiveParts) {
+    const signals = extractQuerySignals(part)
+    paths.push(...signals.paths)
+    identifiers.push(...signals.identifiers)
+    errorCodes.push(...signals.errorCodes)
+  }
   return {
-    paths: uniqueStrings(signals.paths),
-    identifiers: uniqueStrings(signals.identifiers),
-    errorCodes: uniqueStrings(signals.errorCodes),
+    paths: uniqueStrings(paths).slice(0, MERGED_PATH_MAX),
+    identifiers: uniqueStrings(identifiers).slice(0, MERGED_IDENTIFIER_MAX),
+    errorCodes: uniqueStrings(errorCodes).slice(0, MERGED_ERROR_CODE_MAX),
   }
 }
 
@@ -407,11 +551,22 @@ export function compileRetrievalPlan(request: RecallRequest, context: PlanCompil
   const scenarioName: RecallScenario = request.scenario ?? 'manual'
   const scenario = context.config.scenarios[scenarioName]
   if (scenario === undefined) fail(invalid(`未知召回场景：${scenarioName}`))
-  const budgetMs = Math.max(1, Math.floor(context.budgetMs ?? DEFAULT_STAGE_ONE_BUDGET_MS))
+  const totalMs = Math.max(1, Math.floor(context.totalBudgetMs ?? DEFAULT_RECALL_BUDGET_MS))
+  // 小预算下后处理保留也按比例缩小：否则 120ms 的总预算会被 300ms 的固定保留吃光，
+  // 阶段一直接 0ms 可用、连“哪一步超时”都解释不了。
+  const defaultReserve = Math.min(DEFAULT_POST_PROCESS_RESERVE_MS, Math.floor(totalMs / 4))
+  const reserveCandidate = Math.floor(context.postReserveMs ?? defaultReserve)
+  const postReserve = Math.min(Math.max(0, reserveCandidate), Math.max(0, totalMs - 1))
+  const retrievalDefault = Math.max(1, totalMs - postReserve)
+  const retrievalMs = Math.min(
+    totalMs,
+    Math.max(1, Math.floor(context.retrievalBudgetMs ?? context.budgetMs ?? retrievalDefault)),
+  )
   const providerTimeoutMs = Math.max(1, Math.floor(context.providerTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS))
   const termBudget = Math.max(1, Math.floor(context.termBudget ?? DEFAULT_QUERY_TERM_BUDGET))
-  const signals = compileSignals(request.query)
-  const phrases = extractPhrases(request.query)
+  const queries = compileQueries(request)
+  const signals = compileSignals(request)
+  const phrases = extractPhrases(queries.fulltext)
   const channels = resolveChannels(request.channels)
   // 显式通道限定是“最小召回”语义：不跑图扩展，避免为 T0 状态再打一次 links/expand。
   const expand: ExpansionMode = channels === undefined ? (request.expand ?? 'both') : 'none'
@@ -422,14 +577,16 @@ export function compileRetrievalPlan(request: RecallRequest, context: PlanCompil
     configVersion: context.config.version,
     scenario: scenarioName,
     query: request.query,
-    normalizedQuery: normalizeText(request.query),
+    queries,
+    normalizedQuery: normalizeText(queries.fulltext),
     expand,
     hops: request.hops === 1 ? 1 : 2,
+    ...(channels === undefined ? {} : { channels }),
     filters: compileFilters(request),
-    time: compileTime(request, scenario, anchorMs, timeZone),
+    time: compileTime(request, scenario, anchorMs, timeZone, semanticQueryOf(request, queries)),
     signals,
     phrases,
-    terms: compileTerms(request.query, signals, phrases, termBudget),
+    terms: compileTerms(queries.fulltext, signals, phrases, termBudget),
     providers: compileProviders(context.config, expand, providerTimeoutMs, channels),
     limit: resolveLimit(request, context.config),
     budget: {
@@ -442,8 +599,13 @@ export function compileRetrievalPlan(request: RecallRequest, context: PlanCompil
       singleCharMaxQueryLength: context.config.singleCharMaxQueryLength,
       fusedFloor: context.config.fusedFloor,
       fusionGate: scenario.gate ?? context.config.fusionGate,
+      absoluteGate: context.config.absoluteGate,
     },
-    deadline: { atMs: Math.floor(context.executionAnchorMs) + budgetMs, ms: budgetMs },
+    deadline: {
+      atMs: Math.floor(context.executionAnchorMs) + totalMs,
+      ms: totalMs,
+      retrievalMs,
+    },
   }
   return { ...body, hash: fingerprint(body) }
 }
@@ -477,12 +639,50 @@ export function parseRetrievalPlan(value: unknown): RetrievalPlan {
   if (typeof time.timezone !== 'string' || !isValidTimeZone(time.timezone)) {
     fail(invalid(`RetrievalPlan.time.timezone 必须是可解析的 IANA 时区，实际：${String(time.timezone)}`))
   }
+  if (typeof time.queryDerived !== 'boolean') {
+    fail(invalid('RetrievalPlan.time.queryDerived 必须是布尔值'))
+  }
+  const queries = value.queries
+  if (!isRecord(queries)) fail(invalid('RetrievalPlan.queries 必须是对象'))
+  for (const key of ['fulltext', 'vector', 'singleChar', 'trigger'] as const) {
+    if (typeof queries[key] !== 'string') fail(invalid(`RetrievalPlan.queries.${key} 必须是字符串`))
+  }
   const thresholds = value.thresholds as Record<string, unknown>
   if (!Number.isFinite(thresholds.fusedFloor) || !isRecord(thresholds.fusionGate)) {
     fail(invalid('RetrievalPlan.thresholds 必须带 fusedFloor 与 fusionGate（门控快照）'))
   }
-  if (!Number.isFinite(value.limit) || !Number.isFinite((value.deadline as Record<string, unknown>).atMs)) {
-    fail(invalid('RetrievalPlan.limit / deadline.atMs 必须是有限数字'))
+  if (thresholds.absoluteGate !== null) {
+    if (!isRecord(thresholds.absoluteGate)) {
+      fail(invalid('RetrievalPlan.thresholds.absoluteGate 必须是对象或 null'))
+    }
+    for (const key of ['trigger', 'fulltext', 'vector', 'singleChar'] as const) {
+      if (!Number.isFinite(thresholds.absoluteGate[key])) {
+        fail(invalid(`RetrievalPlan.thresholds.absoluteGate.${key} 必须是有限数字`))
+      }
+    }
+  }
+  const deadline = value.deadline as Record<string, unknown>
+  const atMs = Number(deadline.atMs)
+  const totalMs = Number(deadline.ms)
+  const retrievalMs = Number(deadline.retrievalMs)
+  if (!Number.isFinite(atMs) || !Number.isFinite(totalMs) || !Number.isFinite(retrievalMs)) {
+    fail(invalid('RetrievalPlan.deadline 必须带 atMs / ms / retrievalMs 有限数字'))
+  }
+  if (retrievalMs < 1 || retrievalMs > totalMs) {
+    fail(invalid('RetrievalPlan.deadline.retrievalMs 必须在 1..ms 范围内'))
+  }
+  if (!Number.isFinite(value.limit)) {
+    fail(invalid('RetrievalPlan.limit 必须是有限数字'))
+  }
+  if (value.channels !== undefined) {
+    if (!Array.isArray(value.channels) || value.channels.length === 0) {
+      fail(invalid('RetrievalPlan.channels 必须是非空数组'))
+    }
+    for (const channel of value.channels) {
+      if (!(STAGE_ONE_CHANNELS as readonly string[]).includes(String(channel))) {
+        fail(invalid(`RetrievalPlan.channels 含非法通道：${String(channel)}`))
+      }
+    }
   }
   const plan = value as unknown as RetrievalPlan
   if (planFingerprint(plan) !== plan.hash) {
@@ -494,11 +694,23 @@ export function parseRetrievalPlan(value: unknown): RetrievalPlan {
 /**
  * 重放辅助：把计划的执行期限重新锚到新的宿主墙钟，查询语义字段与权重全部不变。
  * 用于「历史计划回放/基准」；正常 `recall` 不需要它（编译时已锚在当前时钟）。
+ *
+ * `budgetMs` 现在表示**整条管线总预算**；阶段一预算会被夹到不超过它（保留原计划的
+ * 后处理额度比例失效时以总预算为准）。
  */
 export function rebaseRetrievalPlan(plan: RetrievalPlan, executionAnchorMs: number, budgetMs?: number): RetrievalPlan {
   requireFinite(executionAnchorMs, 'executionAnchorMs')
   const ms = Math.max(1, Math.floor(budgetMs ?? plan.deadline.ms))
+  const retrievalMs = Math.min(ms, Math.max(1, plan.deadline.retrievalMs))
   const { hash: _hash, ...rest } = plan
-  const body: PlanBody = { ...rest, deadline: { atMs: Math.floor(executionAnchorMs) + ms, ms } }
+  const body: PlanBody = { ...rest, deadline: { atMs: Math.floor(executionAnchorMs) + ms, ms, retrievalMs } }
   return { ...body, hash: fingerprint(body) }
+}
+
+/**
+ * 阶段一 + 图扩展的绝对期限（ms）：providers 的 deadline 检查用它，后处理只能用
+ * `deadline.atMs` 之前的剩余时间。
+ */
+export function retrievalDeadlineAtMs(plan: RetrievalPlan): number {
+  return plan.deadline.atMs - (plan.deadline.ms - plan.deadline.retrievalMs)
 }

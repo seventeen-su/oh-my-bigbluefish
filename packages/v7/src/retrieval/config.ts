@@ -44,6 +44,54 @@ export interface FusionGate {
   readonly singleChannelRank: number
 }
 
+/**
+ * 绝对相关性证据：相对/共识门控只能说明「本轮谁比谁强」，不能说明「这条和查询
+ * 真的相关」——一个查询里全是弱候选时，相对最高分照样能通过。所以每个返回的候选
+ * 还必须至少有一条**绝对证据**（精确字面触发、达到校准下限的全文分/向量余弦等）。
+ *
+ * 阈值全部来自真实 PostgreSQL 语料 + 本地 BGE 模型的实测（见下方各字段注释），
+ * 不是编出来的常数；改阈值必须同时更新校准测试。
+ *
+ * `null` 表示关闭绝对门控（仅用于隔离相对门控的单元测试或显式结构查询）。
+ */
+export interface AbsoluteGate {
+  /** trigger 字面 key 命中的原始分下限：store 的 trigger raw 是命中 key 权重和。 */
+  readonly trigger: number
+  /**
+   * 全文 ts_rank_cd/ts_rank 的绝对下限（两阶段排序的出分口径）。
+   *
+   * 校准数据（10 条真实中文/英文查询 × 14 条记忆，2026-11-29）：
+   * - 相关 top1：0.0215 / 0.0243 / 0.0291 / 0.0320 / 0.0327 / 0.0347 / 0.0386 / 0.0405 / 0.0422 / 0.1000；
+   * - 同词诱饵（部署/测试/池 共享）最高 0.0174，完全无关查询最高 0.0130。
+   * 取 0.025：高于诱饵/无关上界（0.0174）43%，低于 9/10 条相关 top1；
+   * 唯一低于它的是短查询「修 bug 的测试流程」0.0215，由 vector 绝对证据兜住。
+   * 它高于通道原始分下限 0.02，因此不会退化成「过 raw 门就等于绝对相关」。
+   */
+  readonly fulltext: number
+  /**
+   * 向量 cosine 的绝对下限（BGE 查询侧带指令前缀）。
+   *
+   * 校准数据（同一语料，query 加 `为这个句子生成表示以用于检索相关文章：`）：
+   * - 相关中文 top1：0.5645 / 0.5758 / 0.5961 / 0.6248 / 0.6650 / 0.6799 / 0.6811 / 0.7366 / 0.8595；
+   * - 同词诱饵最高 0.4324，完全无关查询最高 0.4483。
+   * 取 0.52：高于无关上界 16%，低于相关中文下界 8.6%；英文相关查询的 0.4594
+   * 低于该值，但它由全文绝对证据（0.1000）兜住——每个候选只需一条绝对证据。
+   */
+  readonly vector: number
+  /**
+   * 单字回退的绝对下限：连续子串 raw=1.0，散落命中 raw=0.5（见 searchSingleChar）。
+   * 0.99 只认连续子串，散落命中不构成绝对证据。
+   */
+  readonly singleChar: number
+}
+
+const DEFAULT_ABSOLUTE_GATE: AbsoluteGate = Object.freeze({
+  trigger: 0.9,
+  fulltext: 0.025,
+  vector: 0.52,
+  singleChar: 0.99,
+})
+
 export interface RerankPriors {
   /** 分类先验：fact/clue/event 分场景取值。 */
   readonly category: Readonly<Record<Category, number>>
@@ -101,6 +149,11 @@ export interface RetrievalConfig {
   readonly fusedFloor: number
   /** 融合层相对/一致性门控（全局缺省；场景可覆盖）。 */
   readonly fusionGate: FusionGate
+  /**
+   * 绝对相关性门控（每个返回候选至少一条绝对证据）；`null` 显式关闭，
+   * 只用于隔离相对门控的单测或调用方明确声明的结构查询。
+   */
+  readonly absoluteGate: AbsoluteGate | null
   /** 查询日历日（今天/昨天/前天）使用的 IANA 时区；显式配置，不读宿主本地时区。 */
   readonly timezone: string
   /** 全文零命中时，查询归一化长度 ≤ 该值才跑单字回退。 */
@@ -158,7 +211,7 @@ function priors(overrides: Partial<RerankPriors> = {}): RerankPriors {
  * 当前项目在做什么不该因为「只出现在 state_board 的第 7 条」被丢掉。
  */
 export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = Object.freeze({
-  version: 'v7-retrieval-2',
+  version: 'v7-retrieval-3',
   rrfK: 60,
   seedLimit: 8,
   channelLimit: 50,
@@ -167,13 +220,16 @@ export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = Object.freeze({
     trigger: 0.5,
     fulltext: 0.02,
     single_char: 0.2,
-    vector: 0.35,
+    // 校准（真实 BGE 查询前缀 cosine）：无关查询 top1 最高 0.4483，相关中文最低 0.5645。
+    // 0.45 只做「进入融合」的原始分下限（略高于无关上界），相关性由 absoluteGate.vector 判定。
+    vector: 0.45,
     time: 0.2,
     state_board: 0.45,
     links: 0.1,
   }),
   fusedFloor: 0.0015,
   fusionGate: DEFAULT_FUSION_GATE,
+  absoluteGate: DEFAULT_ABSOLUTE_GATE,
   timezone: DEFAULT_TIME_ZONE,
   singleCharMaxQueryLength: 2,
   defaultLimit: 10,
@@ -289,6 +345,11 @@ export interface RetrievalConfigOverrides {
   readonly channelFloors?: Partial<Record<RecallChannel, number>>
   readonly fusedFloor?: number
   readonly fusionGate?: Partial<FusionGate>
+  /**
+   * 绝对门控覆盖：对象 = 覆盖显式字段；`null` = 关闭绝对门控。
+   * 不传 = 沿用默认校准值；禁止静默用 0 关闭，必须显式写 `null`。
+   */
+  readonly absoluteGate?: Partial<AbsoluteGate> | null
   /** IANA 时区；插件组合根会按配置/宿主显式传入。 */
   readonly timezone?: string
   readonly singleCharMaxQueryLength?: number
@@ -365,6 +426,17 @@ function diffGate(gate: FusionGate, globalGate: FusionGate): Partial<FusionGate>
   }
 }
 
+function mergeAbsoluteGate(override: RetrievalConfigOverrides['absoluteGate']): AbsoluteGate | null {
+  if (override === null) return null
+  if (override === undefined) return DEFAULT_ABSOLUTE_GATE
+  return {
+    trigger: override.trigger ?? DEFAULT_ABSOLUTE_GATE.trigger,
+    fulltext: override.fulltext ?? DEFAULT_ABSOLUTE_GATE.fulltext,
+    vector: override.vector ?? DEFAULT_ABSOLUTE_GATE.vector,
+    singleChar: override.singleChar ?? DEFAULT_ABSOLUTE_GATE.singleChar,
+  }
+}
+
 /** 生成一份可审计的检索配置；只替换显式给出的字段，其余沿用默认值。 */
 export function createRetrievalConfig(overrides: RetrievalConfigOverrides = {}): RetrievalConfig {
   const fusionGate = mergeGate(DEFAULT_RETRIEVAL_CONFIG.fusionGate, overrides.fusionGate)
@@ -384,6 +456,7 @@ export function createRetrievalConfig(overrides: RetrievalConfigOverrides = {}):
     },
     fusedFloor: overrides.fusedFloor ?? DEFAULT_RETRIEVAL_CONFIG.fusedFloor,
     fusionGate,
+    absoluteGate: mergeAbsoluteGate(overrides.absoluteGate),
     timezone: overrides.timezone ?? DEFAULT_RETRIEVAL_CONFIG.timezone,
     singleCharMaxQueryLength: overrides.singleCharMaxQueryLength ?? DEFAULT_RETRIEVAL_CONFIG.singleCharMaxQueryLength,
     defaultLimit: overrides.defaultLimit ?? DEFAULT_RETRIEVAL_CONFIG.defaultLimit,

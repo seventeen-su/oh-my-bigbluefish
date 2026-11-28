@@ -54,18 +54,20 @@ domain <- ports <- app / retrieval / recall / jobs <- adapters <- plugin/v7
 
 ## 检索与召回
 
-检索计划由 `retrieval/compiler.ts` 生成，可 JSON 往返后重放。八个 provider 独立 deadline、独立失败隔离：
+检索计划由 `retrieval/compiler.ts` 生成，可 JSON 往返后重放。T1 的请求按 `focus`（意图/错误/工具/短上下文）编译成**不同的通道查询**：fulltext/trigger 吃精确诊断文本，vector/single_char 只吃用户意图，不再把所有信号拼成一个查询大 blob。八个 provider 独立 deadline、独立失败隔离：
 
 ```text
 trigger / fulltext / single_char / vector / time / state_board
 + links / expand
 ```
 
-融合使用 RRF，常数固定为 60。融合分不是概率：门控同时看原始分、多通道排名共识、单通道排名和相对分。全部候选先做摘要特征初排，再对 Top K 一次批量富化精排；缺失富化按中性处理，避免只给前 24 条证据。
+整条召回管线有**统一总预算**（默认 1500ms，其中阶段一/图扩展 1200ms、后处理保留 300ms）：摘要、精排富化、通道错误审计、`recall_event` 与访问计数只能用剩余预算；预算不足的步骤直接跳过，超时写入可解释的 warning / `deadline` emptyReason，不返回半成品。
+
+融合使用 RRF，常数固定为 60。融合分不是概率：门控同时看原始分、多通道排名共识、单通道排名、相对分与**绝对相关性**。绝对证据来自精确 trigger/错误码/路径命中、真实语料校准的全文下限（ts_rank_cd/ts_rank 0.025）、真实 BGE 余弦下限（0.52）或连续单字子串；没有绝对证据的候选不返回，整批都没有时返回 `no-absolute-evidence` 空结果。query 侧向量走 `embedQuery()`（BGE 推荐指令前缀），文档侧仍走 `embed()`。显式 channels 限定的结构查询（T0 状态看板）与查询自带“昨天/最近 N 天”的纯时间查询分别按结构/时间证据放行。全部候选先做摘要特征初排，再对 Top K 一次批量富化精排；缺失富化按中性处理，避免只给前 24 条证据。
 
 召回层：
 
-- **T0**：长期偏好、当前状态和库索引，经 `systemPrompt.context` 注入。
+- **T0**：长期偏好与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有偏好/状态内容时整段为空（不注入只有 header 的空壳）。
 - **T1**：用户消息、工具结果、错误和路径等事件触发；内容窗口在 90 步/7 轮内去重。
 - **T2**：`omb_recall` 主动检索。
 

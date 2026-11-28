@@ -4,6 +4,7 @@ import type { Embedder } from '../../ports/embedding.js'
 import type { Store } from '../../ports/store.js'
 import type { ChannelHit, SearchBase } from '../../ports/search.js'
 import type { ProviderChannel, RetrievalPlan } from '../compiler.js'
+import { retrievalDeadlineAtMs } from '../compiler.js'
 import type {
   IndexProvider,
   ProviderContext,
@@ -142,10 +143,10 @@ export async function runProvider(
   if (config === undefined || !config.enabled) {
     return outcomeOf(provider.channel, 'skipped', startedAt, { reason: '计划未启用该 provider' })
   }
-  const remaining = plan.deadline.atMs - options.nowMs
+  const remaining = retrievalDeadlineAtMs(plan) - options.nowMs
   if (!Number.isFinite(remaining) || remaining <= 0) {
     return outcomeOf(provider.channel, 'deadline', startedAt, {
-      reason: `计划 deadline 已过期（at=${new Date(plan.deadline.atMs).toISOString()}）`,
+      reason: `计划检索预算已用尽（at=${new Date(retrievalDeadlineAtMs(plan)).toISOString()}，总预算 ${plan.deadline.ms}ms 中检索 ${plan.deadline.retrievalMs}ms）`,
     })
   }
   const timeoutMs = Math.min(config.timeoutMs, remaining)

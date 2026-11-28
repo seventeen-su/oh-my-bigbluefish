@@ -49,19 +49,25 @@ describe('融合层门控：绝对 RRF 下限不再承担相关性过滤（RET-0
     expect(weakFused / (outcome.floors.reference ?? 1)).toBeLessThan(DEFAULT_RETRIEVAL_CONFIG.fusionGate.relativeFloor)
   })
 
-  it('给定同样的 state_board 命中但在通道第 3 名当门控则作为精确单通道命中保留', () => {
+  it('给定同样的 state_board 命中但在通道第 3 名当门控则相对门控保留、绝对门控因无语义证据淘汰', () => {
     const precise = hit('mem_precise', 3, 0.9, 'state_board')
     const strong = hit('mem_strong', 1, 0.5, 'fulltext')
-    const outcome = gateCandidates(
-      fuse(hitsOf(['state_board', [precise]], ['fulltext', [strong]])),
-      DEFAULT_RETRIEVAL_CONFIG,
-    )
+    const candidates = fuse(hitsOf(['state_board', [precise]], ['fulltext', [strong]]))
 
-    // 融合分只有参照的 19%（低于 relativeFloor），但名次 ≤ singleChannelRank，不能误杀。
+    // 融合分只有参照的 19%（低于 relativeFloor），但名次 ≤ singleChannelRank：相对门控不误杀。
     const preciseFused = 0.2 / (60 + 3)
     expect(preciseFused / (1 / 61)).toBeLessThan(DEFAULT_RETRIEVAL_CONFIG.fusionGate.relativeFloor)
-    expect(outcome.passed.map(candidate => candidate.entityId)).toEqual(['mem_strong', 'mem_precise'])
-    expect(outcome.rejected).toEqual([])
+
+    // 关闭绝对门控时（单测隔离）旧相对门控行为原样保留。
+    const withoutAbsolute = gateCandidates(candidates, { ...DEFAULT_RETRIEVAL_CONFIG, absoluteGate: null })
+    expect(withoutAbsolute.passed.map(candidate => candidate.entityId)).toEqual(['mem_strong', 'mem_precise'])
+    expect(withoutAbsolute.rejected).toEqual([])
+
+    // 默认配置下 state_board 不提供语义绝对证据：它只能被返回为“批内陪跑”，不能自己构成相关。
+    const outcome = gateCandidates(candidates, DEFAULT_RETRIEVAL_CONFIG)
+    expect(outcome.passed.map(candidate => candidate.entityId)).toEqual(['mem_strong'])
+    expect(outcome.belowAbsolute).toBe(1)
+    expect(outcome.rejected[0]).toMatchObject({ entityId: 'mem_precise', code: 'no-absolute' })
   })
 
   it('给定两个通道都在深名次当门控则通道共识让候选通过（不是只看单通道名次）', () => {
@@ -145,9 +151,11 @@ describe('融合层门控：绝对 RRF 下限不再承担相关性过滤（RET-0
     const sessionStart = createRetrievalConfig()
     expect(sessionStart.scenarios['session-start'].gate?.singleChannelRank).toBe(10)
     // 引擎/计划按场景取门控；这里直接用场景门控构造配置，模拟计划里的快照。
+    // 关闭绝对门控以单独验证场景相对门控（state_board 没有语义绝对证据）。
     const scenarioConfig = {
       ...sessionStart,
       fusionGate: sessionStart.scenarios['session-start'].gate ?? sessionStart.fusionGate,
+      absoluteGate: null,
     }
     expect(gateCandidates(candidates, scenarioConfig).passed.map(candidate => candidate.entityId)).toEqual(['mem_board'])
   })
@@ -175,7 +183,7 @@ describe('门控原因在引擎层可见', () => {
     expect(result.emptyReason?.message).toContain('whyNot：no-consensus entity=mem_weak channels=1 rank=50 minChannels=2')
   })
 
-  it('给定有命中也有淘汰当召回则 warning 同时报出四类门控计数', async () => {
+  it('给定有命中也有淘汰当召回则 warning 同时报出五类门控计数', async () => {
     const store = new FakeStore()
     store.channelHits.fulltext = [hit('mem_strong', 1, 0.5, 'fulltext')]
     store.channelHits.state_board = [
@@ -186,9 +194,11 @@ describe('门控原因在引擎层可见', () => {
 
     const result = await makeEngine(store).recall({ query: 'needle', now: FIXED_NOW })
 
-    expect(result.hits.map(entry => entry.entityId)).toEqual(['mem_strong', 'mem_precise'])
+    // mem_precise 过了相对/共识，但 state_board 没有语义绝对证据，不再进入结果。
+    expect(result.hits.map(entry => entry.entityId)).toEqual(['mem_strong'])
     expect(result.warnings.some(warning => warning.includes('belowRaw=0')
       && warning.includes('belowRelative=0')
-      && warning.includes('noConsensus=1'))).toBe(true)
+      && warning.includes('noConsensus=1')
+      && warning.includes('noAbsolute=1'))).toBe(true)
   })
 })

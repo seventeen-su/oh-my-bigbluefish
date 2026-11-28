@@ -286,7 +286,9 @@ export function openShadowTarget(databaseUrl: string): ShadowTarget {
     store,
     embedder: new HashEmbedder(),
     clock: shadowClock,
-    stageOneBudgetMs: 5_000,
+    // 影子比对要跑满真实查询集：总预算与阶段一预算都放大，后处理保留 500ms。
+    totalBudgetMs: 5_000,
+    stageOneBudgetMs: 4_500,
     providerTimeoutMs: 5_000,
   })
   return {
@@ -679,7 +681,11 @@ export function shadowQuerySpecs(projectKey = DEFAULT_SHADOW_PROJECT_KEY): reado
     },
     { name: 'vector-exact', request: { query: '向量检索迭代扫描集成记忆', scenario: 'manual', now, limit: 10 } },
     { name: 'error-signal', request: { query: 'ECONNRESET', scenario: 'tool-error', now, limit: 10 } },
-    { name: 'single-char', request: { query: '猫', scenario: 'manual', projectKey, now, limit: 10 } },
+    // 单字回退是**通道夹具**：显式限定只跑 single_char，避免被 fulltext 的弱命中掩盖/淘汰。
+    {
+      name: 'single-char',
+      request: { query: '猫', scenario: 'manual', projectKey, channels: ['single_char'], now, limit: 10 },
+    },
     {
       name: 'state-board',
       request: {
@@ -689,6 +695,8 @@ export function shadowQuerySpecs(projectKey = DEFAULT_SHADOW_PROJECT_KEY): reado
         projectKey,
         kind: 'state',
         status: ['in_progress', 'blocked'],
+        // 结构查询：显式限定看板通道（与 T0 状态看板一致），不要求语义绝对证据。
+        channels: ['state_board'],
         now,
         limit: 10,
       },

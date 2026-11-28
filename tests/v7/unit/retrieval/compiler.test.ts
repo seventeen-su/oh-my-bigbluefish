@@ -51,7 +51,7 @@ describe('RetrievalPlan 编译（纯函数）', () => {
       limit: 7,
     }, COMPILE)
 
-    expect(plan.schema).toBe('omb.retrieval-plan/2')
+    expect(plan.schema).toBe('omb.retrieval-plan/3')
     expect(plan.configVersion).toBe(DEFAULT_RETRIEVAL_CONFIG.version)
     expect(plan.scenario).toBe('tool-error')
     expect(plan.filters).toEqual({
@@ -62,6 +62,12 @@ describe('RetrievalPlan 编译（纯函数）', () => {
       includeSuperseded: false,
     })
     expect(plan.query).toBe('TS2304 handleFix /src/main.ts 昨天')
+    expect(plan.queries).toEqual({
+      fulltext: plan.query,
+      vector: plan.query,
+      singleChar: plan.query,
+      trigger: plan.query,
+    })
     expect(plan.normalizedQuery).toBe(plan.query.toLowerCase())
     expect(plan.limit).toBe(7)
     expect(plan.terms.length).toBeGreaterThan(0)
@@ -72,7 +78,8 @@ describe('RetrievalPlan 编译（纯函数）', () => {
     expect(plan.time.now).toBe(FIXED_NOW)
     expect(plan.time.lookback).toEqual({ from: '2026-11-21T00:00:00.000Z', to: FIXED_NOW })
     expect(plan.providers.map(provider => provider.channel)).toEqual([...PROVIDER_CHANNELS])
-    expect(plan.deadline).toEqual({ atMs: ANCHOR + 1500, ms: 1500 })
+    expect(plan.deadline).toEqual({ atMs: ANCHOR + 1500, ms: 1500, retrievalMs: 1200 })
+    expect(plan.thresholds.absoluteGate).toEqual(DEFAULT_RETRIEVAL_CONFIG.absoluteGate)
     expect(plan.budget).toEqual({
       terms: 48,
       candidates: DEFAULT_RETRIEVAL_CONFIG.channelLimit,
@@ -198,8 +205,9 @@ describe('RetrievalPlan 编译（纯函数）', () => {
 
     const rebased = rebaseRetrievalPlan(plan, ANCHOR, 500)
 
-    expect(rebased.deadline).toEqual({ atMs: ANCHOR + 500, ms: 500 })
+    expect(rebased.deadline).toEqual({ atMs: ANCHOR + 500, ms: 500, retrievalMs: 500 })
     expect(rebased.query).toBe(plan.query)
+    expect(rebased.queries).toEqual(plan.queries)
     expect(rebased.terms).toEqual(plan.terms)
     expect(rebased.time).toEqual(plan.time)
     expect(rebased.hash).not.toBe(plan.hash)
@@ -217,7 +225,8 @@ describe('RetrievalPlan 编译（纯函数）', () => {
 
     const plan = engine.compilePlan({ query: 'needle', now: FIXED_NOW })
 
-    expect(plan.deadline).toEqual({ atMs: ANCHOR + 800, ms: 800 })
+    // 阶段一预算覆盖为 800，总预算仍是缺省 1500：缺口留给后处理。
+    expect(plan.deadline).toEqual({ atMs: ANCHOR + 1500, ms: 1500, retrievalMs: 800 })
     expect(plan.providers.every(provider => provider.timeoutMs === 300)).toBe(true)
   })
 })
@@ -285,7 +294,7 @@ describe('统一 Provider 执行（deadline / 失败隔离 / 状态）', () => {
     const outcomes = await runProviderSet(parallel, plan, { store, embedder: new FakeEmbedder() }, { nowMs: ANCHOR })
 
     expect(outcomes.every(outcome => outcome.status === 'deadline')).toBe(true)
-    expect(outcomes[0]?.reason).toContain('deadline 已过期')
+    expect(outcomes[0]?.reason).toContain('检索预算已用尽')
     expect(store.calls.fulltext).toHaveLength(0)
     expect(store.calls.vector).toHaveLength(0)
     expect(store.calls.time).toHaveLength(0)

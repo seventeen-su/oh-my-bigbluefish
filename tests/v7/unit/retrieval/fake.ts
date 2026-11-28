@@ -490,13 +490,20 @@ export function makeEngine(
   store: FakeStore,
   config?: RetrievalConfig,
   embedder: FakeEmbedder = new FakeEmbedder(),
-  timeouts: { readonly stageOneBudgetMs?: number; readonly providerTimeoutMs?: number } = {},
+  timeouts: {
+    readonly totalBudgetMs?: number
+    readonly postReserveMs?: number
+    readonly stageOneBudgetMs?: number
+    readonly providerTimeoutMs?: number
+  } = {},
 ): RecallEngine {
   return new RecallEngine({
     store,
     embedder,
     clock: new FakeClock(),
     ...(config === undefined ? {} : { config }),
+    ...(timeouts.totalBudgetMs === undefined ? {} : { totalBudgetMs: timeouts.totalBudgetMs }),
+    ...(timeouts.postReserveMs === undefined ? {} : { postReserveMs: timeouts.postReserveMs }),
     ...(timeouts.stageOneBudgetMs === undefined ? {} : { stageOneBudgetMs: timeouts.stageOneBudgetMs }),
     ...(timeouts.providerTimeoutMs === undefined ? {} : { providerTimeoutMs: timeouts.providerTimeoutMs }),
   })

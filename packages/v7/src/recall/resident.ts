@@ -9,7 +9,7 @@ import {
 } from '../prompt/assembler.js'
 import { dataBlock, type ContextBlock } from '../prompt/blocks.js'
 import type { RecallEngine } from '../retrieval/engine.js'
-import type { RecallHit, RecallResult, RecallScenario } from '../retrieval/types.js'
+import type { RecallHit, RecallQueryFocus, RecallResult, RecallScenario } from '../retrieval/types.js'
 import type { RuntimeContext } from '../ports/context.js'
 import { keptEntityIds, withEntityReceipts } from './receipts.js'
 import type {
@@ -31,9 +31,22 @@ const DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS = 250
  * 误判成停摆（那时读模型并没有落后），两者一起才说明 worker 真的停在那里、读模型在静默变旧。
  */
 const DEFAULT_BOARDS_WATERMARK_MAX_AGE_MS = 30_000
-/** T0 偏好/状态的条数上限；预算裁剪仍由 token 预算决定。 */
-const RESIDENT_PREFERENCE_LIMIT = 5
-const RESIDENT_STATE_LIMIT = 5
+/** T0 偏好/状态的**硬上限**；实际条数由 token 预算与当前任务动态决定，不再固定 5 条。 */
+const RESIDENT_PREFERENCE_MAX = 12
+const RESIDENT_STATE_MAX = 12
+/** 每段最多占 T0 预算的比例：避免偏好段把状态段整段挤掉（整段要么进要么不进）。 */
+const RESIDENT_SECTION_SHARE = 0.45
+/** 没有任务键时的“最近状态”窗口：超出窗口的旧状态视为其它任务的遗留。 */
+const RESIDENT_RECENT_STATE_WINDOW_MS = 7 * 86_400_000
+/** 状态段排序：进行中优先，其次阻塞/等待，最后按事件时间。 */
+const STATE_PRIORITY: Readonly<Record<StateStatus, number>> = {
+  in_progress: 0,
+  blocked: 1,
+  waiting: 2,
+  not_started: 3,
+  completed: 4,
+  discarded: 5,
+}
 
 /** 一条被实际注入的命中；用于 recall_event + 采用证据。 */
 interface ResidentHit {
@@ -64,10 +77,27 @@ interface ResidentBoardItem {
   readonly summary?: string
   readonly status?: StateStatus
   readonly updatedAt?: string
+  /** 状态机事件时间（优先于 updatedAt 判断“最近状态”）。 */
+  readonly eventTime?: string
+  /** 任务收敛键（`attrs.taskId`/`goalId`）；读模型提供时按当前任务过滤。 */
+  readonly taskId?: string
 }
 
 export interface ResidentBoardsQuery {
   readonly projectKey?: string
+  readonly taskId?: string
+  readonly preferenceLimit?: number
+  readonly stateLimit?: number
+}
+
+/**
+ * T0 构建选项（可选最后一位参数，旧调用方不需要改）：
+ * - `taskId`：宿主的当前任务键（DSH 团队/子代理任务）。缺省时从**最近一条活跃状态**
+ *   推导任务：同任务的状态保留，其它任务的旧状态排除；
+ * - `preferenceLimit` / `stateLimit`：显式条数（仍受 token 预算与硬上限约束）。
+ */
+export interface ResidentBuildOptions {
+  readonly taskId?: string
   readonly preferenceLimit?: number
   readonly stateLimit?: number
 }
@@ -254,30 +284,125 @@ function residentEntity(id: string, title?: string, updatedAt?: string): Residen
   }
 }
 
-function compactSummaries(items: readonly EntitySummary[], prefix: string, max: number): ResidentCandidate | undefined {
+/** 一段候选最多占用的估算 token：预算的固定比例，剩余留给其它段。 */
+function sectionTokenBudget(budgetTokens: number): number {
+  return Math.max(80, Math.floor(Math.max(1, budgetTokens) * RESIDENT_SECTION_SHARE))
+}
+
+/** 按 token 预算推导每段条数上限（约 60 token/条），再夹到 [3, 硬上限]。 */
+function budgetDerivedLimit(budgetTokens: number, max: number): number {
+  return Math.max(3, Math.min(max, Math.floor(Math.max(1, budgetTokens) / 60)))
+}
+
+interface FocusableItem {
+  readonly id: string
+  readonly status?: StateStatus
+  readonly updatedAt?: string
+  readonly eventTime?: string
+  readonly taskId?: string
+}
+
+function itemTimeMs(item: FocusableItem): number {
+  const raw = item.eventTime ?? item.updatedAt
+  if (raw === undefined) return 0
+  const parsed = Date.parse(raw)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function isActiveState(status: StateStatus | undefined): boolean {
+  return status === 'in_progress' || status === 'blocked' || status === 'waiting'
+}
+
+/**
+ * T0 当前任务筛选：只保留「当前任务 + 最近」的状态，排除其它任务的旧状态。
+ *
+ * 当前任务来源：
+ * 1. 显式 `taskId`（宿主注入，最可信）；
+ * 2. 否则看**最近一条活跃状态**的 `taskId`（状态写入时由 consolidate 从 DSH 任务派生）；
+ * 3. 都没有任务键时退化为「最近状态窗口」：只保留离最新状态不超过 7 天的行。
+ *
+ * 同任务的行不受窗口限制（长任务可能几天不更新）；无任务键的行只在窗口内保留。
+ * 排序：进行中 > 阻塞 > 等待 > 其它，再按事件时间倒序、id 升序，保证确定性。
+ */
+function selectCurrentTaskItems<T extends FocusableItem>(
+  items: readonly T[],
+  explicitTaskId: string | undefined,
+  max: number,
+): T[] {
+  const active = items.filter(item => isActiveState(item.status))
+  if (active.length === 0) return []
+  const newestMs = active.reduce((best, item) => Math.max(best, itemTimeMs(item)), 0)
+  const newest = active.find(item => itemTimeMs(item) === newestMs)
+  const focusTask = explicitTaskId?.trim() || newest?.taskId?.trim()
+  const recent = (item: T): boolean => {
+    const at = itemTimeMs(item)
+    if (newestMs <= 0 || at <= 0) return true
+    return newestMs - at <= RESIDENT_RECENT_STATE_WINDOW_MS
+  }
+  const selected = active.filter(item => {
+    const taskId = item.taskId?.trim()
+    // 有任务键的行：同任务永远保留，其它任务直接排除（“排除其他任务旧状态”）。
+    if (focusTask !== undefined && taskId !== undefined) return taskId === focusTask
+    return recent(item)
+  })
+  selected.sort((left, right) => {
+    const leftPriority = left.status === undefined ? 9 : STATE_PRIORITY[left.status]
+    const rightPriority = right.status === undefined ? 9 : STATE_PRIORITY[right.status]
+    if (leftPriority !== rightPriority) return leftPriority - rightPriority
+    const timeDelta = itemTimeMs(right) - itemTimeMs(left)
+    if (timeDelta !== 0) return timeDelta
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+  })
+  return selected.slice(0, Math.max(1, max))
+}
+
+function compactSummaries(
+  items: readonly EntitySummary[],
+  prefix: string,
+  max: number,
+  budgetTokens: number,
+): ResidentCandidate | undefined {
   if (items.length === 0) return undefined
-  const kept = items.slice(0, max)
+  const limit = sectionTokenBudget(budgetTokens)
+  const kept: EntitySummary[] = []
+  const parts: string[] = []
+  for (const item of items) {
+    if (kept.length >= max) break
+    const label = `${item.title ?? item.snippet}（${item.id}）`
+    const next = kept.length === 0 ? `${prefix}${label}` : `${prefix}${[...parts, label].join('；')}`
+    if (kept.length > 0 && estimateTokens(next) > limit) break
+    kept.push(item)
+    parts.push(label)
+  }
+  if (kept.length === 0) return undefined
   return {
     name: 'preferences',
-    text: `${prefix}${kept.map(item => `${item.title ?? item.snippet}（${item.id}）`).join('；')}`,
+    text: `${prefix}${parts.join('；')}`,
     entities: kept.map(item => residentEntity(item.id, item.title, item.updatedAt)),
   }
 }
 
-function compactHits(result: RecallResult | undefined, prefix: string, max: number): ResidentCandidate | undefined {
-  if (result === undefined || result.hits.length === 0) return undefined
+function compactHits(
+  hits: readonly RecallHit[],
+  prefix: string,
+  max: number,
+  budgetTokens: number,
+): ResidentCandidate | undefined {
+  if (hits.length === 0) return undefined
+  const limit = sectionTokenBudget(budgetTokens)
   const kept: { readonly text: string; readonly hit: ResidentHit }[] = []
   const seen = new Set<string>()
-  for (const hit of result.hits) {
-    if (seen.has(hit.entityId)) continue
+  for (const hit of hits) {
+    if (seen.has(hit.entityId) || kept.length >= max) continue
     const text = compactHit(hit)
     if (text.length === 0) continue
+    const next = kept.length === 0 ? `${prefix}${text}` : `${prefix}${[...kept.map(item => item.text), text].join('；')}`
+    if (kept.length > 0 && estimateTokens(next) > limit) break
     seen.add(hit.entityId)
     kept.push({
       text,
       hit: residentEntity(hit.entityId, hit.title, hit.updatedAt),
     })
-    if (kept.length >= max) break
   }
   if (kept.length === 0) return undefined
   return {
@@ -292,15 +417,20 @@ function compactBoardSummaries(
   items: readonly ResidentBoardItem[],
   prefix: string,
   max: number,
+  budgetTokens: number,
 ): ResidentCandidate | undefined {
+  const limit = sectionTokenBudget(budgetTokens)
   const kept: ResidentHit[] = []
   const parts: string[] = []
   const seen = new Set<string>()
   for (const item of items) {
-    if (seen.has(item.entityId)) continue
+    if (seen.has(item.entityId) || kept.length >= max) continue
     const label = (item.title ?? item.summary ?? '').replace(/\s+/g, ' ').trim()
     // 标题/摘要都为空的行没有可辨识内容，注入只会浪费预算。
     if (label.length === 0) continue
+    const line = `${label}（${item.entityId}）`
+    const next = kept.length === 0 ? `${prefix}${line}` : `${prefix}${[...parts, line].join('；')}`
+    if (kept.length > 0 && estimateTokens(next) > limit) break
     seen.add(item.entityId)
     const title = item.title?.trim()
     kept.push({
@@ -308,8 +438,7 @@ function compactBoardSummaries(
       ...(title !== undefined && title.length > 0 ? { title } : {}),
       ...(item.updatedAt !== undefined ? { updatedAt: item.updatedAt } : {}),
     })
-    parts.push(`${label}（${item.entityId}）`)
-    if (kept.length >= max) break
+    parts.push(line)
   }
   if (kept.length === 0) return undefined
   return {
@@ -319,31 +448,46 @@ function compactBoardSummaries(
   }
 }
 
-/** 看板状态段：只保留当前项目的 in_progress/blocked/waiting（看板行的状态谓词由投影保证，这里再兜一层）。 */
+/** 看板状态段：只保留当前项目/当前任务的 in_progress/blocked/waiting（看板谓词由投影保证，这里再兜一层）。 */
 function compactBoardStates(
   items: readonly ResidentBoardItem[],
   prefix: string,
   max: number,
+  budgetTokens: number,
+  taskId?: string,
 ): ResidentCandidate | undefined {
-  const kept: { readonly text: string; readonly id: string; readonly title?: string }[] = []
-  const seen = new Set<string>()
-  for (const item of items) {
-    if (seen.has(item.entityId)) continue
+  const focusable: FocusableItem[] = items.map(item => ({
+    id: item.entityId,
+    ...(item.status === undefined ? {} : { status: item.status }),
+    ...(item.updatedAt === undefined ? {} : { updatedAt: item.updatedAt }),
+    ...(item.eventTime === undefined ? {} : { eventTime: item.eventTime }),
+    ...(item.taskId === undefined ? {} : { taskId: item.taskId }),
+  }))
+  const selected = selectCurrentTaskItems(focusable, taskId, max)
+  const byId = new Map(items.map(item => [item.entityId, item]))
+  const limit = sectionTokenBudget(budgetTokens)
+  const kept: { readonly text: string; readonly item: ResidentBoardItem }[] = []
+  const parts: string[] = []
+  for (const focus of selected) {
+    const item = byId.get(focus.id)
+    if (item === undefined) continue
     const status = item.status
-    if (status !== 'in_progress' && status !== 'blocked' && status !== 'waiting') continue
+    if (status === undefined) continue
     const title = item.title?.trim()
     // 看板行没有 snippet 兜底：没有标题就没有可注入内容。
     const head = compactHitText(title ?? '')
     if (head.length === 0) continue
-    seen.add(item.entityId)
-    kept.push({ text: `[${status}] ${head}（${item.entityId}）`, id: item.entityId, ...(title !== undefined ? { title } : {}) })
-    if (kept.length >= max) break
+    const line = `[${status}] ${head}（${item.entityId}）`
+    const next = kept.length === 0 ? `${prefix}${line}` : `${prefix}${[...parts, line].join('；')}`
+    if (kept.length > 0 && estimateTokens(next) > limit) break
+    kept.push({ text: line, item })
+    parts.push(line)
   }
   if (kept.length === 0) return undefined
   return {
     name: 'states',
-    text: `${prefix}${kept.map(item => item.text).join('；')}`,
-    entities: kept.map(item => residentEntity(item.id, item.title)),
+    text: `${prefix}${parts.join('；')}`,
+    entities: kept.map(entry => residentEntity(entry.item.entityId, entry.item.title, entry.item.updatedAt)),
   }
 }
 
@@ -514,11 +658,14 @@ function residentEntityReceipts(
 }
 
 /**
- * T0 常驻层：固定预算内注入偏好、当前项目进行中/阻塞/等待状态与一行工具提示。
+ * T0 常驻层：预算内注入长期偏好、当前项目/当前任务进行中/阻塞/等待状态与索引。
  *
  * 有 `boards` 读取器时优先读投影读模型（两块看板各一条 SQL + 一条新鲜度 SQL，不跑六通道）；
  * 读模型失败/超时/两块都为空/水位超龄且还有未投影任务，都回退 engine/stats 的写模型路径，
  * 并在 trace 的 section.source/fallbackReason 里标出来源，不静默把空的或停摆的读模型当成“没有内容”。
+ *
+ * 条数不再固定 5：按 token 预算推导上限（硬上限 12），状态再按**当前任务 + 最近状态**筛选，
+ * 排除其它任务的旧状态；没有偏好/状态内容时整段 T0 为空（不注入只有 header 的空壳）。
  *
  * 返回值同时包含文本、trace 和 receipt：trace 记录每个候选段落是否被预算裁掉/被隔离，
  * 调用方负责落库；receipt 是本次 ContextBlock 装配的证据（block id/kept/dropped/tokens/
@@ -530,10 +677,20 @@ export async function buildResident(
   budgetTokens = DEFAULT_RESIDENT_BUDGET,
   stats?: () => Promise<StoreStats>,
   onRecall?: RecallNoticeSink,
-  preferences?: () => Promise<EntitySummary[]>,
+  preferences?: (limit: number) => Promise<EntitySummary[]>,
   boards?: ResidentBoardsOptions,
+  options: ResidentBuildOptions = {},
 ): Promise<ResidentBuild> {
   const projectKey = context.projectKey ?? context.cwd
+  const preferenceLimit = Math.max(
+    1,
+    Math.min(RESIDENT_PREFERENCE_MAX, options.preferenceLimit ?? budgetDerivedLimit(budgetTokens, RESIDENT_PREFERENCE_MAX)),
+  )
+  const stateLimit = Math.max(
+    1,
+    Math.min(RESIDENT_STATE_MAX, options.stateLimit ?? budgetDerivedLimit(budgetTokens, RESIDENT_STATE_MAX)),
+  )
+  const taskId = options.taskId?.trim()
   const toolHint: ResidentCandidate = {
     name: 'tool-hint',
     text: '需要细节用 omb_recall；长期结论用 omb_remember；状态更新用 omb_update。',
@@ -551,8 +708,9 @@ export async function buildResident(
         boards.reader,
         {
           ...(projectKey === undefined ? {} : { projectKey }),
-          preferenceLimit: RESIDENT_PREFERENCE_LIMIT,
-          stateLimit: RESIDENT_STATE_LIMIT,
+          ...(taskId === undefined ? {} : { taskId }),
+          preferenceLimit,
+          stateLimit,
         },
         boards.timeoutMs ?? DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS,
       )
@@ -570,12 +728,15 @@ export async function buildResident(
     const preferenceCandidate = compactBoardSummaries(
       boardOutcome.snapshot.preference,
       '偏好：',
-      RESIDENT_PREFERENCE_LIMIT,
+      preferenceLimit,
+      budgetTokens,
     )
     const stateCandidate = compactBoardStates(
       boardOutcome.snapshot.state,
       '当前状态：',
-      RESIDENT_STATE_LIMIT,
+      stateLimit,
+      budgetTokens,
+      taskId,
     )
     // 读模型路径不查 stats：T0 的 SQL 预算就是两块看板各一条。
     candidates = [
@@ -586,16 +747,16 @@ export async function buildResident(
   } else {
     if (boardOutcome !== undefined) fallbackReason = staleReason ?? fallbackReasonOf(boardOutcome)
     const [preferenceItems, states, index] = await Promise.all([
-      preferences === undefined ? Promise.resolve(undefined) : preferences().catch(() => undefined),
+      preferences === undefined ? Promise.resolve(undefined) : preferences(preferenceLimit).catch(() => undefined),
       projectKey === undefined ? Promise.resolve(undefined) : engine.recall({
-        query: '当前项目 进行中 阻塞中',
+        query: '当前项目 进行中 阻塞中 等待中',
         scenario: 'session-start',
         scope: 'project',
         projectKey,
         kind: 'state',
-        status: ['in_progress', 'blocked'],
-        limit: RESIDENT_STATE_LIMIT,
-        // RET-11：状态看板只需要 state_board 一条通道；不能为 5 条状态跑完整六通道 +
+        status: ['in_progress', 'blocked', 'waiting'],
+        limit: stateLimit,
+        // RET-11：状态看板只需要 state_board 一条通道；不能为几条状态跑完整六通道 +
         // 图扩展 + 重排富化。计划里的 providers.enabled 会记录这次限定，可审计。
         channels: ['state_board'],
         expand: 'none',
@@ -605,9 +766,28 @@ export async function buildResident(
       stats === undefined ? Promise.resolve(undefined) : stats().catch(() => undefined),
     ])
     recalledStates = states
+    // 状态按当前任务/最近状态筛选：写模型路径同样要排除其它任务的旧状态。
+    const stateHits = states?.hits ?? []
+    const stateById = new Map(stateHits.map(hit => [hit.entityId, hit]))
+    const selectedStates = selectCurrentTaskItems(
+      stateHits.map(hit => ({
+        id: hit.entityId,
+        ...(hit.status === undefined ? {} : { status: hit.status }),
+        ...(hit.updatedAt === undefined ? {} : { updatedAt: hit.updatedAt }),
+        ...(hit.eventTime === undefined ? {} : { eventTime: hit.eventTime }),
+        ...(hit.taskId === undefined ? {} : { taskId: hit.taskId }),
+      })),
+      taskId,
+      stateLimit,
+    ).flatMap(item => {
+      const hit = stateById.get(item.id)
+      return hit === undefined ? [] : [hit]
+    })
     candidates = [
-      ...(preferenceItems === undefined ? [] : [compactSummaries(preferenceItems, '偏好：', RESIDENT_PREFERENCE_LIMIT)]),
-      compactHits(states, '当前状态：', RESIDENT_STATE_LIMIT),
+      ...(preferenceItems === undefined
+        ? []
+        : [compactSummaries(preferenceItems, '偏好：', preferenceLimit, budgetTokens)]),
+      compactHits(selectedStates, '当前状态：', stateLimit, budgetTokens),
       ...indexCandidates(index),
       toolHint,
     ]
@@ -621,6 +801,12 @@ export async function buildResident(
             source: 'write-model' as const,
             ...(fallbackReason === undefined ? {} : { fallbackReason }),
           })
+  }
+
+  // 空 T0 不注入 header：没有偏好/状态内容时，连索引与工具提示一起不注入，
+  // 让宿主写空串清掉上一轮常驻文本（RUN-04）。
+  if (!candidates.some(candidate => candidate.name === 'preferences' || candidate.name === 'states')) {
+    candidates = []
   }
 
   const traceId = newId('trace')
@@ -732,10 +918,11 @@ export async function buildResidentText(
   budgetTokens = DEFAULT_RESIDENT_BUDGET,
   stats?: () => Promise<StoreStats>,
   onRecall?: RecallNoticeSink,
-  preferences?: () => Promise<EntitySummary[]>,
+  preferences?: (limit: number) => Promise<EntitySummary[]>,
   boards?: ResidentBoardsOptions,
+  options: ResidentBuildOptions = {},
 ): Promise<string> {
-  return (await buildResident(engine, context, budgetTokens, stats, onRecall, preferences, boards)).text
+  return (await buildResident(engine, context, budgetTokens, stats, onRecall, preferences, boards, options)).text
 }
 
 const EVENT_RECALL_HEADER = '[OMB 事件召回]'
@@ -752,6 +939,10 @@ export const EVENT_RECALL_SECTION = 'event-recall'
  * 区别是：高风险命中只留隔离说明、adoption 只认 receipt 里 kept、未被隔离且最终
  * 文本仍能看到 entityId 的命中（未被预算截掉的才登记）。receipt 同时带逐实体
  * `entities`（kept/quarantined），与 T0 共用同一份读取契约。
+ *
+ * `focus` 是给宿主（hooks）的**清晰请求结构**：把用户意图/工具错误/工具调用分开传，
+ * fulltext/vector 各自使用不同聚焦文本，不再让宿主把最近两轮 + 工具输出 + 标识符
+ * 拼成一个查询大 blob。`query` 仍是审计/兜底文本（focus 全空时也接受仅 focus 的调用）。
  */
 export async function buildEventRecallText(
   engine: RecallEngine,
@@ -761,12 +952,18 @@ export async function buildEventRecallText(
   budgetTokens = 400,
   onRecall?: RecallNoticeSink,
   excludeEntityIds?: ReadonlySet<string>,
+  focus?: RecallQueryFocus,
 ): Promise<string> {
-  if (query.trim().length === 0) return ''
+  const auditQuery = query.trim().length > 0
+    ? query
+    : [focus?.intent, focus?.error, focus?.tool, focus?.context]
+        .find((part): part is string => part !== undefined && part.trim().length > 0) ?? ''
+  if (auditQuery.length === 0) return ''
   const projectKey = context.projectKey ?? context.cwd
   const result = await engine.recall({
-    query,
+    query: auditQuery,
     scenario,
+    ...(focus === undefined ? {} : { focus }),
     // 不强制 scope='project'（RET-03）：T1 要同时看到全局偏好/事实与当前项目。
     // state_board 通道在没有显式 scope 时仍按 projectKey 收窄，不会跨项目串状态。
     ...(projectKey !== undefined ? { projectKey } : {}),

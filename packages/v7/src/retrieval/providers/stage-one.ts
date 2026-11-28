@@ -1,4 +1,5 @@
 import { toOmbError } from '../../domain/errors.js'
+import { normalizeText, tokenize } from '../../domain/text.js'
 import type { ChannelHit } from '../../ports/search.js'
 import type { RetrievalPlan } from '../compiler.js'
 import { providerLimit, searchBase } from './run.js'
@@ -10,10 +11,13 @@ import type { IndexProvider, ProviderContext, ProviderIssue, ProviderResult } fr
  * 每个 provider 只封装一条既有 store 查询 + 该通道自己的跳过/降级规则：
  * - trigger：路径/错误码/标识符来自**计划里已解析好的 signals**，不再各自解析查询；
  * - fulltext：用计划里的加权词表（有界），store 侧仍按词面优先级裁剪并走 OR tsquery；
- * - single_char：只在 fulltext 零命中且查询短时才跑，查 `chars GIN + search_text`（不退化用 snippet）；
- * - vector：嵌入不可用/维度不符标 unavailable，不当 0 分；
+ * - single_char：只在 fulltext 零命中且**语义聚焦查询**短时才跑，查 `chars GIN + search_text`；
+ * - vector：语义聚焦查询走 `embedder.embedQuery()`（BGE 推荐指令前缀），不可用/维度不符标 unavailable；
  * - time：窗口直接来自 `plan.time.lookback`；
  * - state_board：没显式 scope 但有 projectKey 时按项目收窄。
+ *
+ * 聚焦查询（T1）：fulltext/trigger 吃 error+tool+intent，vector/single_char 只吃 intent/context，
+ * 不再用一个「最近两轮 + 工具输出 + 标识符」的大 blob 同时喂所有通道。
  */
 
 const VECTOR_DIMS = 512
@@ -47,7 +51,7 @@ export class TriggerProvider implements IndexProvider {
     const keys = triggerKeys(plan)
     // 动态 regex 触发键由应用层执行，任意查询文本都可能是候选；
     // 没有路径/标识符/错误码时不能直接跳过，否则带 flags 的正则触发永远无候选。
-    const regexText = plan.normalizedQuery.length > 0 ? plan.query : undefined
+    const regexText = plan.queries.trigger.length > 0 ? plan.queries.trigger : undefined
     if (keys.length === 0 && regexText === undefined) {
       return skipped('查询为空，没有可匹配的触发键或正则文本')
     }
@@ -81,7 +85,7 @@ export class FulltextProvider implements IndexProvider {
     if (plan.terms.length === 0) return skipped('查询为空，没有全文词')
     const hits = await context.store.fulltext({
       ...searchBase(plan, providerLimit(plan, 'fulltext'), context.timeoutMs),
-      query: plan.query,
+      query: plan.queries.fulltext,
       tokens: plan.terms.map(term => term.term),
     })
     return { status: 'ok', hits }
@@ -96,15 +100,17 @@ export class SingleCharProvider implements IndexProvider {
   async search(plan: RetrievalPlan, context: ProviderContext): Promise<ProviderResult> {
     const fulltextHits: readonly ChannelHit[] = context.previous.get('fulltext') ?? []
     if (fulltextHits.length > 0) return skipped('全文已有命中，不需要单字回退')
-    if (plan.normalizedQuery.length === 0) return skipped('查询为空')
+    const semantic = plan.queries.singleChar
+    const normalized = normalizeText(semantic)
+    if (normalized.length === 0) return skipped('查询为空')
     const maxLength = plan.thresholds.singleCharMaxQueryLength
-    if (plan.normalizedQuery.length > maxLength) {
-      return skipped(`查询长度 ${plan.normalizedQuery.length} > ${maxLength}，不做单字回退`)
+    if (normalized.length > maxLength) {
+      return skipped(`查询长度 ${normalized.length} > ${maxLength}，不做单字回退`)
     }
     const hits = await context.store.singleChar({
       ...searchBase(plan, providerLimit(plan, 'single_char'), context.timeoutMs),
-      query: plan.normalizedQuery,
-      tokens: plan.terms.map(term => term.term),
+      query: normalized,
+      tokens: tokenize(semantic),
     })
     return { status: 'ok', hits }
   }
@@ -114,7 +120,8 @@ export class VectorProvider implements IndexProvider {
   readonly channel = 'vector' as const
 
   async search(plan: RetrievalPlan, context: ProviderContext): Promise<ProviderResult> {
-    if (plan.normalizedQuery.length === 0) return skipped('查询为空，跳过向量检索')
+    const query = plan.queries.vector
+    if (query.trim().length === 0) return skipped('查询为空，跳过向量检索')
     const { embedder } = context
     let available: boolean
     try {
@@ -128,7 +135,10 @@ export class VectorProvider implements IndexProvider {
     }
     let embedding: number[]
     try {
-      const vectors = await embedder.embed([plan.query])
+      // 查询侧优先用非对称编码（BGE 推荐指令前缀）；旧 fake 没有 embedQuery 时回退 embed。
+      const vectors = embedder.embedQuery === undefined
+        ? await embedder.embed([query])
+        : await embedder.embedQuery([query])
       const first = vectors[0]
       if (first === undefined || first.length !== VECTOR_DIMS) {
         return {

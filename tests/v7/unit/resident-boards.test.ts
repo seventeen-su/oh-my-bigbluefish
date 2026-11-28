@@ -261,7 +261,7 @@ describe('T0 读投影看板', () => {
       title: PREFERENCE_BOARD_TITLE,
       updatedAt: nowIso(),
     }])
-    expect(built.stateHits.map(hit => hit.id)).toEqual(['st_in_progress', 'st_waiting', 'st_blocked'])
+    expect(built.stateHits.map(hit => hit.id)).toEqual(['st_in_progress', 'st_blocked', 'st_waiting'])
 
     // 读模型命中时：两块看板各读一次，不跑六通道、不查 stats、不查 lag。
     expect(boards.reads.map(query => query.kind)).toEqual(['preference', 'state'])

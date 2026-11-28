@@ -107,6 +107,16 @@ function tagsOfAttrs(attrs: Record<string, JsonValue> | null): string[] {
   return []
 }
 
+/** 任务的收敛键：与后台 consolidate 的语义一致（`taskId` 优先，其次 `goalId`）。 */
+function taskIdOfAttrs(attrs: Record<string, JsonValue> | null): string | undefined {
+  if (attrs === null) return undefined
+  for (const name of ['taskId', 'goalId'] as const) {
+    const value = attrs[name]
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+  }
+  return undefined
+}
+
 /**
  * 精排使用 ts_rank_cd 的查询词上限：与改造前一致（≤8 词保留邻近度，>8 词用线性 ts_rank）。
  * 两阶段只改成本，不改出分口径，否则门控下限（按 ts_rank_cd 量纲标定）会被悄悄改写。
@@ -209,6 +219,20 @@ export class PostgresStore implements Store {
     await client.query("select set_config('statement_timeout', $1, true)", [
       String(Math.max(1, Math.floor(timeoutMs))),
     ])
+  }
+
+  /**
+   * 后处理（摘要/富化/审计/访问计数）的可选预算版本：给了 `timeoutMs` 就开一个带
+   * 事务级 `statement_timeout` 的事务，让超时由服务端取消；没给保持旧行为。
+   * 这里不像 `searchQuery` 那样扣减已用时间——调用方传进来的就是「当前剩余预算」。
+   */
+  private async queryWithinOptional<T extends QueryResultRow = QueryResultRow>(
+    timeoutMs: number | undefined,
+    text: string,
+    values: readonly unknown[],
+  ): Promise<QueryResult<T>> {
+    if (timeoutMs === undefined) return this.db.query<T>(text, values)
+    return this.db.queryWithin<T>(Math.max(1, Math.floor(timeoutMs)), text, values)
   }
 
   /**
@@ -598,10 +622,10 @@ export class PostgresStore implements Store {
     })
   }
 
-  async summaries(ids: readonly string[]): Promise<EntitySummary[]> {
+  async summaries(ids: readonly string[], timeoutMs?: number): Promise<EntitySummary[]> {
     if (ids.length === 0) return []
     return this.run(async () => {
-      const rows = await this.db.query<ViewRow & {
+      const rows = await this.queryWithinOptional<ViewRow & {
         history_count: number
         superseded_by: string | null
         superseded_at: Date | string | null
@@ -609,6 +633,7 @@ export class PostgresStore implements Store {
         valid_from: Date | string | null
         valid_to: Date | string | null
       }>(
+        timeoutMs,
         `select v.*, e.superseded_by, e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
                 (select count(*)::int from omb.entity h where h.version_of = v.entity_id) as history_count
          from omb.entity_view v
@@ -616,26 +641,30 @@ export class PostgresStore implements Store {
          where v.entity_id = any($1::text[])`,
         [ids],
       )
-      return rows.rows.map(row => ({
-        id: row.entity_id,
-        kind: row.kind,
-        ...(row.title !== null ? { title: row.title } : {}),
-        ...(row.category !== null ? { category: row.category } : {}),
-        ...(row.status !== null ? { status: row.status } : {}),
-        scope: row.scope === 'global' ? { kind: 'global' as const } : { kind: 'project' as const, projectKey: row.project_key },
-        snippet: row.snippet,
-        archived: row.archived_at !== null,
-        isCurrent: row.is_current,
-        lifecycle: row.lifecycle,
-        ...(row.superseded_by !== null ? { supersededBy: row.superseded_by } : {}),
-        ...(iso(row.superseded_at) !== undefined ? { supersededAt: iso(row.superseded_at) as string } : {}),
-        ...(iso(row.retracted_at) !== undefined ? { retractedAt: iso(row.retracted_at) as string } : {}),
-        ...(iso(row.valid_from) !== undefined ? { validFrom: iso(row.valid_from) as string } : {}),
-        ...(iso(row.valid_to) !== undefined ? { validTo: iso(row.valid_to) as string } : {}),
-        ...(row.event_time === null ? {} : { eventTime: iso(row.event_time) as string }),
-        updatedAt: iso(row.updated_at) as string,
-        historyCount: Number(row.history_count),
-      }))
+      return rows.rows.map(row => {
+        const taskId = taskIdOfAttrs(row.attrs)
+        return {
+          id: row.entity_id,
+          kind: row.kind,
+          ...(row.title !== null ? { title: row.title } : {}),
+          ...(row.category !== null ? { category: row.category } : {}),
+          ...(row.status !== null ? { status: row.status } : {}),
+          scope: row.scope === 'global' ? { kind: 'global' as const } : { kind: 'project' as const, projectKey: row.project_key },
+          snippet: row.snippet,
+          archived: row.archived_at !== null,
+          isCurrent: row.is_current,
+          lifecycle: row.lifecycle,
+          ...(row.superseded_by !== null ? { supersededBy: row.superseded_by } : {}),
+          ...(iso(row.superseded_at) !== undefined ? { supersededAt: iso(row.superseded_at) as string } : {}),
+          ...(iso(row.retracted_at) !== undefined ? { retractedAt: iso(row.retracted_at) as string } : {}),
+          ...(iso(row.valid_from) !== undefined ? { validFrom: iso(row.valid_from) as string } : {}),
+          ...(iso(row.valid_to) !== undefined ? { validTo: iso(row.valid_to) as string } : {}),
+          ...(row.event_time === null ? {} : { eventTime: iso(row.event_time) as string }),
+          ...(taskId === undefined ? {} : { taskId }),
+          updatedAt: iso(row.updated_at) as string,
+          historyCount: Number(row.history_count),
+        }
+      })
     })
   }
 
@@ -644,10 +673,10 @@ export class PostgresStore implements Store {
    * `entity_view.attrs` 里的标签），不在候选循环里逐条 `get`（那是 N+1 且会把
    * 「谁被富化」变成截断位置的函数）。缺失的 id 不返回，调用方按中性处理。
    */
-  async priorFeatures(ids: readonly string[]): Promise<EntityPriorFeatures[]> {
+  async priorFeatures(ids: readonly string[], timeoutMs?: number): Promise<EntityPriorFeatures[]> {
     if (ids.length === 0) return []
     return this.run(async () => {
-      const rows = await this.db.query<{
+      const rows = await this.queryWithinOptional<{
         id: string
         confidence: number | null
         pinned: boolean
@@ -661,6 +690,7 @@ export class PostgresStore implements Store {
         refuted_count: number | null
         attrs: Record<string, JsonValue> | null
       }>(
+        timeoutMs,
         `select e.id, e.confidence, e.pinned, e.origin, e.access_count, e.adoption_count, v.attrs,
                 m.opportunities, m.referenced_count, m.utilized_count, m.validated_count, m.refuted_count
          from omb.entity e
@@ -783,7 +813,7 @@ export class PostgresStore implements Store {
    * 现在一次 unnest 批量插入；adoption 的 retrieved_count 由注入 receipt 派生，
    * 不在 recall_event 层累加，避免多通道/伪造事件放大。
    */
-  async recordRecall(events: readonly RecallEventInput[]): Promise<void> {
+  async recordRecall(events: readonly RecallEventInput[], timeoutMs?: number): Promise<void> {
     if (events.length === 0) return
     const rows = {
       traceId: events.map(event => event.traceId),
@@ -798,7 +828,7 @@ export class PostgresStore implements Store {
       fusedScore: events.map(event => event.fusedScore ?? null),
       injected: events.map(event => event.injected),
     }
-    await this.run(() => this.db.transaction(async client => {
+    const insert = async (client: PoolClient): Promise<void> => {
       await client.query(
         `insert into omb.recall_event (
            trace_id, session_id, turn_id, query, trigger, entity_id, channel, rank,
@@ -827,14 +857,18 @@ export class PostgresStore implements Store {
       )
       // recall_event 只是事件级审计：Retrieved/使用机会/采用层级全部由
       // `recordAdoptionReceipt` 的 kept/quarantined 派生（019）。
-    }))
+    }
+    await this.run(() => timeoutMs === undefined
+      ? this.db.transaction(insert)
+      : this.db.transactionWithin(Math.max(1, Math.floor(timeoutMs)), insert))
   }
 
   /** 通道失败/deadline 审计（RET-08）：一次 unnest 批量插入，不逐行往返。 */
-  async recordRecallChannelErrors(errors: readonly RecallChannelErrorInput[]): Promise<void> {
+  async recordRecallChannelErrors(errors: readonly RecallChannelErrorInput[], timeoutMs?: number): Promise<void> {
     if (errors.length === 0) return
     await this.run(async () => {
-      await this.db.query(
+      await this.queryWithinOptional(
+        timeoutMs,
         `insert into omb.recall_channel_error (
            trace_id, session_id, query, channel, code, message, retryable
          )
@@ -887,13 +921,14 @@ export class PostgresStore implements Store {
     return this.run(() => recordAdoptionReceipt(this.db, input))
   }
 
-  async markAccessed(ids: readonly string[]): Promise<void> {
+  async markAccessed(ids: readonly string[], timeoutMs?: number): Promise<void> {
     if (ids.length === 0) return
     await this.run(async () => {
       // 只给当前有效条目记访问：历史条目（superseded/retracted/archived）的访问不该参与
       // 当前重排/遗忘的证据。
       // check:ignore-next-line sec-sql-concat -- id 列表走 $1::text[] 参数，模板无外部片段
-      await this.db.query(
+      await this.queryWithinOptional(
+        timeoutMs,
         `update omb.entity
          set access_count = access_count + 1, last_accessed_at = now()
          where id = any($1::text[]) and lifecycle = 'active' and archived_at is null`,
