@@ -5,11 +5,14 @@
  * 未就绪统一返回可重试的 `db-unavailable`，业务异常经 `resultError` 转成错误体，
  * 不把异常抛回宿主。状态探测（`status`）在 `status.ts`，这里只注入。
  *
- * 7.2.4 安全边界（本文件的职责）：
+ * 7.2.4 安全边界（本文件的职责），7.4.0 起区分「修改」与「引用」：
  * - actor/source 由宿主 `ToolContext` 派生（`assistant:<session>` + `tool:<能力>`），
  *   工具参数里的 `origin`/`actor` 只作为越权尝试记录，不参与授权或写入；
- * - 所有按 id 的写/回滚/归档/历史读取先证明目标实体属于当前租户（global 共享，
- *   project 必须命中同一 projectId/旧路径别名），跨项目一律 `forbidden`；
+ * - **修改意图**（update/archive/unarchive/supersede 的被取代端/retract/rollback/replay、
+ *   以及向项目 scope 写入新实体）：目标实体必须属于当前租户（global 共享，project 必须
+ *   命中同一 projectId/旧路径别名），跨项目一律 `forbidden`；缺租户时项目实体仍然拒绝；
+ * - **引用意图**（history 读取、link/unlink 端点、evidence/reference）：跨项目读取与链接
+ *   是共享知识的正确用法，只要求目标可证明存在，不按项目边界拒绝；
  * - 拒绝时写一条 `action='denied'` 的链式审计（`recordAudit`），不吞掉拒绝原因；
  * - 回滚除工具层预检外，适配器层还会按审计 target_ids 做一次 CAS 前校验（防 TOCTOU）。
  */
@@ -40,6 +43,7 @@ import {
   scopeAccessOf,
   type AuditDenyReason,
   type AuditPrincipal,
+  type EntityAccessIntent,
   type EntityScopeFact,
 } from '../../packages/v7/src/domain/audit.js'
 import { err, forbidden, notFound, ok, OmbFailure, type OmbError, type Result } from '../../packages/v7/src/domain/errors.js'
@@ -142,18 +146,20 @@ async function denyWithAudit(
 /**
  * 实体写/读前的租户校验：
  * - 查不到作用域 → 按“实体不存在”返回（与 7.1 行为一致，也避免把越权探测伪装成 not-found）；
- * - 项目外 → 记拒绝审计 + forbidden。
+ * - `intent='modify'`（缺省）：项目外 → 记拒绝审计 + forbidden（缺租户同样拒绝）；
+ * - `intent='reference'`：读取/引用/链接允许跨项目，只有“查不到/无法证明存在”才拒绝。
  */
 async function requireEntityAccess(
   store: PostgresStore,
   principal: AuditPrincipal,
   operation: DenyOperation,
   ids: readonly string[],
+  intent: EntityAccessIntent = 'modify',
 ): Promise<OmbError | undefined> {
   const targets = await readAuthorizationTargets(store.db, ids)
   const missing = targets.filter(target => target.scope === undefined).map(target => target.id)
   if (missing.length > 0) return notFound(`实体不存在：${missing.join(', ')}`)
-  const decision = entityAccessDecision(principal.tenant, targets)
+  const decision = entityAccessDecision(principal.tenant, targets, intent)
   if (decision.allowed) return undefined
   return denyWithAudit(store, principal, operation, decision.reason, decision.targetIds)
 }
@@ -335,7 +341,15 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
       if (unavailable !== undefined) return unavailable
       try {
         const principal = principalOf(context, 'omb_link')
-        const access = deniedOf(await requireEntityAccess(store, principal, 'link', [input.fromId, input.toId]))
+        // 链接是引用意图：跨项目链接是共享知识的正确用法（用户确认的边界只限制“改目标实体”）。
+        // 端点仍必须存在；链接行与 link/audit 审计照常写入，actor/source 由宿主派生。
+        const access = deniedOf(await requireEntityAccess(
+          store,
+          principal,
+          'link',
+          [input.fromId, input.toId],
+          'reference',
+        ))
         if (access.denied !== undefined) return err(access.denied)
         const result = await store.link({
           ...input,
@@ -352,7 +366,8 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
       if (unavailable !== undefined) return unavailable
       try {
         const principal = principalOf(context, 'omb_link')
-        // 链接不存在时保持旧的 no-op 语义；存在时必须两端都能证明归属。
+        // 链接不存在时保持旧的 no-op 语义；存在时两端必须可证明存在。
+        // unlink 只归档 link 行、不改端点实体的属性/生命周期，所以按引用意图允许跨项目。
         const endpoints = await readLinkEndpoints(store.db, id)
         if (endpoints !== undefined) {
           const access = deniedOf(await requireEntityAccess(
@@ -360,6 +375,7 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
             principal,
             'unlink',
             [endpoints.fromId, endpoints.toId],
+            'reference',
           ))
           if (access.denied !== undefined) return err(access.denied)
         }
@@ -378,8 +394,10 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
       if (unavailable !== undefined) return unavailable
       try {
         const principal = principalOf(context, operation)
-        const ids = input.create === undefined ? [input.oldId, input.newId] : [input.oldId]
-        const access = deniedOf(await requireEntityAccess(store, principal, 'supersede', ids))
+        // 取代只改「被取代端」（oldId）的生命周期：它必须是本租户的实体。
+        // newId 只作为 `supersedes` 链接的引用目标（同一事务里不改它的行），按引用意图处理；
+        // 不存在/已归档仍由 writer 的 notFound/archived 校验拒绝。
+        const access = deniedOf(await requireEntityAccess(store, principal, 'supersede', [input.oldId]))
         if (access.denied !== undefined) return err(access.denied)
         const result = await store.supersede({
           ...input,
@@ -427,7 +445,8 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
       if (unavailable !== undefined) return unavailable
       try {
         const principal = principalOf(context, 'omb_history')
-        const access = deniedOf(await requireEntityAccess(store, principal, 'history', [id]))
+        // 历史是只读引用：跨项目读取允许（共享知识），目标仍必须可证明存在。
+        const access = deniedOf(await requireEntityAccess(store, principal, 'history', [id], 'reference'))
         if (access.denied !== undefined) return err(access.denied)
         const [entity, versions] = await Promise.all([
           store.get(id, { includeArchived: true }),

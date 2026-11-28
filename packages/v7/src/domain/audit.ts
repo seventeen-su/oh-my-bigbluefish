@@ -17,7 +17,14 @@ import type { ProjectIdentity } from './project-identity.js'
  * - `source`：授权/调用来源（`tool:omb_admin`、`job:forget`、`system:refresh`），
  *   与实体内容来源 `entity.origin` 分开，后台刷新不会篡改实体出处；
  * - `tenant`：当前会话的项目作用域（projectId + 旧路径别名）。项目实体只能被
- *   同项目会话操作；global 实体按全局共享语义允许；作用域无法证明时拒绝（fail-closed）。
+ *   同项目会话**修改**；global 实体按全局共享语义允许；修改意图下作用域无法证明时
+ *   拒绝（fail-closed）。
+ *
+ * 边界只约束「被修改的目标实体」（OMB 7.4.0）：读取、引用与链接（read/link/unlink/
+ * evidence/reference）按共享知识语义允许跨项目，见 `EntityAccessIntent`。链接本身是对
+ * 两端的写，但它不改变目标实体的属性/生命周期，所以不受项目边界限制；update/archive/
+ * unarchive/supersede（被取代端）/retract/rollback/replay 这类改目标实体的操作仍然
+ * 按租户拒绝。
  *
  * 本模块只做纯判定，不读库、不写审计；DB 读取在 adapters/postgres/writer-audit.ts，
  * 审计落库由调用方在同一事务或 `recordAudit` 里完成。
@@ -160,7 +167,21 @@ function deny(reason: AuditDenyReason, message: string, targetIds: readonly stri
 }
 
 /**
- * 单个作用域是否落在租户内：
+ * 访问意图（OMB 7.4.0 的边界模型）。
+ *
+ * - `modify`：改变目标实体本身（属性/生命周期/归档位/回滚），项目实体必须落在当前
+ *   租户内；缺租户时项目实体一律拒绝（fail-closed）。global 实体仍按共享语义允许。
+ * - `reference`：只读取或只建立引用（history/link/unlink/evidence/reference）。跨项目
+ *   读取与链接是共享知识的正确用法，不按项目边界拒绝，也不需要租户（没有边界可判）。
+ *   目标作用域查不到仍是 fail-closed：无法证明存在就不放行。
+ *
+ * 注意 link 本身写 `omb.link`（对两端都是写），但用户确认的边界是「只限制修改目标
+ * 实体的语义」——链接不修改端点的属性/生命周期，所以按 reference 处理。
+ */
+export type EntityAccessIntent = 'modify' | 'reference'
+
+/**
+ * 单个作用域是否落在租户内（仅对 modify 意图有意义）：
  * - global 是共享知识，所有会话可读可写（写入仍留 actor/source 审计）；
  * - project 必须命中稳定 projectId 或其旧路径别名；
  * - 缺租户时只能全局，项目实体一律拒绝（不知道调用方是谁就不能猜）。
@@ -172,14 +193,17 @@ export function scopeAccessOf(scope: Scope, tenant: AuditTenant | undefined): 'g
 }
 
 /**
- * 一组实体是否都可被当前租户操作。
+ * 一组实体是否都可被当前租户访问。
  *
  * 空集合视为允许（没有目标就没有越权对象）；调用方仍应只在真的需要实体授权时
  * 传入目标 id，不能把“没有目标”当成“检查通过”的默认路径。
+ *
+ * `intent` 缺省是 `modify`（最严）：历史调用点不需要修改就自动保持项目边界。
  */
 export function entityAccessDecision(
   tenant: AuditTenant | undefined,
   targets: readonly EntityScopeFact[],
+  intent: EntityAccessIntent = 'modify',
 ): AuditAccessDecision {
   const foreign: string[] = []
   const unknown: string[] = []
@@ -188,7 +212,7 @@ export function entityAccessDecision(
       unknown.push(target.id)
       continue
     }
-    if (scopeAccessOf(target.scope, tenant) === 'foreign') foreign.push(target.id)
+    if (intent === 'modify' && scopeAccessOf(target.scope, tenant) === 'foreign') foreign.push(target.id)
   }
   if (foreign.length > 0) {
     const scope = tenant === undefined ? '当前会话未解析出项目作用域' : `当前会话项目 ${tenant.projectKey}`
@@ -224,6 +248,9 @@ export interface AuditRollbackFacts {
  * 与普通写入的区别：回滚的目标不是“当前实体”，而是**审计当时的目标集合**，因此
  * 必须用审计行的 target_ids 重新证明租户边界；任一条目标落在项目外、或目标无法
  * 解析，就拒绝。`denied` 行是越权拒绝事实，本身不可回滚（避免用回滚抹掉拒绝证据）。
+ *
+ * 回滚是 `modify` 意图（它重写目标实体的属性/生命周期），所以 7.4.0 放宽跨项目
+ * 读取/链接后这里仍按项目边界拒绝；`entityAccessDecision` 走默认 modify 判定。
  *
  * `tenant` 由工具路径/适配器层传入；缺省时按 `entityAccessDecision` 的 fail-closed
  * 语义处理（项目实体拒绝、global 仍可），不会因为“没解析出项目”就放行。
