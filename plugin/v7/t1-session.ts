@@ -191,6 +191,8 @@ export interface T1Session {
    * 按 session 串行化，保证 tool/call 先于它的 tool/result 被处理。
    */
   ingestEvidence(sessionId: string, evidence: readonly SessionEvidence[]): Promise<void>
+  /** 当前活跃任务；没有任务边界时返回 undefined，让 T0 走最近活跃状态降级。 */
+  currentTaskId(sessionId: string): string | undefined
   /** 任务边界事件：active 切换当前任务，cleared 清空；同步更新，避免后续证据用旧任务。 */
   observeTaskState(sessionId: string, taskId: string | undefined, status: TaskStatus): void
   /** 等待某会话的 Exposure/证据写入完成；供测试与需要确定性的调用方使用，不是轮询。 */
@@ -762,6 +764,7 @@ export function createT1Session(deps: { readonly store: PostgresStore; readonly 
       if (evidence.length === 0) return Promise.resolve()
       return enqueue(evidenceQueues, sessionId, () => ingest(sessionId, evidence))
     },
+    currentTaskId: (sessionId: string) => activeTask.get(sessionId),
     observeTaskState,
     flushEvidence,
     observeUserMessage: (sessionId, text, position) => memory.observeUserMessage(sessionId, text, position ?? {}),
@@ -779,3 +782,4 @@ export function createT1Session(deps: { readonly store: PostgresStore; readonly 
     dispose,
   }
 }
+
