@@ -1,6 +1,6 @@
 {
   "major": 7,
-  "description": "OMB 7.2.4 = 在 7.1.18 基础上，把 10 个巩固任务迁为真实 workflow，补 T0 逐实体 receipt、receipt 派生的 adoption、审计 actor/项目授权边界，并收口检索 RET-05/08/10/11/14。",
+  "description": "OMB 7.4.0 = 在 7.2.4 的真实 workflow 与逐实体 receipt 基础上，给召回加绝对相关性、聚焦查询与总 deadline，扩展主动记忆触发，并把项目边界纠正为“禁止跨项目修改、允许读取/链接”。",
   "features": [
     {
       "id": "v7-single-store",
@@ -71,7 +71,26 @@
         "RET-05 图扩展归因、RET-11 最小 state_board、RET-14 批量召回事件",
         "迁移 019 adoption_receipt 与 020 recall_channel_error"
       ]
+    },
+    {
+      "id": "recall-relevance-triggers",
+      "name": "召回相关性、总预算与主动记忆触发",
+      "since": "7.4",
+      "subfeatures": [
+        "整条召回总 deadline 覆盖 summaries/priorFeatures/recordRecall/markAccessed",
+        "绝对相关性门控；无强相关返回 no-absolute-evidence 空结果",
+        "BGE 查询指令前缀与真实向量阈值校准",
+        "T1 聚焦全文/向量查询，不再拼最近两轮大 blob",
+        "无强相关时不注入 T1 header/空壳",
+        "T0 按当前任务/项目选择状态，条数按预算",
+        "助手根因/阶段结论/错误遗漏/版本/GitHub 链接触发检查点",
+        "compaction 强检查点与 task-completed 阶段结论",
+        "子代理结算提醒父会话代写",
+        "简短确认结合上一条助手方案判决定",
+        "维护者主动记录协议",
+        "全局共享可修改；项目修改拒绝；读取/链接允许"
+      ]
     }
   ],
-  "version": "7.2.4"
+  "version": "7.4.0"
 }
