@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.2.4 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.4.0 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -271,6 +271,10 @@ var WordPieceTokenizer = class _WordPieceTokenizer {
 var BGE_MODEL = "bge-small-zh-v1.5";
 var BGE_DIMS = 512;
 var BGE_MODEL_DIR = "bge-small-zh-v1.5";
+var BGE_QUERY_INSTRUCTION = "为这个句子生成表示以用于检索相关文章：";
+function bgeQueryText(text2, instruction = BGE_QUERY_INSTRUCTION) {
+  return text2.trim().length === 0 ? text2 : `${instruction}${text2}`;
+}
 var VOCAB_FILE = "vocab.txt";
 var MODEL_DIR_ENV = "OMB_EMBEDDING_MODEL";
 var MODEL_GRAPHS = ["model_quantized.onnx", "model.onnx"];
@@ -403,6 +407,14 @@ var OnnxEmbedder = class {
         retryable: true
       });
     }
+  }
+  /**
+   * 查询侧编码：加 BGE 推荐检索指令前缀后走同一条前向。
+   *
+   * 只允许检索路径用它；写入/文档向量必须用 `embed()`，否则两侧不同源。
+   */
+  async embedQuery(texts) {
+    return this.embed(texts.map((text2) => bgeQueryText(text2)));
   }
   /** 释放原生会话（幂等；之后 `available()` 为 false、`embed()` 抛不可用）。 */
   async close() {
@@ -3158,7 +3170,7 @@ function scopeAccessOf(scope, tenant) {
   if (tenant === void 0) return "foreign";
   return tenant.aliases.includes(scope.projectKey) ? "tenant" : "foreign";
 }
-function entityAccessDecision(tenant, targets) {
+function entityAccessDecision(tenant, targets, intent = "modify") {
   const foreign = [];
   const unknown2 = [];
   for (const target of targets) {
@@ -3166,7 +3178,7 @@ function entityAccessDecision(tenant, targets) {
       unknown2.push(target.id);
       continue;
     }
-    if (scopeAccessOf(target.scope, tenant) === "foreign") foreign.push(target.id);
+    if (intent === "modify" && scopeAccessOf(target.scope, tenant) === "foreign") foreign.push(target.id);
   }
   if (foreign.length > 0) {
     const scope = tenant === void 0 ? "当前会话未解析出项目作用域" : `当前会话项目 ${tenant.projectKey}`;
@@ -8827,6 +8839,14 @@ function tagsOfAttrs(attrs) {
   }
   return [];
 }
+function taskIdOfAttrs(attrs) {
+  if (attrs === null) return void 0;
+  for (const name of ["taskId", "goalId"]) {
+    const value = attrs[name];
+    if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  }
+  return void 0;
+}
 var FULLTEXT_FINE_TS_RANK_CD_MAX_TERMS = 8;
 var TRIGGER_REGEX_CANDIDATE_LIMIT = 500;
 var TSQUERY_TERM = /^[\p{L}\p{N}][\p{L}\p{N}_.\-/]*$/u;
@@ -8891,6 +8911,15 @@ var PostgresStore = class {
     await client.query("select set_config('statement_timeout', $1, true)", [
       String(Math.max(1, Math.floor(timeoutMs)))
     ]);
+  }
+  /**
+   * 后处理（摘要/富化/审计/访问计数）的可选预算版本：给了 `timeoutMs` 就开一个带
+   * 事务级 `statement_timeout` 的事务，让超时由服务端取消；没给保持旧行为。
+   * 这里不像 `searchQuery` 那样扣减已用时间——调用方传进来的就是「当前剩余预算」。
+   */
+  async queryWithinOptional(timeoutMs, text2, values) {
+    if (timeoutMs === void 0) return this.db.query(text2, values);
+    return this.db.queryWithin(Math.max(1, Math.floor(timeoutMs)), text2, values);
   }
   /**
    * 稳定 commandId 的重复提交：返回首次实体并标 `deduped:'command'`，不重复写审计/实体。
@@ -9219,10 +9248,11 @@ var PostgresStore = class {
       return [...byId.values()].sort((left, right) => right.score - left.score);
     });
   }
-  async summaries(ids) {
+  async summaries(ids, timeoutMs) {
     if (ids.length === 0) return [];
     return this.run(async () => {
-      const rows = await this.db.query(
+      const rows = await this.queryWithinOptional(
+        timeoutMs,
         `select v.*, e.superseded_by, e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
                 (select count(*)::int from omb.entity h where h.version_of = v.entity_id) as history_count
          from omb.entity_view v
@@ -9230,26 +9260,30 @@ var PostgresStore = class {
          where v.entity_id = any($1::text[])`,
         [ids]
       );
-      return rows.rows.map((row) => ({
-        id: row.entity_id,
-        kind: row.kind,
-        ...row.title !== null ? { title: row.title } : {},
-        ...row.category !== null ? { category: row.category } : {},
-        ...row.status !== null ? { status: row.status } : {},
-        scope: row.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: row.project_key },
-        snippet: row.snippet,
-        archived: row.archived_at !== null,
-        isCurrent: row.is_current,
-        lifecycle: row.lifecycle,
-        ...row.superseded_by !== null ? { supersededBy: row.superseded_by } : {},
-        ...iso(row.superseded_at) !== void 0 ? { supersededAt: iso(row.superseded_at) } : {},
-        ...iso(row.retracted_at) !== void 0 ? { retractedAt: iso(row.retracted_at) } : {},
-        ...iso(row.valid_from) !== void 0 ? { validFrom: iso(row.valid_from) } : {},
-        ...iso(row.valid_to) !== void 0 ? { validTo: iso(row.valid_to) } : {},
-        ...row.event_time === null ? {} : { eventTime: iso(row.event_time) },
-        updatedAt: iso(row.updated_at),
-        historyCount: Number(row.history_count)
-      }));
+      return rows.rows.map((row) => {
+        const taskId = taskIdOfAttrs(row.attrs);
+        return {
+          id: row.entity_id,
+          kind: row.kind,
+          ...row.title !== null ? { title: row.title } : {},
+          ...row.category !== null ? { category: row.category } : {},
+          ...row.status !== null ? { status: row.status } : {},
+          scope: row.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: row.project_key },
+          snippet: row.snippet,
+          archived: row.archived_at !== null,
+          isCurrent: row.is_current,
+          lifecycle: row.lifecycle,
+          ...row.superseded_by !== null ? { supersededBy: row.superseded_by } : {},
+          ...iso(row.superseded_at) !== void 0 ? { supersededAt: iso(row.superseded_at) } : {},
+          ...iso(row.retracted_at) !== void 0 ? { retractedAt: iso(row.retracted_at) } : {},
+          ...iso(row.valid_from) !== void 0 ? { validFrom: iso(row.valid_from) } : {},
+          ...iso(row.valid_to) !== void 0 ? { validTo: iso(row.valid_to) } : {},
+          ...row.event_time === null ? {} : { eventTime: iso(row.event_time) },
+          ...taskId === void 0 ? {} : { taskId },
+          updatedAt: iso(row.updated_at),
+          historyCount: Number(row.history_count)
+        };
+      });
     });
   }
   /**
@@ -9257,10 +9291,11 @@ var PostgresStore = class {
    * `entity_view.attrs` 里的标签），不在候选循环里逐条 `get`（那是 N+1 且会把
    * 「谁被富化」变成截断位置的函数）。缺失的 id 不返回，调用方按中性处理。
    */
-  async priorFeatures(ids) {
+  async priorFeatures(ids, timeoutMs) {
     if (ids.length === 0) return [];
     return this.run(async () => {
-      const rows = await this.db.query(
+      const rows = await this.queryWithinOptional(
+        timeoutMs,
         `select e.id, e.confidence, e.pinned, e.origin, e.access_count, e.adoption_count, v.attrs,
                 m.opportunities, m.referenced_count, m.utilized_count, m.validated_count, m.refuted_count
          from omb.entity e
@@ -9362,7 +9397,7 @@ var PostgresStore = class {
    * 现在一次 unnest 批量插入；adoption 的 retrieved_count 由注入 receipt 派生，
    * 不在 recall_event 层累加，避免多通道/伪造事件放大。
    */
-  async recordRecall(events) {
+  async recordRecall(events, timeoutMs) {
     if (events.length === 0) return;
     const rows = {
       traceId: events.map((event) => event.traceId),
@@ -9377,7 +9412,7 @@ var PostgresStore = class {
       fusedScore: events.map((event) => event.fusedScore ?? null),
       injected: events.map((event) => event.injected)
     };
-    await this.run(() => this.db.transaction(async (client) => {
+    const insert = async (client) => {
       await client.query(
         `insert into omb.recall_event (
            trace_id, session_id, turn_id, query, trigger, entity_id, channel, rank,
@@ -9404,13 +9439,15 @@ var PostgresStore = class {
           rows.injected
         ]
       );
-    }));
+    };
+    await this.run(() => timeoutMs === void 0 ? this.db.transaction(insert) : this.db.transactionWithin(Math.max(1, Math.floor(timeoutMs)), insert));
   }
   /** 通道失败/deadline 审计（RET-08）：一次 unnest 批量插入，不逐行往返。 */
-  async recordRecallChannelErrors(errors) {
+  async recordRecallChannelErrors(errors, timeoutMs) {
     if (errors.length === 0) return;
     await this.run(async () => {
-      await this.db.query(
+      await this.queryWithinOptional(
+        timeoutMs,
         `insert into omb.recall_channel_error (
            trace_id, session_id, query, channel, code, message, retryable
          )
@@ -9458,10 +9495,11 @@ var PostgresStore = class {
   async recordAdoptionReceipt(input2) {
     return this.run(() => recordAdoptionReceipt(this.db, input2));
   }
-  async markAccessed(ids) {
+  async markAccessed(ids, timeoutMs) {
     if (ids.length === 0) return;
     await this.run(async () => {
-      await this.db.query(
+      await this.queryWithinOptional(
+        timeoutMs,
         `update omb.entity
          set access_count = access_count + 1, last_accessed_at = now()
          where id = any($1::text[]) and lifecycle = 'active' and archived_at is null`,
@@ -32120,11 +32158,18 @@ function localDayStartDaysAgo(timeZone, epochMs, daysAgo) {
 }
 
 // packages/v7/src/retrieval/compiler.ts
-var PLAN_SCHEMA = "omb.retrieval-plan/2";
-var DEFAULT_STAGE_ONE_BUDGET_MS = 1500;
+var PLAN_SCHEMA = "omb.retrieval-plan/3";
+var DEFAULT_RECALL_BUDGET_MS = 1500;
+var DEFAULT_POST_PROCESS_RESERVE_MS = 300;
+var DEFAULT_RETRIEVAL_BUDGET_MS = DEFAULT_RECALL_BUDGET_MS - DEFAULT_POST_PROCESS_RESERVE_MS;
 var DEFAULT_PROVIDER_TIMEOUT_MS = 1e3;
 var DEFAULT_QUERY_TERM_BUDGET = 48;
 var PROVIDER_CHANNELS = [...STAGE_ONE_CHANNELS, "links", "expand"];
+var FOCUS_PART_MAX = 1200;
+var FOCUS_TOTAL_MAX = 2400;
+var MERGED_PATH_MAX = 12;
+var MERGED_ERROR_CODE_MAX = 12;
+var MERGED_IDENTIFIER_MAX = 24;
 var DAY_MS = 864e5;
 var CJK_CHAR = /^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]$/;
 var CJK_RUN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2,20}/gu;
@@ -32175,26 +32220,82 @@ function resolveTimeZone(request, context) {
   }
   return requested;
 }
-function compileTime(request, scenario, anchorMs, timeZone) {
+function compileTime(request, scenario, anchorMs, timeZone, semanticQuery) {
   const now = new Date(anchorMs).toISOString();
   const explicit = validTimeWindow(request.timeWindow);
-  if (explicit !== void 0) return { now, timezone: timeZone, lookback: explicit, explicit };
+  if (explicit !== void 0) return { now, timezone: timeZone, lookback: explicit, explicit, queryDerived: false };
   const fallback = request.timeWindow === void 0 ? {} : { fallbackReason: INVALID_WINDOW_REASON };
-  const queryWindow = queryTimeWindow(request.query, now, timeZone);
-  if (queryWindow !== void 0) return { now, timezone: timeZone, lookback: queryWindow, ...fallback };
+  const queryWindow = queryTimeWindow(semanticQuery, now, timeZone);
+  if (queryWindow !== void 0) {
+    return { now, timezone: timeZone, lookback: queryWindow, queryDerived: true, ...fallback };
+  }
   return {
     now,
     timezone: timeZone,
     lookback: { from: new Date(anchorMs - scenario.timeWindowDays * DAY_MS).toISOString(), to: now },
+    queryDerived: false,
     ...fallback
   };
 }
-function compileSignals(query) {
-  const signals = extractQuerySignals(query);
+function cleanFocusPart(value) {
+  if (value === void 0) return void 0;
+  const text2 = value.replace(/\s+/g, " ").trim();
+  if (text2.length === 0) return void 0;
+  return text2.length <= FOCUS_PART_MAX ? text2 : text2.slice(0, FOCUS_PART_MAX);
+}
+function joinFocusParts(parts) {
+  const seen = /* @__PURE__ */ new Set();
+  const kept = [];
+  let length = 0;
+  for (const part of parts) {
+    if (part === void 0 || seen.has(part)) continue;
+    seen.add(part);
+    if (length + part.length > FOCUS_TOTAL_MAX && kept.length > 0) break;
+    kept.push(part);
+    length += part.length + 1;
+  }
+  return kept.join("\n").slice(0, FOCUS_TOTAL_MAX).trim();
+}
+function compileQueries(request) {
+  const focus = request.focus;
+  if (focus === void 0) {
+    return { fulltext: request.query, vector: request.query, singleChar: request.query, trigger: request.query };
+  }
+  const intent = cleanFocusPart(focus.intent);
+  const error62 = cleanFocusPart(focus.error);
+  const tool = cleanFocusPart(focus.tool);
+  const context = cleanFocusPart(focus.context);
+  const fulltext = joinFocusParts([error62, tool, intent]) || request.query;
+  const vector = joinFocusParts([intent, context]) || error62 || tool || request.query;
+  const singleChar = intent ?? context ?? request.query;
+  return { fulltext, vector, singleChar, trigger: fulltext };
+}
+function semanticQueryOf(request, queries) {
+  const focus = request.focus;
+  if (focus === void 0) return queries.vector;
+  return joinFocusParts([cleanFocusPart(focus.intent), cleanFocusPart(focus.context)]) || queries.vector;
+}
+function compileSignals(request) {
+  const parts = request.focus === void 0 ? [request.query] : [
+    request.focus.error,
+    request.focus.tool,
+    request.focus.intent,
+    request.focus.context
+  ].filter((part) => part !== void 0 && part.trim().length > 0);
+  const effectiveParts = parts.length > 0 ? parts : [request.query];
+  const paths = [];
+  const identifiers = [];
+  const errorCodes = [];
+  for (const part of effectiveParts) {
+    const signals = extractQuerySignals(part);
+    paths.push(...signals.paths);
+    identifiers.push(...signals.identifiers);
+    errorCodes.push(...signals.errorCodes);
+  }
   return {
-    paths: uniqueStrings(signals.paths),
-    identifiers: uniqueStrings(signals.identifiers),
-    errorCodes: uniqueStrings(signals.errorCodes)
+    paths: uniqueStrings(paths).slice(0, MERGED_PATH_MAX),
+    identifiers: uniqueStrings(identifiers).slice(0, MERGED_IDENTIFIER_MAX),
+    errorCodes: uniqueStrings(errorCodes).slice(0, MERGED_ERROR_CODE_MAX)
   };
 }
 function extractPhrases(query) {
@@ -32212,9 +32313,9 @@ function compileTerms(query, signals, phrases, budget) {
   for (const value of [...signals.errorCodes, ...signals.identifiers]) {
     for (const token of tokenize(value)) signalTokens.add(token);
   }
-  const pathTokens = /* @__PURE__ */ new Set();
+  const pathTokens2 = /* @__PURE__ */ new Set();
   for (const path2 of signals.paths) {
-    for (const token of tokenize(path2)) pathTokens.add(token);
+    for (const token of tokenize(path2)) pathTokens2.add(token);
   }
   const phraseTokens = /* @__PURE__ */ new Set();
   for (const phrase of phrases) {
@@ -32222,7 +32323,7 @@ function compileTerms(query, signals, phrases, budget) {
   }
   const ranked = tokens.map((term, index) => {
     if (signalTokens.has(term)) return { term, weight: 1.5, kind: "signal", index };
-    if (pathTokens.has(term)) return { term, weight: 1.25, kind: "path", index };
+    if (pathTokens2.has(term)) return { term, weight: 1.25, kind: "path", index };
     if (phraseTokens.has(term)) return { term, weight: 1.25, kind: "phrase", index };
     if (CJK_CHAR.test(term)) return { term, weight: 0.8, kind: "term", index };
     return { term, weight: 1, kind: "term", index };
@@ -32313,11 +32414,20 @@ function compileRetrievalPlan(request, context) {
   const scenarioName = request.scenario ?? "manual";
   const scenario = context.config.scenarios[scenarioName];
   if (scenario === void 0) fail(invalid(`未知召回场景：${scenarioName}`));
-  const budgetMs = Math.max(1, Math.floor(context.budgetMs ?? DEFAULT_STAGE_ONE_BUDGET_MS));
+  const totalMs = Math.max(1, Math.floor(context.totalBudgetMs ?? DEFAULT_RECALL_BUDGET_MS));
+  const defaultReserve = Math.min(DEFAULT_POST_PROCESS_RESERVE_MS, Math.floor(totalMs / 4));
+  const reserveCandidate = Math.floor(context.postReserveMs ?? defaultReserve);
+  const postReserve = Math.min(Math.max(0, reserveCandidate), Math.max(0, totalMs - 1));
+  const retrievalDefault = Math.max(1, totalMs - postReserve);
+  const retrievalMs = Math.min(
+    totalMs,
+    Math.max(1, Math.floor(context.retrievalBudgetMs ?? context.budgetMs ?? retrievalDefault))
+  );
   const providerTimeoutMs = Math.max(1, Math.floor(context.providerTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
   const termBudget = Math.max(1, Math.floor(context.termBudget ?? DEFAULT_QUERY_TERM_BUDGET));
-  const signals = compileSignals(request.query);
-  const phrases = extractPhrases(request.query);
+  const queries = compileQueries(request);
+  const signals = compileSignals(request);
+  const phrases = extractPhrases(queries.fulltext);
   const channels = resolveChannels(request.channels);
   const expand = channels === void 0 ? request.expand ?? "both" : "none";
   const timeZone = resolveTimeZone(request, context);
@@ -32326,14 +32436,16 @@ function compileRetrievalPlan(request, context) {
     configVersion: context.config.version,
     scenario: scenarioName,
     query: request.query,
-    normalizedQuery: normalizeText(request.query),
+    queries,
+    normalizedQuery: normalizeText(queries.fulltext),
     expand,
     hops: request.hops === 1 ? 1 : 2,
+    ...channels === void 0 ? {} : { channels },
     filters: compileFilters(request),
-    time: compileTime(request, scenario, anchorMs, timeZone),
+    time: compileTime(request, scenario, anchorMs, timeZone, semanticQueryOf(request, queries)),
     signals,
     phrases,
-    terms: compileTerms(request.query, signals, phrases, termBudget),
+    terms: compileTerms(queries.fulltext, signals, phrases, termBudget),
     providers: compileProviders(context.config, expand, providerTimeoutMs, channels),
     limit: resolveLimit(request, context.config),
     budget: {
@@ -32345,9 +32457,14 @@ function compileRetrievalPlan(request, context) {
     thresholds: {
       singleCharMaxQueryLength: context.config.singleCharMaxQueryLength,
       fusedFloor: context.config.fusedFloor,
-      fusionGate: scenario.gate ?? context.config.fusionGate
+      fusionGate: scenario.gate ?? context.config.fusionGate,
+      absoluteGate: context.config.absoluteGate
     },
-    deadline: { atMs: Math.floor(context.executionAnchorMs) + budgetMs, ms: budgetMs }
+    deadline: {
+      atMs: Math.floor(context.executionAnchorMs) + totalMs,
+      ms: totalMs,
+      retrievalMs
+    }
   };
   return { ...body, hash: fingerprint2(body) };
 }
@@ -32375,18 +32492,59 @@ function parseRetrievalPlan(value) {
   if (typeof time3.timezone !== "string" || !isValidTimeZone(time3.timezone)) {
     fail(invalid(`RetrievalPlan.time.timezone 必须是可解析的 IANA 时区，实际：${String(time3.timezone)}`));
   }
+  if (typeof time3.queryDerived !== "boolean") {
+    fail(invalid("RetrievalPlan.time.queryDerived 必须是布尔值"));
+  }
+  const queries = value.queries;
+  if (!isRecord2(queries)) fail(invalid("RetrievalPlan.queries 必须是对象"));
+  for (const key of ["fulltext", "vector", "singleChar", "trigger"]) {
+    if (typeof queries[key] !== "string") fail(invalid(`RetrievalPlan.queries.${key} 必须是字符串`));
+  }
   const thresholds = value.thresholds;
   if (!Number.isFinite(thresholds.fusedFloor) || !isRecord2(thresholds.fusionGate)) {
     fail(invalid("RetrievalPlan.thresholds 必须带 fusedFloor 与 fusionGate（门控快照）"));
   }
-  if (!Number.isFinite(value.limit) || !Number.isFinite(value.deadline.atMs)) {
-    fail(invalid("RetrievalPlan.limit / deadline.atMs 必须是有限数字"));
+  if (thresholds.absoluteGate !== null) {
+    if (!isRecord2(thresholds.absoluteGate)) {
+      fail(invalid("RetrievalPlan.thresholds.absoluteGate 必须是对象或 null"));
+    }
+    for (const key of ["trigger", "fulltext", "vector", "singleChar"]) {
+      if (!Number.isFinite(thresholds.absoluteGate[key])) {
+        fail(invalid(`RetrievalPlan.thresholds.absoluteGate.${key} 必须是有限数字`));
+      }
+    }
+  }
+  const deadline = value.deadline;
+  const atMs = Number(deadline.atMs);
+  const totalMs = Number(deadline.ms);
+  const retrievalMs = Number(deadline.retrievalMs);
+  if (!Number.isFinite(atMs) || !Number.isFinite(totalMs) || !Number.isFinite(retrievalMs)) {
+    fail(invalid("RetrievalPlan.deadline 必须带 atMs / ms / retrievalMs 有限数字"));
+  }
+  if (retrievalMs < 1 || retrievalMs > totalMs) {
+    fail(invalid("RetrievalPlan.deadline.retrievalMs 必须在 1..ms 范围内"));
+  }
+  if (!Number.isFinite(value.limit)) {
+    fail(invalid("RetrievalPlan.limit 必须是有限数字"));
+  }
+  if (value.channels !== void 0) {
+    if (!Array.isArray(value.channels) || value.channels.length === 0) {
+      fail(invalid("RetrievalPlan.channels 必须是非空数组"));
+    }
+    for (const channel of value.channels) {
+      if (!STAGE_ONE_CHANNELS.includes(String(channel))) {
+        fail(invalid(`RetrievalPlan.channels 含非法通道：${String(channel)}`));
+      }
+    }
   }
   const plan = value;
   if (planFingerprint(plan) !== plan.hash) {
     fail(invalid("RetrievalPlan hash 不匹配：计划内容被修改或来自不兼容版本"));
   }
   return plan;
+}
+function retrievalDeadlineAtMs(plan) {
+  return plan.deadline.atMs - (plan.deadline.ms - plan.deadline.retrievalMs);
 }
 
 // packages/v7/src/retrieval/expand.ts
@@ -32545,10 +32703,10 @@ async function runProvider(provider, plan, services, options) {
   if (config2 === void 0 || !config2.enabled) {
     return outcomeOf(provider.channel, "skipped", startedAt, { reason: "计划未启用该 provider" });
   }
-  const remaining = plan.deadline.atMs - options.nowMs;
+  const remaining = retrievalDeadlineAtMs(plan) - options.nowMs;
   if (!Number.isFinite(remaining) || remaining <= 0) {
     return outcomeOf(provider.channel, "deadline", startedAt, {
-      reason: `计划 deadline 已过期（at=${new Date(plan.deadline.atMs).toISOString()}）`
+      reason: `计划检索预算已用尽（at=${new Date(retrievalDeadlineAtMs(plan)).toISOString()}，总预算 ${plan.deadline.ms}ms 中检索 ${plan.deadline.retrievalMs}ms）`
     });
   }
   const timeoutMs = Math.min(config2.timeoutMs, remaining);
@@ -32746,7 +32904,7 @@ var TriggerProvider = class {
   channel = "trigger";
   async search(plan, context) {
     const keys = triggerKeys(plan);
-    const regexText = plan.normalizedQuery.length > 0 ? plan.query : void 0;
+    const regexText = plan.queries.trigger.length > 0 ? plan.queries.trigger : void 0;
     if (keys.length === 0 && regexText === void 0) {
       return skipped2("查询为空，没有可匹配的触发键或正则文本");
     }
@@ -32776,7 +32934,7 @@ var FulltextProvider = class {
     if (plan.terms.length === 0) return skipped2("查询为空，没有全文词");
     const hits = await context.store.fulltext({
       ...searchBase(plan, providerLimit(plan, "fulltext"), context.timeoutMs),
-      query: plan.query,
+      query: plan.queries.fulltext,
       tokens: plan.terms.map((term) => term.term)
     });
     return { status: "ok", hits };
@@ -32788,15 +32946,17 @@ var SingleCharProvider = class {
   async search(plan, context) {
     const fulltextHits = context.previous.get("fulltext") ?? [];
     if (fulltextHits.length > 0) return skipped2("全文已有命中，不需要单字回退");
-    if (plan.normalizedQuery.length === 0) return skipped2("查询为空");
+    const semantic = plan.queries.singleChar;
+    const normalized = normalizeText(semantic);
+    if (normalized.length === 0) return skipped2("查询为空");
     const maxLength = plan.thresholds.singleCharMaxQueryLength;
-    if (plan.normalizedQuery.length > maxLength) {
-      return skipped2(`查询长度 ${plan.normalizedQuery.length} > ${maxLength}，不做单字回退`);
+    if (normalized.length > maxLength) {
+      return skipped2(`查询长度 ${normalized.length} > ${maxLength}，不做单字回退`);
     }
     const hits = await context.store.singleChar({
       ...searchBase(plan, providerLimit(plan, "single_char"), context.timeoutMs),
-      query: plan.normalizedQuery,
-      tokens: plan.terms.map((term) => term.term)
+      query: normalized,
+      tokens: tokenize(semantic)
     });
     return { status: "ok", hits };
   }
@@ -32804,7 +32964,8 @@ var SingleCharProvider = class {
 var VectorProvider = class {
   channel = "vector";
   async search(plan, context) {
-    if (plan.normalizedQuery.length === 0) return skipped2("查询为空，跳过向量检索");
+    const query = plan.queries.vector;
+    if (query.trim().length === 0) return skipped2("查询为空，跳过向量检索");
     const { embedder } = context;
     let available;
     try {
@@ -32818,7 +32979,7 @@ var VectorProvider = class {
     }
     let embedding;
     try {
-      const vectors = await embedder.embed([plan.query]);
+      const vectors = embedder.embedQuery === void 0 ? await embedder.embed([query]) : await embedder.embedQuery([query]);
       const first = vectors[0];
       if (first === void 0 || first.length !== VECTOR_DIMS) {
         return {
@@ -32931,6 +33092,12 @@ async function runStageOnePlan(deps, plan, options = {}) {
 }
 
 // packages/v7/src/retrieval/config.ts
+var DEFAULT_ABSOLUTE_GATE = Object.freeze({
+  trigger: 0.9,
+  fulltext: 0.025,
+  vector: 0.52,
+  singleChar: 0.99
+});
 var NEUTRAL_CATEGORY = { fact: 1, clue: 1, event: 1 };
 var DEFAULT_FUSION_GATE = Object.freeze({
   relativeFloor: 0.35,
@@ -32955,7 +33122,7 @@ function priors(overrides = {}) {
   };
 }
 var DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
-  version: "v7-retrieval-2",
+  version: "v7-retrieval-3",
   rrfK: 60,
   seedLimit: 8,
   channelLimit: 50,
@@ -32964,13 +33131,16 @@ var DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
     trigger: 0.5,
     fulltext: 0.02,
     single_char: 0.2,
-    vector: 0.35,
+    // 校准（真实 BGE 查询前缀 cosine）：无关查询 top1 最高 0.4483，相关中文最低 0.5645。
+    // 0.45 只做「进入融合」的原始分下限（略高于无关上界），相关性由 absoluteGate.vector 判定。
+    vector: 0.45,
     time: 0.2,
     state_board: 0.45,
     links: 0.1
   }),
   fusedFloor: 15e-4,
   fusionGate: DEFAULT_FUSION_GATE,
+  absoluteGate: DEFAULT_ABSOLUTE_GATE,
   timezone: DEFAULT_TIME_ZONE,
   singleCharMaxQueryLength: 2,
   defaultLimit: 10,
@@ -33108,6 +33278,16 @@ function diffGate(gate, globalGate) {
     ...gate.singleChannelRank === globalGate.singleChannelRank ? {} : { singleChannelRank: gate.singleChannelRank }
   };
 }
+function mergeAbsoluteGate(override) {
+  if (override === null) return null;
+  if (override === void 0) return DEFAULT_ABSOLUTE_GATE;
+  return {
+    trigger: override.trigger ?? DEFAULT_ABSOLUTE_GATE.trigger,
+    fulltext: override.fulltext ?? DEFAULT_ABSOLUTE_GATE.fulltext,
+    vector: override.vector ?? DEFAULT_ABSOLUTE_GATE.vector,
+    singleChar: override.singleChar ?? DEFAULT_ABSOLUTE_GATE.singleChar
+  };
+}
 function createRetrievalConfig(overrides = {}) {
   const fusionGate = mergeGate(DEFAULT_RETRIEVAL_CONFIG.fusionGate, overrides.fusionGate);
   const scenarios = mergeScenarios(DEFAULT_RETRIEVAL_CONFIG, fusionGate, overrides.scenarios);
@@ -33126,6 +33306,7 @@ function createRetrievalConfig(overrides = {}) {
     },
     fusedFloor: overrides.fusedFloor ?? DEFAULT_RETRIEVAL_CONFIG.fusedFloor,
     fusionGate,
+    absoluteGate: mergeAbsoluteGate(overrides.absoluteGate),
     timezone: overrides.timezone ?? DEFAULT_RETRIEVAL_CONFIG.timezone,
     singleCharMaxQueryLength: overrides.singleCharMaxQueryLength ?? DEFAULT_RETRIEVAL_CONFIG.singleCharMaxQueryLength,
     defaultLimit: overrides.defaultLimit ?? DEFAULT_RETRIEVAL_CONFIG.defaultLimit,
@@ -33135,6 +33316,65 @@ function createRetrievalConfig(overrides = {}) {
     rerankHalfLifeDays: overrides.rerankHalfLifeDays ?? DEFAULT_RETRIEVAL_CONFIG.rerankHalfLifeDays,
     scenarios
   };
+}
+
+// packages/v7/src/retrieval/deadline.ts
+function createDeadline(budgetMs, startedAtPerf = performance.now()) {
+  const budget = Number.isFinite(budgetMs) ? Math.max(0, budgetMs) : 0;
+  return {
+    budgetMs: budget,
+    remainingMs: () => budget - (performance.now() - startedAtPerf)
+  };
+}
+function timeoutPromise(ms) {
+  let timer;
+  const promise2 = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`deadline ${ms}ms`)), Math.max(1, Math.ceil(ms)));
+    timer.unref?.();
+  });
+  return {
+    promise: promise2,
+    cancel: () => {
+      if (timer !== void 0) clearTimeout(timer);
+    }
+  };
+}
+async function runWithinDeadline(deadline, label, work) {
+  const remaining = deadline.remainingMs();
+  if (!Number.isFinite(remaining) || remaining <= 0) {
+    return {
+      status: "deadline",
+      message: `${label} 未启动：召回总预算 ${deadline.budgetMs}ms 已用尽`,
+      remainingMs: remaining
+    };
+  }
+  const timeoutMs = Math.max(1, Math.floor(remaining));
+  const startedAt = performance.now();
+  const timeout = timeoutPromise(timeoutMs);
+  let settled;
+  let failure2;
+  const pending = (async () => {
+    try {
+      settled = await work(timeoutMs);
+    } catch (error62) {
+      failure2 = error62;
+    }
+  })();
+  try {
+    await Promise.race([pending, timeout.promise]);
+  } catch {
+    void pending.catch(() => {
+    });
+    return {
+      status: "deadline",
+      message: `${label} 超出剩余预算 ${timeoutMs}ms`,
+      remainingMs: deadline.remainingMs()
+    };
+  } finally {
+    timeout.cancel();
+  }
+  if (failure2 !== void 0) throw failure2;
+  return { status: "ok", value: settled, elapsedMs: performance.now() - startedAt };
 }
 
 // packages/v7/src/retrieval/fuse.ts
@@ -33300,12 +33540,24 @@ function rejectionWhyNot(rejection) {
       message: `below-relative entity=${rejection.entityId} fused=${formatScore(rejection.fused)} floor=${formatScore(rejection.floor)}${ratio}${reference}`
     };
   }
+  if (rejection.code === "no-absolute") {
+    const channel = rejection.channel === void 0 ? "" : ` channel=${rejection.channel}`;
+    const raw = rejection.rawScore === void 0 ? "" : ` raw=${formatScore(rejection.rawScore)}`;
+    const floor = rejection.floor === 0 ? "" : ` floor=${formatScore(rejection.floor)}`;
+    return {
+      code: "no-absolute",
+      message: `no-absolute entity=${rejection.entityId}${channel}${raw}${floor}`
+    };
+  }
   return {
     code: "below-fused",
     message: `below-fused entity=${rejection.entityId} fused=${formatScore(rejection.fused)} floor=${formatScore(rejection.floor)}`
   };
 }
 function explainWhyNot(input2) {
+  if (input2.deadlineExceeded !== void 0) {
+    return [{ code: "deadline", message: `deadline ${input2.deadlineExceeded}：召回总预算用尽，后处理未完成` }];
+  }
   if (input2.stageOneHitCount === 0) {
     if (normalizeText(input2.query).length === 0) {
       return [{ code: "empty-query", message: "empty-query 归一化后查询为空" }];
@@ -33328,6 +33580,13 @@ function explainWhyNot(input2) {
     ];
   }
   if (input2.gate.passed.length === 0) {
+    if (input2.gate.belowAbsolute > 0) {
+      const reasons = input2.gate.rejected.filter((rejection) => rejection.code === "no-absolute").map(rejectionWhyNot);
+      return reasons.length > 0 ? reasons : [{
+        code: "no-absolute",
+        message: `no-absolute ${input2.gate.belowAbsolute} 条候选没有绝对相关性证据`
+      }];
+    }
     return input2.gate.rejected.map(rejectionWhyNot);
   }
   if (input2.summariesFailed) {
@@ -33336,6 +33595,13 @@ function explainWhyNot(input2) {
   return input2.filteredReasons;
 }
 function baseEmptyReason(input2) {
+  if (input2.deadlineExceeded !== void 0) {
+    return {
+      code: "deadline",
+      message: `召回总预算用尽（${input2.deadlineExceeded}）：后处理没有在总预算内完成，为避免返回不完整结果，本次不返回命中。`,
+      details: { stage: input2.deadlineExceeded }
+    };
+  }
   if (input2.stageOneHitCount === 0) {
     if (normalizeText(input2.query).length === 0) {
       return {
@@ -33356,6 +33622,19 @@ function baseEmptyReason(input2) {
       code: "no-stage-one-hits",
       message: "六个通道均无命中：检查查询词、作用域、归档/历史/取代开关是否把目标排除在外。",
       details: { channels: input2.reports.map((report) => `${report.channel}:${report.status}`) }
+    };
+  }
+  if (input2.gate.passed.length === 0 && input2.gate.belowAbsolute > 0) {
+    return {
+      code: "no-absolute-evidence",
+      message: `有 ${input2.gate.belowAbsolute} 条候选通过了原始分/相对/共识门控，但没有一条具备绝对相关性证据（精确 trigger/错误码/路径、达到校准下限的全文分或向量余弦）；为避免注入弱相关内容，本次不返回。`,
+      details: {
+        belowAbsolute: input2.gate.belowAbsolute,
+        belowRaw: input2.gate.belowRaw,
+        belowFused: input2.gate.belowFused,
+        ...input2.gate.belowRelative === 0 ? {} : { belowRelative: input2.gate.belowRelative },
+        ...input2.gate.belowConsensus === 0 ? {} : { belowConsensus: input2.gate.belowConsensus }
+      }
     };
   }
   if (input2.gate.passed.length === 0) {
@@ -33440,8 +33719,61 @@ function preciseEnough(evidence, gate) {
   if (evidence.bestRank !== void 0 && evidence.bestRank <= gate.singleChannelRank) return true;
   return evidence.expansionOnly && evidence.seedRank !== void 0 && evidence.seedRank <= gate.singleChannelRank;
 }
-function gateCandidates(candidates, config2) {
+function absoluteFloorOf(channel, gate) {
+  if (channel === "trigger") return gate.trigger;
+  if (channel === "fulltext") return gate.fulltext;
+  if (channel === "vector") return gate.vector;
+  if (channel === "single_char") return gate.singleChar;
+  return void 0;
+}
+function absoluteEvidenceOf(evidence, gate, timeFloor) {
+  const candidate = evidence.candidate;
+  const checks = [
+    ["trigger", absoluteFloorOf("trigger", gate)],
+    ["fulltext", absoluteFloorOf("fulltext", gate)],
+    ["vector", absoluteFloorOf("vector", gate)],
+    ["single_char", absoluteFloorOf("single_char", gate)],
+    // 纯时间查询：time 原始分（时间窗内的衰减分）达到通道下限即结构证据。
+    ["time", timeFloor]
+  ];
+  for (const [channel, floor2] of checks) {
+    const raw = candidate.rawByChannel.get(channel);
+    if (floor2 === void 0 || raw === void 0 || raw < floor2) continue;
+    return { channel, value: raw, floor: floor2 };
+  }
+  const link = candidate.link;
+  if (link === void 0) return void 0;
+  const floor = absoluteFloorOf(link.seedChannel, gate);
+  if (floor === void 0 || !(link.decay > 0)) return void 0;
+  const seedRaw = link.rawScore / link.decay;
+  if (!Number.isFinite(seedRaw) || seedRaw < floor) return void 0;
+  return { channel: link.seedChannel, value: seedRaw, floor };
+}
+function closestAbsoluteMiss(evidence, gate, timeFloor) {
+  let best;
+  let bestRatio = Number.NEGATIVE_INFINITY;
+  const checks = [
+    ["trigger", absoluteFloorOf("trigger", gate)],
+    ["fulltext", absoluteFloorOf("fulltext", gate)],
+    ["vector", absoluteFloorOf("vector", gate)],
+    ["single_char", absoluteFloorOf("single_char", gate)],
+    ["time", timeFloor]
+  ];
+  for (const [channel, floor] of checks) {
+    const raw = evidence.candidate.rawByChannel.get(channel);
+    if (floor === void 0 || floor <= 0 || raw === void 0) continue;
+    const ratio = raw / floor;
+    if (ratio > bestRatio) {
+      bestRatio = ratio;
+      best = { channel, value: raw, floor };
+    }
+  }
+  return best;
+}
+function gateCandidates(candidates, config2, options = {}) {
   const gate = config2.fusionGate;
+  const absoluteGate = options.structural === true ? null : config2.absoluteGate;
+  const timeFloor = options.timeStructural === true ? config2.channelFloors.time : void 0;
   const evidence = [];
   const rejected = [];
   let belowRaw = 0;
@@ -33462,7 +33794,7 @@ function gateCandidates(candidates, config2) {
     evidence.push(item);
   }
   const reference = evidence.reduce((best, item) => Math.max(best, item.candidate.fused), 0);
-  const passed = [];
+  let passed = [];
   let belowFused = 0;
   let belowRelative = 0;
   let belowConsensus = 0;
@@ -33510,17 +33842,44 @@ function gateCandidates(candidates, config2) {
     }
     passed.push(candidate);
   }
+  let belowAbsolute = 0;
+  if (absoluteGate !== null) {
+    const evidenceById = new Map(evidence.map((item) => [item.candidate.entityId, item]));
+    const kept = [];
+    for (const candidate of passed) {
+      const item = evidenceById.get(candidate.entityId);
+      const absolute = item === void 0 ? void 0 : absoluteEvidenceOf(item, absoluteGate, timeFloor);
+      if (absolute !== void 0) {
+        kept.push(candidate);
+        continue;
+      }
+      belowAbsolute += 1;
+      const miss = item === void 0 ? void 0 : closestAbsoluteMiss(item, absoluteGate, timeFloor);
+      rejected.push({
+        entityId: candidate.entityId,
+        code: "no-absolute",
+        fused: candidate.fused,
+        floor: miss?.floor ?? 0,
+        ...miss === void 0 ? {} : { channel: miss.channel, rawScore: miss.value }
+      });
+    }
+    passed = kept;
+  }
   return {
     passed,
     belowRaw,
     belowFused,
     belowRelative,
     belowConsensus,
+    belowAbsolute,
     rejected,
     floors: {
       channel: config2.channelFloors,
       fused: config2.fusedFloor,
       fusion: gate,
+      absolute: absoluteGate,
+      structural: options.structural === true,
+      timeStructural: timeFloor !== void 0,
       ...evidence.length === 0 ? {} : { reference }
     }
   };
@@ -33606,6 +33965,9 @@ function rerankPrior(context) {
 
 // packages/v7/src/retrieval/engine.ts
 var MAX_CHAIN_SIBLINGS = 12;
+var CHANNEL_AUDIT_MAX_MS = 100;
+var MIN_POST_WRITE_MS = 25;
+var MIN_POST_READ_MS = 5;
 function resolveNowIso(request, clock) {
   if (request.now !== void 0) {
     const parsed2 = Date.parse(request.now);
@@ -33627,6 +33989,10 @@ function withinTimeWindow(bounds, eventTime) {
 }
 function boundsOf(window) {
   return { fromMs: Date.parse(window.from), toMs: Date.parse(window.to) };
+}
+function looksLikeTimeout(error62) {
+  const message = error62 instanceof Error ? error62.message : String(error62);
+  return /statement timeout|canceling statement|deadline|timeout/i.test(message);
 }
 function requestViewOf(plan) {
   return {
@@ -33685,6 +34051,8 @@ var RecallEngine = class {
   store;
   embedder;
   clock;
+  totalBudgetMs;
+  postReserveMs;
   stageOneBudgetMs;
   providerTimeoutMs;
   /** 存储缺少批量富化能力只提示一次，不让每次召回都刷同一条 warning。 */
@@ -33694,6 +34062,8 @@ var RecallEngine = class {
     this.embedder = deps.embedder;
     this.clock = deps.clock;
     this.config = deps.config ?? DEFAULT_RETRIEVAL_CONFIG;
+    this.totalBudgetMs = deps.totalBudgetMs;
+    this.postReserveMs = deps.postReserveMs;
     this.stageOneBudgetMs = deps.stageOneBudgetMs;
     this.providerTimeoutMs = deps.providerTimeoutMs;
   }
@@ -33703,7 +34073,9 @@ var RecallEngine = class {
       config: this.config,
       now: resolveNowIso(request, this.clock),
       executionAnchorMs: this.executionAnchorMs(),
-      ...this.stageOneBudgetMs === void 0 ? {} : { budgetMs: this.stageOneBudgetMs },
+      ...this.totalBudgetMs === void 0 ? {} : { totalBudgetMs: this.totalBudgetMs },
+      ...this.postReserveMs === void 0 ? {} : { postReserveMs: this.postReserveMs },
+      ...this.stageOneBudgetMs === void 0 ? {} : { retrievalBudgetMs: this.stageOneBudgetMs },
       ...this.providerTimeoutMs === void 0 ? {} : { providerTimeoutMs: this.providerTimeoutMs }
     });
   }
@@ -33740,6 +34112,7 @@ var RecallEngine = class {
     const plan = input2.plan;
     const scenario = this.config.scenarios[plan.scenario];
     const startedAt = performance.now();
+    const deadline = createDeadline(plan.deadline.ms, startedAt);
     const warnings = [];
     if (plan.configVersion !== this.config.version) {
       warnings.push(`plan 由检索配置 ${plan.configVersion} 编译，当前配置 ${this.config.version}：融合/门控按当前配置计算。`);
@@ -33752,7 +34125,7 @@ var RecallEngine = class {
     const stageOneMs = performance.now() - startedAt;
     warnings.push(...stageOne.warnings);
     const stageOneHitCount = [...stageOne.hitsByChannel.values()].reduce((sum, hits2) => sum + hits2.length, 0);
-    await this.recordChannelFailures(input2, stageOne, warnings);
+    await this.recordChannelFailures(input2, stageOne, warnings, deadline);
     const seedConfig = plan.budget.seeds === this.config.seedLimit ? this.config : { ...this.config, seedLimit: plan.budget.seeds };
     const seedSet = collectSeeds(stageOne.hitsByChannel, seedConfig);
     const expansionAnchorMs = this.executionAnchorMs() + (performance.now() - startedAt);
@@ -33774,13 +34147,22 @@ var RecallEngine = class {
     const gate = gateCandidates([...candidates.values()], {
       ...this.config,
       fusedFloor: plan.thresholds.fusedFloor,
-      fusionGate: plan.thresholds.fusionGate
+      fusionGate: plan.thresholds.fusionGate,
+      absoluteGate: plan.thresholds.absoluteGate
+    }, {
+      structural: plan.channels !== void 0,
+      // 查询里带“昨天/最近 N 天”等相对时间词：纯时间查询允许 time 通道作为结构证据。
+      timeStructural: plan.time.queryDerived === true
     });
     if (gate.passed.length > 0 && gate.rejected.length > 0) {
       warnings.push(
-        `门控淘汰 ${gate.rejected.length} 条候选（belowRaw=${gate.belowRaw}，belowFused=${gate.belowFused}，belowRelative=${gate.belowRelative}，noConsensus=${gate.belowConsensus}）：证据不足的不进入结果。`
+        `门控淘汰 ${gate.rejected.length} 条候选（belowRaw=${gate.belowRaw}，belowFused=${gate.belowFused}，belowRelative=${gate.belowRelative}，noConsensus=${gate.belowConsensus}，noAbsolute=${gate.belowAbsolute}）：证据不足的不进入结果。`
       );
     }
+    const timingsNow = () => {
+      const totalMs = performance.now() - startedAt;
+      return { stageOneMs, postMs: Math.max(0, totalMs - stageOneMs), totalMs };
+    };
     const empty = (reason) => ({
       traceId: input2.traceId,
       configVersion: this.config.version,
@@ -33792,8 +34174,21 @@ var RecallEngine = class {
       channels: stageOne.reports,
       expansion: expansionStats,
       warnings: [...warnings],
-      timings: { stageOneMs, totalMs: performance.now() - startedAt }
+      timings: timingsNow()
     });
+    const deadlineEmpty = (stage) => {
+      warnings.push(`召回总预算 ${plan.deadline.ms}ms 用尽（${stage}）：返回空结果，不返回不完整命中。`);
+      return empty(explainEmpty({
+        query: plan.query,
+        stageOneHitCount,
+        reports: stageOne.reports,
+        gate,
+        filteredOut: 0,
+        summariesFailed: false,
+        filteredReasons: [],
+        deadlineExceeded: stage
+      }));
+    };
     if (gate.passed.length === 0) {
       return empty(explainEmpty({
         query: plan.query,
@@ -33807,10 +34202,20 @@ var RecallEngine = class {
     }
     const summaryMap = /* @__PURE__ */ new Map();
     let summariesFailed = false;
+    const summaryIds = gate.passed.map((candidate) => candidate.entityId);
+    if (deadline.remainingMs() < MIN_POST_READ_MS) return deadlineEmpty("实体摘要读取");
     try {
-      const summaries = await this.store.summaries(gate.passed.map((candidate) => candidate.entityId));
-      for (const summary of summaries) summaryMap.set(summary.id, summary);
+      const step = await runWithinDeadline(deadline, "实体摘要读取", (timeoutMs) => this.store.summaries(summaryIds, timeoutMs));
+      if (step.status === "deadline") {
+        warnings.push(step.message);
+        return deadlineEmpty("实体摘要读取");
+      }
+      for (const summary of step.value) summaryMap.set(summary.id, summary);
     } catch (error62) {
+      if (looksLikeTimeout(error62) || deadline.remainingMs() < MIN_POST_READ_MS) {
+        warnings.push(`读取实体摘要超出剩余预算：${toOmbError(error62).message}`);
+        return deadlineEmpty("实体摘要读取");
+      }
       summariesFailed = true;
       warnings.push(`读取实体摘要失败：${toOmbError(error62).message}`);
     }
@@ -33918,7 +34323,7 @@ var RecallEngine = class {
     prelim.sort(compareScored);
     const enrichWindow = Math.max(0, Math.min(prelim.length, Math.max(this.config.rerankEnrichTopK, plan.limit)));
     const enrichIds = prelim.slice(0, enrichWindow).map((item) => item.candidate.entityId);
-    const featuresById = await this.priorFeaturesOf(enrichIds, warnings);
+    const featuresById = await this.priorFeaturesOf(enrichIds, warnings, deadline);
     const scored = prelim.map((item, index) => {
       if (index >= enrichWindow) return item;
       const features = featuresById.get(item.candidate.entityId);
@@ -33934,14 +34339,26 @@ var RecallEngine = class {
     for (const item of selected) collectSiblingIds(item.candidate.entityId, expansion.chains, siblingIds);
     const missingSiblingIds = [...siblingIds].filter((id) => !summaryMap.has(id)).sort();
     if (missingSiblingIds.length > 0) {
-      try {
-        const summaries = await this.store.summaries(missingSiblingIds);
-        for (const summary of summaries) {
-          summaryMap.set(summary.id, summary);
-          if (summary.title !== void 0) titles.set(summary.id, summary.title);
+      if (deadline.remainingMs() < MIN_POST_READ_MS) {
+        warnings.push("思维链同组标题读取跳过：召回总预算已用尽（同组标题为空，不影响命中）");
+      } else {
+        try {
+          const step = await runWithinDeadline(
+            deadline,
+            "思维链同组标题读取",
+            (timeoutMs) => this.store.summaries(missingSiblingIds, timeoutMs)
+          );
+          if (step.status === "deadline") {
+            warnings.push(`${step.message}（同组标题为空，不影响命中）`);
+          } else {
+            for (const summary of step.value) {
+              summaryMap.set(summary.id, summary);
+              if (summary.title !== void 0) titles.set(summary.id, summary.title);
+            }
+          }
+        } catch (error62) {
+          warnings.push(`读取思维链同组标题失败：${toOmbError(error62).message}`);
         }
-      } catch (error62) {
-        warnings.push(`读取思维链同组标题失败：${toOmbError(error62).message}`);
       }
     }
     const hits = selected.map((item) => {
@@ -33961,6 +34378,8 @@ var RecallEngine = class {
         ...item.summary.status === void 0 ? {} : { status: item.summary.status },
         scope: item.summary.scope,
         updatedAt: item.summary.updatedAt,
+        ...item.summary.eventTime === void 0 ? {} : { eventTime: item.summary.eventTime },
+        ...item.summary.taskId === void 0 ? {} : { taskId: item.summary.taskId },
         lifecycle: item.summary.lifecycle,
         ...item.summary.supersededAt === void 0 ? {} : { supersededAt: item.summary.supersededAt },
         ...item.summary.supersededBy === void 0 ? {} : { supersededBy: item.summary.supersededBy },
@@ -33977,10 +34396,9 @@ var RecallEngine = class {
         ...candidate.link === void 0 ? {} : { expanded: true }
       };
     });
-    await this.recordRecall(input2, hits, warnings);
+    await this.recordRecall(input2, hits, warnings, deadline);
     const currentHits = hits.filter((hit) => hit.lifecycle === "active").map((hit) => hit.entityId);
-    if (currentHits.length > 0) await this.store.markAccessed?.(currentHits).catch(() => {
-    });
+    if (currentHits.length > 0) await this.markAccessed(currentHits, warnings, deadline);
     return {
       traceId: input2.traceId,
       configVersion: this.config.version,
@@ -33991,7 +34409,7 @@ var RecallEngine = class {
       channels: stageOne.reports,
       expansion: expansionStats,
       warnings,
-      timings: { stageOneMs, totalMs: performance.now() - startedAt }
+      timings: timingsNow()
     };
   }
   /** 阶段二：计划要求图扩展时才执行；失败只降级为 warning，阶段一结果照常返回。 */
@@ -34016,7 +34434,7 @@ var RecallEngine = class {
    * 返回缺失/抛错/端口未实现都退化为中性策略：对应候选保持初排分数，
    * 与其它未富化候选完全一致，不产生位置相关的惩罚或奖励。
    */
-  async priorFeaturesOf(ids, warnings) {
+  async priorFeaturesOf(ids, warnings, deadline) {
     const features = /* @__PURE__ */ new Map();
     if (ids.length === 0) return features;
     if (this.store.priorFeatures === void 0) {
@@ -34026,9 +34444,23 @@ var RecallEngine = class {
       }
       return features;
     }
+    if (deadline.remainingMs() < MIN_POST_READ_MS) {
+      warnings.push("批量富化跳过：召回总预算已用尽（未富化候选按中性先验处理，命中仍有效）");
+      return features;
+    }
     try {
-      for (const item of await this.store.priorFeatures(ids)) features.set(item.entityId, item);
+      const read = this.store.priorFeatures.bind(this.store);
+      const step = await runWithinDeadline(deadline, "批量富化", (timeoutMs) => read(ids, timeoutMs));
+      if (step.status === "deadline") {
+        warnings.push(`${step.message}（召回总预算不足；未富化候选按中性先验处理，命中仍有效）`);
+        return features;
+      }
+      for (const item of step.value) features.set(item.entityId, item);
     } catch (error62) {
+      if (looksLikeTimeout(error62) || deadline.remainingMs() < MIN_POST_READ_MS) {
+        warnings.push(`批量富化超出剩余预算（未富化候选按中性先验处理）：${toOmbError(error62).message}`);
+        return features;
+      }
       warnings.push(`批量富化失败（未富化候选按中性先验处理）：${toOmbError(error62).message}`);
       return features;
     }
@@ -34045,7 +34477,7 @@ var RecallEngine = class {
    *
    * 没有 store 方法时静默跳过（旧 fake 存储）；写失败只加 warning。
    */
-  async recordChannelFailures(execution, stageOne, warnings) {
+  async recordChannelFailures(execution, stageOne, warnings, deadline) {
     const record2 = this.store.recordRecallChannelErrors;
     if (record2 === void 0) return;
     const base = {
@@ -34067,23 +34499,37 @@ var RecallEngine = class {
     }
     for (const report of stageOne.reports) {
       if (report.status !== "failed" || covered.has(report.channel)) continue;
-      const deadline = report.reason?.startsWith("deadline:") === true;
+      const deadline2 = report.reason?.startsWith("deadline:") === true;
       entries.push({
         ...base,
         channel: report.channel,
-        code: deadline ? "timeout" : "internal",
+        code: deadline2 ? "timeout" : "internal",
         message: report.reason !== void 0 && report.reason.trim().length > 0 ? report.reason : `通道 ${report.channel} 失败但没有给出原因`,
-        retryable: deadline
+        retryable: deadline2
       });
     }
     if (entries.length === 0) return;
+    if (deadline.remainingMs() < MIN_POST_WRITE_MS) {
+      warnings.push("通道错误审计写入跳过：召回总预算已用尽（错误证据仍保留在 channelErrors/warnings）。");
+      return;
+    }
+    const auditBudget = createDeadline(
+      Math.min(Math.max(0, deadline.remainingMs()), CHANNEL_AUDIT_MAX_MS)
+    );
     try {
-      await record2.call(this.store, entries);
+      const step = await runWithinDeadline(auditBudget, "通道错误审计", (timeoutMs) => record2.call(this.store, entries, timeoutMs));
+      if (step.status === "deadline") {
+        warnings.push(`${step.message}（通道错误证据仍保留在 channelErrors/warnings，召回结果不受影响）`);
+      }
     } catch (error62) {
-      warnings.push(`通道错误审计写入失败（召回结果不受影响）：${toOmbError(error62).message}`);
+      if (looksLikeTimeout(error62)) {
+        warnings.push(`通道错误审计写入超出召回预算（服务端已取消；错误证据仍保留在 channelErrors/warnings，召回结果不受影响）：${toOmbError(error62).message}`);
+      } else {
+        warnings.push(`通道错误审计写入失败（召回结果不受影响）：${toOmbError(error62).message}`);
+      }
     }
   }
-  async recordRecall(execution, hits, warnings) {
+  async recordRecall(execution, hits, warnings, deadline) {
     const events = [];
     hits.forEach((hit, index) => {
       for (const channel of hit.channels) {
@@ -34105,10 +34551,39 @@ var RecallEngine = class {
       }
     });
     if (events.length === 0) return;
+    if (deadline.remainingMs() < MIN_POST_WRITE_MS) {
+      warnings.push("recall_event 写入跳过：召回总预算已用尽（命中结果仍有效；事件审计缺失不改变召回语义）。");
+      return;
+    }
     try {
-      await this.store.recordRecall(events);
+      const step = await runWithinDeadline(
+        deadline,
+        "recall_event 写入",
+        (timeoutMs) => this.store.recordRecall(events, timeoutMs)
+      );
+      if (step.status === "deadline") {
+        warnings.push(`${step.message}（召回总预算不足；批量插入是单条语句：服务端要么整批提交要么回滚，不会半写；命中结果仍返回）`);
+      }
     } catch (error62) {
-      warnings.push(`recall_event 写入失败：${toOmbError(error62).message}`);
+      if (looksLikeTimeout(error62)) {
+        warnings.push(`recall_event 写入超出召回总预算（服务端已取消整批写入，不会半写；命中结果仍返回）：${toOmbError(error62).message}`);
+      } else {
+        warnings.push(`recall_event 写入失败：${toOmbError(error62).message}`);
+      }
+    }
+  }
+  /**
+   * 访问计数：只记当前有效条目，且只在剩余预算内尽力更新。
+   * 它不是召回结果的一部分；预算不足直接跳过，超时只留 warning，不把召回判失败。
+   */
+  async markAccessed(ids, warnings, deadline) {
+    const mark = this.store.markAccessed;
+    if (mark === void 0) return;
+    if (deadline.remainingMs() < MIN_POST_WRITE_MS) return;
+    try {
+      const step = await runWithinDeadline(deadline, "访问计数更新", (timeoutMs) => mark.call(this.store, ids, timeoutMs));
+      if (step.status === "deadline") warnings.push(`${step.message}（不影响召回结果）`);
+    } catch {
     }
   }
 };
@@ -34594,6 +35069,15 @@ OMB 是本工作区的长期记忆。只在回复里说“我会记住”不算�
 - 用户确认一个决定、方案、约定、标准或最终结论；
 - 用户提供稳定的项目事实（路径、端口、版本、环境、仓库、命令、账号等）；
 - 用户纠正了旧事实，或同一事实出现新版本。
+
+维护者/agent 也必须主动记录，不要只等用户说“记住”：
+- 你排查出的根因、定位结论与排障结论；
+- 项目里的错误、回归、缺失/未覆盖项和已知限制；
+- 版本号、commit 与 GitHub issue/PR/release 链接（保留完整 URL 或哈希）；
+- 阶段/任务完成时的本阶段结论、证据（测试/命令/文件）与未决问题；
+- 子代理返回的发现：子代理会话没有 \`omb_*\` 工具，由父会话代写它的结论、证据与未决问题。
+
+多记真实结论，但禁止写填充或重复：证据不足时明确写“未验证”；同一内容已在库时用 \`omb_update\` 更新或用 \`omb_link\` 建关系，不要重复写。压缩（compaction）或任务切换后，先补写尚未落库的结论再继续。
 
 如果这是已有状态机的进展、阻塞或完成，用 \`omb_update\` 更新对应状态；新旧结论之间用 \`omb_link\` 建 \`supersedes\` / \`possible_conflict\` 关系。Timeline 任务树只是计划，不是长期记忆；完成一个阶段时，把该阶段的结论、证据和未决问题写进 OMB。
 
@@ -36339,22 +36823,6 @@ function lastToolText(messages) {
     if (text2.trim().length > 0) return text2;
   }
   return void 0;
-}
-function lastRoundsText(messages, rounds) {
-  if (!Array.isArray(messages) || rounds <= 0) return void 0;
-  const texts = [];
-  for (let index = messages.length - 1; index >= 0 && texts.length < rounds; index -= 1) {
-    const message = typeof messages[index] === "object" && messages[index] !== null ? messages[index] : void 0;
-    if (message === void 0) continue;
-    const content = message["content"];
-    const text2 = typeof content === "string" ? content : Array.isArray(content) ? content.map((block) => {
-      if (typeof block === "string") return block;
-      const record2 = typeof block === "object" && block !== null ? block : void 0;
-      return typeof record2?.["text"] === "string" ? record2["text"] : "";
-    }).filter(Boolean).join("\n") : "";
-    if (text2.trim().length > 0) texts.push(text2.trim());
-  }
-  return texts.length === 0 ? void 0 : texts.reverse().join("\n");
 }
 function withTimeout(promise2, timeoutMs) {
   return new Promise((resolve3) => {
@@ -38989,8 +39457,18 @@ function keptEntityIds(receipt) {
 var DEFAULT_RESIDENT_BUDGET = 600;
 var DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS = 250;
 var DEFAULT_BOARDS_WATERMARK_MAX_AGE_MS = 3e4;
-var RESIDENT_PREFERENCE_LIMIT = 5;
-var RESIDENT_STATE_LIMIT = 5;
+var RESIDENT_PREFERENCE_MAX = 12;
+var RESIDENT_STATE_MAX = 12;
+var RESIDENT_SECTION_SHARE = 0.45;
+var RESIDENT_RECENT_STATE_WINDOW_MS = 7 * 864e5;
+var STATE_PRIORITY = {
+  in_progress: 0,
+  blocked: 1,
+  waiting: 2,
+  not_started: 3,
+  completed: 4,
+  discarded: 5
+};
 function candidateEntityIds(candidate) {
   return candidate.entities.map((entity) => entity.id);
 }
@@ -39053,29 +39531,83 @@ function residentEntity(id, title, updatedAt) {
     ...updatedAt === void 0 ? {} : { updatedAt }
   };
 }
-function compactSummaries(items, prefix, max) {
+function sectionTokenBudget(budgetTokens) {
+  return Math.max(80, Math.floor(Math.max(1, budgetTokens) * RESIDENT_SECTION_SHARE));
+}
+function budgetDerivedLimit(budgetTokens, max) {
+  return Math.max(3, Math.min(max, Math.floor(Math.max(1, budgetTokens) / 60)));
+}
+function itemTimeMs(item) {
+  const raw = item.eventTime ?? item.updatedAt;
+  if (raw === void 0) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+function isActiveState(status) {
+  return status === "in_progress" || status === "blocked" || status === "waiting";
+}
+function selectCurrentTaskItems(items, explicitTaskId, max) {
+  const active = items.filter((item) => isActiveState(item.status));
+  if (active.length === 0) return [];
+  const newestMs = active.reduce((best, item) => Math.max(best, itemTimeMs(item)), 0);
+  const newest = active.find((item) => itemTimeMs(item) === newestMs);
+  const focusTask = explicitTaskId?.trim() || newest?.taskId?.trim();
+  const recent = (item) => {
+    const at = itemTimeMs(item);
+    if (newestMs <= 0 || at <= 0) return true;
+    return newestMs - at <= RESIDENT_RECENT_STATE_WINDOW_MS;
+  };
+  const selected = active.filter((item) => {
+    const taskId = item.taskId?.trim();
+    if (focusTask !== void 0 && taskId !== void 0) return taskId === focusTask;
+    return recent(item);
+  });
+  selected.sort((left, right) => {
+    const leftPriority = left.status === void 0 ? 9 : STATE_PRIORITY[left.status];
+    const rightPriority = right.status === void 0 ? 9 : STATE_PRIORITY[right.status];
+    if (leftPriority !== rightPriority) return leftPriority - rightPriority;
+    const timeDelta = itemTimeMs(right) - itemTimeMs(left);
+    if (timeDelta !== 0) return timeDelta;
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  });
+  return selected.slice(0, Math.max(1, max));
+}
+function compactSummaries(items, prefix, max, budgetTokens) {
   if (items.length === 0) return void 0;
-  const kept = items.slice(0, max);
+  const limit = sectionTokenBudget(budgetTokens);
+  const kept = [];
+  const parts = [];
+  for (const item of items) {
+    if (kept.length >= max) break;
+    const label = `${item.title ?? item.snippet}（${item.id}）`;
+    const next = kept.length === 0 ? `${prefix}${label}` : `${prefix}${[...parts, label].join("；")}`;
+    if (kept.length > 0 && estimateTokens(next) > limit) break;
+    kept.push(item);
+    parts.push(label);
+  }
+  if (kept.length === 0) return void 0;
   return {
     name: "preferences",
-    text: `${prefix}${kept.map((item) => `${item.title ?? item.snippet}（${item.id}）`).join("；")}`,
+    text: `${prefix}${parts.join("；")}`,
     entities: kept.map((item) => residentEntity(item.id, item.title, item.updatedAt))
   };
 }
-function compactHits(result, prefix, max) {
-  if (result === void 0 || result.hits.length === 0) return void 0;
+function compactHits(hits, prefix, max, budgetTokens) {
+  if (hits.length === 0) return void 0;
+  const limit = sectionTokenBudget(budgetTokens);
   const kept = [];
   const seen = /* @__PURE__ */ new Set();
-  for (const hit of result.hits) {
-    if (seen.has(hit.entityId)) continue;
+  for (const hit of hits) {
+    if (seen.has(hit.entityId) || kept.length >= max) continue;
     const text2 = compactHit(hit);
     if (text2.length === 0) continue;
+    const next = kept.length === 0 ? `${prefix}${text2}` : `${prefix}${[...kept.map((item) => item.text), text2].join("；")}`;
+    if (kept.length > 0 && estimateTokens(next) > limit) break;
     seen.add(hit.entityId);
     kept.push({
       text: text2,
       hit: residentEntity(hit.entityId, hit.title, hit.updatedAt)
     });
-    if (kept.length >= max) break;
   }
   if (kept.length === 0) return void 0;
   return {
@@ -39084,14 +39616,18 @@ function compactHits(result, prefix, max) {
     entities: kept.map((item) => item.hit)
   };
 }
-function compactBoardSummaries(items, prefix, max) {
+function compactBoardSummaries(items, prefix, max, budgetTokens) {
+  const limit = sectionTokenBudget(budgetTokens);
   const kept = [];
   const parts = [];
   const seen = /* @__PURE__ */ new Set();
   for (const item of items) {
-    if (seen.has(item.entityId)) continue;
+    if (seen.has(item.entityId) || kept.length >= max) continue;
     const label = (item.title ?? item.summary ?? "").replace(/\s+/g, " ").trim();
     if (label.length === 0) continue;
+    const line = `${label}（${item.entityId}）`;
+    const next = kept.length === 0 ? `${prefix}${line}` : `${prefix}${[...parts, line].join("；")}`;
+    if (kept.length > 0 && estimateTokens(next) > limit) break;
     seen.add(item.entityId);
     const title = item.title?.trim();
     kept.push({
@@ -39099,8 +39635,7 @@ function compactBoardSummaries(items, prefix, max) {
       ...title !== void 0 && title.length > 0 ? { title } : {},
       ...item.updatedAt !== void 0 ? { updatedAt: item.updatedAt } : {}
     });
-    parts.push(`${label}（${item.entityId}）`);
-    if (kept.length >= max) break;
+    parts.push(line);
   }
   if (kept.length === 0) return void 0;
   return {
@@ -39109,25 +39644,38 @@ function compactBoardSummaries(items, prefix, max) {
     entities: kept
   };
 }
-function compactBoardStates(items, prefix, max) {
+function compactBoardStates(items, prefix, max, budgetTokens, taskId) {
+  const focusable = items.map((item) => ({
+    id: item.entityId,
+    ...item.status === void 0 ? {} : { status: item.status },
+    ...item.updatedAt === void 0 ? {} : { updatedAt: item.updatedAt },
+    ...item.eventTime === void 0 ? {} : { eventTime: item.eventTime },
+    ...item.taskId === void 0 ? {} : { taskId: item.taskId }
+  }));
+  const selected = selectCurrentTaskItems(focusable, taskId, max);
+  const byId = new Map(items.map((item) => [item.entityId, item]));
+  const limit = sectionTokenBudget(budgetTokens);
   const kept = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const item of items) {
-    if (seen.has(item.entityId)) continue;
+  const parts = [];
+  for (const focus of selected) {
+    const item = byId.get(focus.id);
+    if (item === void 0) continue;
     const status = item.status;
-    if (status !== "in_progress" && status !== "blocked" && status !== "waiting") continue;
+    if (status === void 0) continue;
     const title = item.title?.trim();
     const head = compactHitText(title ?? "");
     if (head.length === 0) continue;
-    seen.add(item.entityId);
-    kept.push({ text: `[${status}] ${head}（${item.entityId}）`, id: item.entityId, ...title !== void 0 ? { title } : {} });
-    if (kept.length >= max) break;
+    const line = `[${status}] ${head}（${item.entityId}）`;
+    const next = kept.length === 0 ? `${prefix}${line}` : `${prefix}${[...parts, line].join("；")}`;
+    if (kept.length > 0 && estimateTokens(next) > limit) break;
+    kept.push({ text: line, item });
+    parts.push(line);
   }
   if (kept.length === 0) return void 0;
   return {
     name: "states",
-    text: `${prefix}${kept.map((item) => item.text).join("；")}`,
-    entities: kept.map((item) => residentEntity(item.id, item.title))
+    text: `${prefix}${parts.join("；")}`,
+    entities: kept.map((entry) => residentEntity(entry.item.entityId, entry.item.title, entry.item.updatedAt))
   };
 }
 function errorText5(error62) {
@@ -39253,8 +39801,17 @@ function residentEntityReceipts(traceId, candidates, blocks, receipt) {
   });
   return items;
 }
-async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BUDGET, stats, onRecall, preferences, boards) {
+async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BUDGET, stats, onRecall, preferences, boards, options = {}) {
   const projectKey = context.projectKey ?? context.cwd;
+  const preferenceLimit = Math.max(
+    1,
+    Math.min(RESIDENT_PREFERENCE_MAX, options.preferenceLimit ?? budgetDerivedLimit(budgetTokens, RESIDENT_PREFERENCE_MAX))
+  );
+  const stateLimit = Math.max(
+    1,
+    Math.min(RESIDENT_STATE_MAX, options.stateLimit ?? budgetDerivedLimit(budgetTokens, RESIDENT_STATE_MAX))
+  );
+  const taskId = options.taskId?.trim();
   const toolHint = {
     name: "tool-hint",
     text: "需要细节用 omb_recall；长期结论用 omb_remember；状态更新用 omb_update。",
@@ -39268,8 +39825,9 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
     boards.reader,
     {
       ...projectKey === void 0 ? {} : { projectKey },
-      preferenceLimit: RESIDENT_PREFERENCE_LIMIT,
-      stateLimit: RESIDENT_STATE_LIMIT
+      ...taskId === void 0 ? {} : { taskId },
+      preferenceLimit,
+      stateLimit
     },
     boards.timeoutMs ?? DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS
   );
@@ -39282,12 +39840,15 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
     const preferenceCandidate2 = compactBoardSummaries(
       boardOutcome.snapshot.preference,
       "偏好：",
-      RESIDENT_PREFERENCE_LIMIT
+      preferenceLimit,
+      budgetTokens
     );
     const stateCandidate2 = compactBoardStates(
       boardOutcome.snapshot.state,
       "当前状态：",
-      RESIDENT_STATE_LIMIT
+      stateLimit,
+      budgetTokens,
+      taskId
     );
     candidates = [
       ...preferenceCandidate2 === void 0 ? [] : [{ ...preferenceCandidate2, source: "read-model" }],
@@ -39297,16 +39858,16 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
   } else {
     if (boardOutcome !== void 0) fallbackReason = staleReason ?? fallbackReasonOf(boardOutcome);
     const [preferenceItems, states, index] = await Promise.all([
-      preferences === void 0 ? Promise.resolve(void 0) : preferences().catch(() => void 0),
+      preferences === void 0 ? Promise.resolve(void 0) : preferences(preferenceLimit).catch(() => void 0),
       projectKey === void 0 ? Promise.resolve(void 0) : engine.recall({
-        query: "当前项目 进行中 阻塞中",
+        query: "当前项目 进行中 阻塞中 等待中",
         scenario: "session-start",
         scope: "project",
         projectKey,
         kind: "state",
-        status: ["in_progress", "blocked"],
-        limit: RESIDENT_STATE_LIMIT,
-        // RET-11：状态看板只需要 state_board 一条通道；不能为 5 条状态跑完整六通道 +
+        status: ["in_progress", "blocked", "waiting"],
+        limit: stateLimit,
+        // RET-11：状态看板只需要 state_board 一条通道；不能为几条状态跑完整六通道 +
         // 图扩展 + 重排富化。计划里的 providers.enabled 会记录这次限定，可审计。
         channels: ["state_board"],
         expand: "none",
@@ -39316,9 +39877,25 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
       stats === void 0 ? Promise.resolve(void 0) : stats().catch(() => void 0)
     ]);
     recalledStates = states;
+    const stateHits2 = states?.hits ?? [];
+    const stateById = new Map(stateHits2.map((hit) => [hit.entityId, hit]));
+    const selectedStates = selectCurrentTaskItems(
+      stateHits2.map((hit) => ({
+        id: hit.entityId,
+        ...hit.status === void 0 ? {} : { status: hit.status },
+        ...hit.updatedAt === void 0 ? {} : { updatedAt: hit.updatedAt },
+        ...hit.eventTime === void 0 ? {} : { eventTime: hit.eventTime },
+        ...hit.taskId === void 0 ? {} : { taskId: hit.taskId }
+      })),
+      taskId,
+      stateLimit
+    ).flatMap((item) => {
+      const hit = stateById.get(item.id);
+      return hit === void 0 ? [] : [hit];
+    });
     candidates = [
-      ...preferenceItems === void 0 ? [] : [compactSummaries(preferenceItems, "偏好：", RESIDENT_PREFERENCE_LIMIT)],
-      compactHits(states, "当前状态：", RESIDENT_STATE_LIMIT),
+      ...preferenceItems === void 0 ? [] : [compactSummaries(preferenceItems, "偏好：", preferenceLimit, budgetTokens)],
+      compactHits(selectedStates, "当前状态：", stateLimit, budgetTokens),
       ...indexCandidates(index),
       toolHint
     ].filter((candidate) => candidate !== void 0).map((candidate) => candidate.name === "tool-hint" ? candidate : {
@@ -39326,6 +39903,9 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
       source: "write-model",
       ...fallbackReason === void 0 ? {} : { fallbackReason }
     });
+  }
+  if (!candidates.some((candidate) => candidate.name === "preferences" || candidate.name === "states")) {
+    candidates = [];
   }
   const traceId = newId("trace");
   const headerText = injectionHeader(RESIDENT_HEADER);
@@ -39412,12 +39992,14 @@ var EVENT_RECALL_HEADER = "[OMB 事件召回]";
 var EVENT_RECALL_PREFIX = "相关：";
 var EVENT_RECALL_MAX_HITS = 3;
 var EVENT_RECALL_SECTION = "event-recall";
-async function buildEventRecallText(engine, context, query, scenario, budgetTokens = 400, onRecall, excludeEntityIds) {
-  if (query.trim().length === 0) return "";
+async function buildEventRecallText(engine, context, query, scenario, budgetTokens = 400, onRecall, excludeEntityIds, focus) {
+  const auditQuery = query.trim().length > 0 ? query : [focus?.intent, focus?.error, focus?.tool, focus?.context].find((part) => part !== void 0 && part.trim().length > 0) ?? "";
+  if (auditQuery.length === 0) return "";
   const projectKey = context.projectKey ?? context.cwd;
   const result = await engine.recall({
-    query,
+    query: auditQuery,
     scenario,
+    ...focus === void 0 ? {} : { focus },
     // 不强制 scope='project'（RET-03）：T1 要同时看到全局偏好/事实与当前项目。
     // state_board 通道在没有显式 scope 时仍按 projectKey 收窄，不会跨项目串状态。
     ...projectKey !== void 0 ? { projectKey } : {},
@@ -39536,7 +40118,7 @@ function stepKeyOf(position) {
   if (turn < 0 || step < 0) return void 0;
   return `${turn}:${step}`;
 }
-var RECALL_INTENT = /(?:上次|上回|上一次|之前|此前|以前|原来|早先|先前|刚才|刚刚|还记得|记得|忘了|继续|接着|回到|恢复|重试|状态|进度|进展|做到哪|到哪了|报错|错误|失败|异常|问题|为什么|怎么修|怎么改|排查|last\s+time|previously|earlier|remember|continue|resume|progress|\berror\b|\bfailed\b|\bfailure\b|\bexception\b)/i;
+var RECALL_INTENT = /(?:上次|上回|上一次|此前(?:说|记录|约定|提到|的)|之前(?:说|记录|约定|提到|的)|以前(?:说|记录|做过|的)|原来(?:说|记录|是|的)|早先|先前|刚才|刚刚|还记得|记得(?:上次|之前|我们|那时)|忘了|继续(?:上次|之前|原来|那个)|接着(?:上次|之前|做|来)|回到(?:上次|之前)|恢复(?:上次|之前|原|到)|重试|报错|失败|异常|排查|怎么修|怎么改|定位(?:到|一下)?|根因|回归|回滚|进度|进展|做到哪|到哪了|last\s+time|previously|earlier|remember|continue\s+from|resume|pick\s+up\s+where)/i;
 function hasRecallIntent(text2) {
   return text2.trim().length > 0 && RECALL_INTENT.test(text2);
 }
@@ -39613,26 +40195,74 @@ var COMMON_WORDS = /* @__PURE__ */ new Set([
   "yaml",
   "yml"
 ]);
-function isCodeLikeIdentifier(identifier) {
+var PATH_TOKEN = /[A-Za-z0-9_.@+-]+[\\/](?:[A-Za-z0-9_.@+-]+[\\/])*[A-Za-z0-9_.@+-]+\.[A-Za-z0-9]{1,12}/g;
+function pathTokens(text2) {
+  return [...text2.matchAll(PATH_TOKEN)].map((match) => match[0]).slice(0, 12);
+}
+var ERRNO_CODE = /^E[A-Z]{3,}$/;
+var TYPESCRIPT_CODE = /^TS\d{4,5}$/;
+var CONSTANT_CODE = /^[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}$/;
+function isErrorCode(text2, code) {
+  if (ERRNO_CODE.test(code) || TYPESCRIPT_CODE.test(code) || CONSTANT_CODE.test(code)) return true;
+  if (/^[45]\d{2}$/.test(code)) {
+    return new RegExp(`(?:HTTP|status(?:\\s+code)?|响应码|状态码|code)[^\\n]{0,12}${code}\\b`, "i").test(text2);
+  }
+  return false;
+}
+var ENTITY_ID = /^(?:mem|st|sv|ch|lnk|trc|art|evd)_[0-9a-f]{8,}/i;
+var TIMELINE_ID = /^(?:tree-[a-z0-9]{8,}|task-\d+|run-[a-z0-9]{8,})$/i;
+var COMMIT_HASH = /^(?=[0-9a-f]{12,40}$)(?=[0-9a-f]*[a-f])[0-9a-f]+$/i;
+function isQuotedIdentifier(text2, identifier) {
+  if (text2.includes(`\`${identifier}\``)) return true;
+  if (text2.includes(`'${identifier}'`)) return true;
+  const quoted = `"${identifier}"`;
+  let from = 0;
+  while (from <= text2.length - quoted.length) {
+    const index = text2.indexOf(quoted, from);
+    if (index < 0) return false;
+    let before = index - 1;
+    while (before >= 0 && /\s/.test(text2[before])) before -= 1;
+    let after = index + quoted.length;
+    while (after < text2.length && /\s/.test(text2[after])) after += 1;
+    const beforeChar = before >= 0 ? text2[before] : void 0;
+    const afterChar = after < text2.length ? text2[after] : void 0;
+    const jsonKey = afterChar === ":";
+    const jsonValue = beforeChar === ":" || beforeChar === "," || beforeChar === "[" || beforeChar === "{";
+    if (!jsonKey && !jsonValue) return true;
+    from = index + 1;
+  }
+  return false;
+}
+function isContextualIdentifier(text2, identifier) {
   if (identifier.length < 3 || identifier.length > 80) return false;
   if (COMMON_WORDS.has(identifier.toLowerCase())) return false;
-  if (/[_.-]/.test(identifier)) return true;
-  if (/[A-Z]/.test(identifier.slice(1))) return true;
-  return /\d/.test(identifier) && /[A-Za-z]/.test(identifier);
+  if (ENTITY_ID.test(identifier) || TIMELINE_ID.test(identifier)) return true;
+  if (ERRNO_CODE.test(identifier) || TYPESCRIPT_CODE.test(identifier)) return true;
+  if (identifier.includes("::") || identifier.includes("#") || identifier.endsWith("()")) return true;
+  if (COMMIT_HASH.test(identifier)) return true;
+  if (CONSTANT_CODE.test(identifier)) return true;
+  return isQuotedIdentifier(text2, identifier);
 }
 function hasStrongSignal(text2) {
   if (text2.trim().length === 0) return false;
   const signals = extractQuerySignals(text2);
-  if (signals.paths.length > 0 || signals.errorCodes.length > 0) return true;
-  return signals.identifiers.some(isCodeLikeIdentifier);
+  if (signals.paths.length > 0 || pathTokens(text2).length > 0) return true;
+  if (signals.errorCodes.some((code) => isErrorCode(text2, code))) return true;
+  return signals.identifiers.some((identifier) => isContextualIdentifier(text2, identifier));
 }
-var FAILURE_TEXT = /(?:error|failure|failed|fatal|exception|traceback|exit\s+code\s*[1-9]|enoent|eacces|eperm|econnrefused|eexist|etimeout|失败|报错|错误|异常|退出码|拒绝访问|超时)/i;
+var NEGATED_FAILURE = /(?:\b(?:no|zero|without)\b\s+(?:obvious\s+)?(?:errors?|failures?|bugs?|issues?)|0\s*(?:errors?|failures?|bugs?|issues?)|(?:没有|无|未发现|不存在)(?:明显)?(?:的)?(?:错误|报错|失败|异常))/gi;
+var FAILURE_SIGNATURE = /(?:\b[A-Za-z]*(?:Error|Exception)\b|\b(?:fatal|failure)\b|失败|报错|错误|异常|\bexit(?:ed)?(?:\s+with)?\s*(?:code|status)\s*[:=]?\s*[1-9]\b|退出码\s*[:=]?\s*[1-9]\b|\b(?:ENOENT|EACCES|EPERM|ECONNREFUSED|ECONNRESET|EEXIST|ETIMEDOUT|EADDRINUSE|ENOSPC)\b|"isError"\s*:\s*true|"success"\s*:\s*false|"ok"\s*:\s*false)/i;
 function toolFailed(isError, text2) {
-  return isError || FAILURE_TEXT.test(text2);
+  if (isError) return true;
+  if (text2.trim().length === 0) return false;
+  const cleaned = text2.replace(NEGATED_FAILURE, " ");
+  if (cleaned.trim().length === 0) return false;
+  return FAILURE_SIGNATURE.test(cleaned);
 }
-var TRIGGER_PREFIXES = ["compaction/", "subagent/", "team/", "task/"];
+var TRIGGER_PREFIXES = ["compaction/"];
+var TRIGGER_TYPES = /* @__PURE__ */ new Set(["team/task", "goal/change"]);
 function isRecallTriggerEvent(type) {
-  return TRIGGER_PREFIXES.some((prefix) => type.startsWith(prefix));
+  return TRIGGER_PREFIXES.some((prefix) => type.startsWith(prefix)) || TRIGGER_TYPES.has(type);
 }
 function recallContentFingerprint(input2) {
   const digest = createHash7("sha256");
@@ -39717,6 +40347,84 @@ function shouldRecallOnPreStep(input2) {
 function shouldRecallToolResult(input2) {
   if (input2.failed) return true;
   return hasStrongSignal(input2.argumentsText) || hasStrongSignal(input2.resultText);
+}
+var FULLTEXT_LIMIT = 600;
+var VECTOR_LIMIT = 400;
+var QUERY_LIMIT = 800;
+var VECTOR_EXCERPT = 240;
+var VERSION_TOKEN = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/g;
+var COMMIT_TOKEN = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
+function compactText(input2) {
+  return input2.replace(/\s+/g, " ").trim();
+}
+function truncate(input2, limit) {
+  const text2 = compactText(input2);
+  if (text2.length <= limit) return text2;
+  let end = limit;
+  const last = text2.charCodeAt(end - 1);
+  if (last >= 55296 && last <= 56319) end -= 1;
+  return text2.slice(0, end);
+}
+function uniqueTokens(values) {
+  const seen = /* @__PURE__ */ new Set();
+  const tokens = [];
+  for (const value of values) {
+    const token = compactText(value);
+    if (token.length === 0 || seen.has(token)) continue;
+    seen.add(token);
+    tokens.push(token);
+  }
+  return tokens;
+}
+function exactTokens(text2) {
+  if (text2.trim().length === 0) return [];
+  const signals = extractQuerySignals(text2);
+  const tokens = [];
+  for (const path2 of signals.paths) tokens.push(path2);
+  tokens.push(...pathTokens(text2));
+  for (const code of signals.errorCodes) {
+    if (isErrorCode(text2, code)) tokens.push(code);
+  }
+  for (const identifier of signals.identifiers) {
+    if (isContextualIdentifier(text2, identifier)) tokens.push(identifier);
+  }
+  for (const match of text2.matchAll(VERSION_TOKEN)) tokens.push(match[0]);
+  for (const match of text2.matchAll(COMMIT_TOKEN)) tokens.push(match[0]);
+  return uniqueTokens(tokens);
+}
+function buildT1QueryPlan(input2) {
+  const eventText2 = input2.eventText?.trim() ?? "";
+  const userText = input2.userText?.trim() ?? "";
+  const argumentsText = input2.toolArguments?.trim() ?? "";
+  const resultText = input2.toolResult?.trim() ?? "";
+  const toolName = input2.toolName?.trim() ?? "";
+  const fulltext = uniqueTokens([
+    ...exactTokens(eventText2),
+    ...exactTokens(userText),
+    ...exactTokens(argumentsText),
+    ...exactTokens(resultText)
+  ]).slice(0, 24).join(" ").slice(0, FULLTEXT_LIMIT);
+  let vector = "";
+  if (input2.failedTool === true && resultText.length > 0) {
+    vector = `工具失败${toolName.length === 0 ? "" : ` ${toolName}`}：${truncate(resultText, VECTOR_EXCERPT)}`;
+  } else if (eventText2.length > 0) {
+    vector = truncate(eventText2, VECTOR_EXCERPT);
+  } else if (userText.length > 0) {
+    vector = truncate(userText, VECTOR_EXCERPT);
+  } else if (argumentsText.length > 0) {
+    vector = truncate(`${toolName.length === 0 ? "" : `${toolName} `}${argumentsText}`, VECTOR_EXCERPT);
+  } else if (resultText.length > 0) {
+    vector = truncate(resultText, VECTOR_EXCERPT);
+  }
+  vector = vector.slice(0, VECTOR_LIMIT);
+  const query = truncate(uniqueTokens([vector, fulltext]).join(" "), QUERY_LIMIT);
+  return { fulltext, vector, query };
+}
+function scenarioForT1(input2) {
+  if (input2.failedTool) return "tool-error";
+  if (input2.lastTime === true) return "last-time";
+  if (input2.turn === 1) return "session-start";
+  return "manual";
 }
 
 // plugin/v7/adoption-evidence.ts
@@ -39911,10 +40619,16 @@ var DURABLE_SIGNAL_LABELS = {
   decision: "决定/结论",
   fact: "事实",
   constraint: "约束/边界",
-  correction: "纠正/更正"
+  correction: "纠正/更正",
+  finding: "根因/排障结论",
+  stage: "阶段完成",
+  "project-state": "项目状态/证据",
+  "open-question": "未决问题"
 };
 var MAX_SIGNAL_TEXT = 180;
 var MAX_SIGNALS = 3;
+var MAX_ASSISTANT_INPUT = 12e3;
+var MAX_ASSISTANT_SIGNALS = 3;
 var CODE_FENCE = /```[\s\S]*?```/g;
 var INLINE_CODE = /`[^`\n]*`/g;
 var PREFERENCE = /(?:记住|记一下|记下|别忘|不要忘|以后|今后|下次|往后|每次|总是|永远|千万别|不要再|别再|偏好|我喜欢|我不喜欢|我习惯|我要求|我希望|我倾向|我更(?:喜欢|愿意)|prefer|from\s+now\s+on|\balways\b|\bnever\b|\bremember\b)/i;
@@ -39925,22 +40639,43 @@ var CONSTRAINT_WEAK = /(?:必须|务必|一定要|只能|不要|不能|禁止|�
 var SELF_FACT = /(?:我是|我的|我在|我用|我用的是|我们用的是|本机|这台|这个项目|我的项目|仓库是|路径是|端口是|版本是|环境是|数据库是|部署在|\bworkspace\b|\bmy\s+(?:machine|repo|project)\b|\bi\s+(?:use|am\s+using)\b)/i;
 var PROJECT_FACT = /(?:仓库|项目|路径|端口|版本|环境|数据库|生产|repo(?:sitory)?|\bpath\b|\bport\b|\bversion\b|\bdatabase\b|\benvironment\b)/i;
 var PROJECT_ASSERTION = /(?:是|用|在|为|：|:)/;
+var ROOT_CAUSE = /(?:根因|根本原因|原因是|问题出在|问题在于|定位到|定位在|导致(?:了)?|触发(?:了)?|root\s+cause|caused\s+by|the\s+(?:issue|problem|bug)\s+(?:is|was))/i;
+var CONCLUSION = /(?:结论(?:是|为|：|:)|排障结论|已确认|确认(?:了|为)|验证(?:通过|成功)|测试通过|修复(?:了|完成)|已修复|解决(?:了|完成)|已解决|最终(?:结论|方案))/i;
+var STAGE_DONE = /(?:阶段(?:完成|收尾|结束)|第[0-9一二三四五六七八九十]+阶段(?:完成|结束)|第[0-9一二三四五六七八九十]+步(?:完成|结束|做完)|已完成(?:第[0-9一二三四五六七八九十]+阶段|阶段|任务|全部)|任务(?:完成|结束)|全部完成|收尾完成|验收通过|里程碑|phase\s*\d+\s*(?:done|complete)|stage\s+\d+\s+(?:done|complete))/i;
+var PROJECT_ISSUE = /(?:遗漏|漏掉|漏了|缺少|缺失|未覆盖|未实现|未处理|没有覆盖|缺陷|回归|regression|失败原因|无法(?:运行|解析|启动|加载)|不兼容|破坏性|已知限制)/i;
+var NEGATED_ISSUE = /(?:\b(?:no|zero|without)\b\s+(?:obvious\s+)?(?:errors?|failures?|bugs?|issues?)|0\s*(?:errors?|failures?|bugs?)|(?:没有|无|未发现|不存在)(?:明显)?(?:的)?(?:错误|失败|缺陷|遗漏|问题))/gi;
+var VERSION_CONTEXT = /(?:版本|version|发布|release|升级|bump|tag)/i;
+var SEMVER = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/;
+var PRODUCT_VERSION = /(?:OMB|DSH|oh-my-bigbluefish|插件|包)\s*v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/i;
+var COMMIT_CONTEXT = /(?:commit|提交|sha|哈希|HEAD|revision)/i;
+var COMMIT_HASH2 = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
+var GITHUB_LINK = /https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:issues|pull|releases|commit|actions|discussions|blob|tree)\/[^\s)）]+/i;
+var OPEN_QUESTION = /(?:未决|待定|待确认|尚未(?:确认|实现|完成)|暂未|还需要(?:你)?确认|需要确认|留待|遗留(?:问题|事项)|open\s+question|\bTODO\b|\bFIXME\b|\bblocked\b|阻塞)/i;
+var SHORT_CONFIRMATION = /^(?:好|好的|好啊|好滴|好呀|可以|可以的|行|行的|行吧|就这样|就这个|就按这个|没问题|没毛病|对|对的|没错|同意|准了|安排|干吧|开始吧|嗯|嗯嗯|ok|okay|yes|yep|yeah|sure|sounds good|go ahead|do it|lgtm)$/i;
+var PROPOSAL = /(?:方案|计划|步骤|建议|我准备|我打算|我计划|接下来(?:我)?(?:会|先|将)|下一步(?:我)?(?:会|先|将)|可以这样|按以下|执行计划|分[0-9一二三四五六七八九十]+步|先[^。！？!?\n]{0,40}再|proposal|\bplan\b|\bsteps?\b|i(?:'ll|\s+will)|let's|we\s+could)/i;
+var NUMBERED_PLAN = /(?:^|\n)\s*(?:1[.、)]|一[、.]|第一步)/;
 function withoutCode(input2) {
   return input2.replace(CODE_FENCE, " ").replace(INLINE_CODE, " ");
+}
+function withoutFencedCode(input2) {
+  return input2.replace(CODE_FENCE, " ");
 }
 function compact2(input2) {
   return input2.replace(/\s+/g, " ").trim();
 }
-function excerpt(input2) {
+function excerpt(input2, limit = MAX_SIGNAL_TEXT) {
   const text2 = compact2(input2);
-  if (text2.length <= MAX_SIGNAL_TEXT) return text2;
-  let end = MAX_SIGNAL_TEXT;
+  if (text2.length <= limit) return text2;
+  let end = limit;
   const last = text2.charCodeAt(end - 1);
   if (last >= 55296 && last <= 56319) end -= 1;
   return `${text2.slice(0, end)}…`;
 }
 function sentences(input2) {
   return withoutCode(input2).split(/[。！？!?；;\n]+/).map((part) => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, "").trim()).filter((part) => part.length > 0);
+}
+function assistantSentences(input2) {
+  return withoutFencedCode(input2).split(/[。！？!?；;\n]+/).map((part) => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, "").trim()).filter((part) => part.length > 0);
 }
 function classify(sentence) {
   if (CORRECTION.test(sentence)) return { kind: "correction", strength: "strong" };
@@ -39950,6 +40685,20 @@ function classify(sentence) {
   if (SELF_FACT.test(sentence)) return { kind: "fact", strength: "strong" };
   if (PROJECT_FACT.test(sentence) && PROJECT_ASSERTION.test(sentence)) return { kind: "fact", strength: "strong" };
   if (CONSTRAINT_WEAK.test(sentence)) return { kind: "constraint", strength: "weak" };
+  return void 0;
+}
+function hasProjectIssue(sentence) {
+  const cleaned = sentence.replace(NEGATED_ISSUE, " ");
+  return PROJECT_ISSUE.test(cleaned);
+}
+function classifyAssistant(sentence) {
+  if (GITHUB_LINK.test(sentence)) return "project-state";
+  if (VERSION_CONTEXT.test(sentence) && SEMVER.test(sentence) || PRODUCT_VERSION.test(sentence)) return "project-state";
+  if (COMMIT_CONTEXT.test(sentence) && COMMIT_HASH2.test(sentence)) return "project-state";
+  if (ROOT_CAUSE.test(sentence) || CONCLUSION.test(sentence)) return "finding";
+  if (STAGE_DONE.test(sentence)) return "stage";
+  if (hasProjectIssue(sentence)) return "project-state";
+  if (OPEN_QUESTION.test(sentence)) return "open-question";
   return void 0;
 }
 function detectDurableSignals(input2, limit = MAX_SIGNALS) {
@@ -39963,10 +40712,52 @@ function detectDurableSignals(input2, limit = MAX_SIGNALS) {
     const classified = classify(sentence);
     if (classified === void 0) continue;
     seen.add(text2);
-    signals.push({ ...classified, text: text2 });
+    signals.push({ ...classified, text: text2, source: "user" });
     if (signals.length >= limitValue) break;
   }
   return signals;
+}
+function detectAssistantSignals(input2, limit = MAX_ASSISTANT_SIGNALS) {
+  if (input2.trim().length === 0) return [];
+  const limitValue = Number.isSafeInteger(limit) ? Math.max(1, Math.min(MAX_ASSISTANT_SIGNALS, limit)) : MAX_ASSISTANT_SIGNALS;
+  const scoped = input2.length > MAX_ASSISTANT_INPUT ? `${input2.slice(0, MAX_ASSISTANT_INPUT / 2)}
+${input2.slice(-MAX_ASSISTANT_INPUT / 2)}` : input2;
+  const seen = /* @__PURE__ */ new Set();
+  const signals = [];
+  for (const sentence of assistantSentences(scoped)) {
+    if (sentence.length < 6) continue;
+    const kind = classifyAssistant(sentence);
+    if (kind === void 0) continue;
+    const text2 = excerpt(sentence);
+    if (text2.length === 0 || seen.has(text2)) continue;
+    seen.add(text2);
+    signals.push({ kind, strength: "strong", text: text2, source: "assistant" });
+    if (signals.length >= limitValue) break;
+  }
+  return signals;
+}
+function isShortConfirmation(input2) {
+  const normalized = compact2(input2).replace(/[。！!，,、~～\s]+$/u, "").toLowerCase();
+  if (normalized.length === 0 || normalized.length > 12) return false;
+  return SHORT_CONFIRMATION.test(normalized);
+}
+function looksLikeAssistantProposal(input2) {
+  const text2 = input2.trim();
+  if (text2.length < 12) return false;
+  return PROPOSAL.test(text2) || NUMBERED_PLAN.test(text2);
+}
+function detectConfirmationSignal(userText, lastAssistantText) {
+  if (lastAssistantText === void 0 || lastAssistantText.trim().length === 0) return void 0;
+  if (!isShortConfirmation(userText)) return void 0;
+  if (!looksLikeAssistantProposal(lastAssistantText)) return void 0;
+  const confirmation = excerpt(userText, 40);
+  const proposal = excerpt(lastAssistantText, 120);
+  return {
+    kind: "decision",
+    strength: "strong",
+    source: "user",
+    text: `${confirmation}（确认上一条助手方案：${proposal}）`
+  };
 }
 
 // plugin/v7/memory-check.ts
@@ -39975,13 +40766,17 @@ var PENDING_LIMIT = 4;
 var SAME_TURN_REPEAT_STEPS = 12;
 var MAX_SAME_TURN_SHOWN = 2;
 var MAX_EXCERPT = 140;
+var FORCED_LIMIT = 4;
+var SEEN_ASSISTANT_LIMIT = 128;
+var SEEN_SETTLEMENT_LIMIT = 64;
+var LAST_ASSISTANT_LIMIT = 2e3;
 function compact3(input2) {
   return input2.replace(/\s+/g, " ").trim();
 }
-function excerpt2(input2) {
+function excerpt2(input2, limit = MAX_EXCERPT) {
   const text2 = compact3(input2);
-  if (text2.length <= MAX_EXCERPT) return text2;
-  let end = MAX_EXCERPT;
+  if (text2.length <= limit) return text2;
+  let end = limit;
   const last = text2.charCodeAt(end - 1);
   if (last >= 55296 && last <= 56319) end -= 1;
   return `${text2.slice(0, end)}…`;
@@ -39991,6 +40786,25 @@ function hash2(input2) {
 }
 function kindLabel(kind) {
   return DURABLE_SIGNAL_LABELS[kind];
+}
+function forcedLabel(reason) {
+  if (reason === "compaction") return "压缩前";
+  if (reason === "task-completed") return "阶段完成";
+  return "子代理完成";
+}
+function subagentDetail(input2) {
+  const text2 = compact3(input2);
+  for (const marker of ["Its closing message:", "closing message:", "收尾消息："]) {
+    const index = text2.indexOf(marker);
+    if (index >= 0) {
+      const detail = text2.slice(index + marker.length).trim();
+      if (detail.length > 0) return detail;
+    }
+  }
+  return text2;
+}
+function signalKey(signal) {
+  return `${signal.kind}:${hash2(compact3(signal.text))}`;
 }
 var MemoryCheckpointLedger = class {
   sessions = /* @__PURE__ */ new Map();
@@ -40004,7 +40818,154 @@ var MemoryCheckpointLedger = class {
     state.lastUserHash = digest;
     state.lastUserTurn = position.turn;
     const signals = detectDurableSignals(trimmed, PENDING_LIMIT).filter((signal) => signal.strength === "strong");
+    const confirmation = detectConfirmationSignal(trimmed, state.lastAssistantText);
+    if (confirmation !== void 0) signals.push(confirmation);
     if (signals.length === 0) return;
+    this.pushSignals(state, signals, position);
+    state.shown = void 0;
+  }
+  /**
+   * 观察助手自己产出的文本（真实 `assistant/message` 事件，或宿主并入 pre-step 的消息）。
+   *
+   * 同一内容只观察一次；同一结论在后续步骤重复出现时不再入队（按 kind+内容哈希）。
+   */
+  observeAssistantMessage(sessionId, text2, position = {}) {
+    const trimmed = text2.trim();
+    if (trimmed.length === 0) return;
+    const state = this.stateOf(sessionId);
+    const digest = hash2(compact3(trimmed));
+    if (state.assistantHash === digest) return;
+    state.assistantHash = digest;
+    state.lastAssistantText = compact3(trimmed).slice(0, LAST_ASSISTANT_LIMIT);
+    const signals = detectAssistantSignals(trimmed, PENDING_LIMIT);
+    if (signals.length === 0) return;
+    const fresh = [];
+    for (const signal of signals) {
+      const key = signalKey(signal);
+      if (state.seenAssistant.includes(key)) continue;
+      state.seenAssistant.push(key);
+      fresh.push(signal);
+    }
+    while (state.seenAssistant.length > SEEN_ASSISTANT_LIMIT) state.seenAssistant.shift();
+    if (fresh.length === 0) return;
+    this.pushSignals(state, fresh, position);
+  }
+  /**
+   * 压缩事件：DSH 没有“压缩前”插件钩子，最早只能观察到 `compaction/start`
+   * （它在摘要之前落库）。这里只登记一条强检查点，保留到下一次 pre-step 再展示，
+   * 绝不伪造不存在的 pre-compaction hook。
+   */
+  observeCompaction(sessionId, kind, compactionId) {
+    const state = this.stateOf(sessionId);
+    const key = compactionId === void 0 || compactionId.length === 0 ? "compaction" : `compaction:${compactionId}`;
+    const existing = state.forced.find((item) => item.key === key);
+    const text2 = `宿主压缩了上下文（${kind}）。清窗口前先落库：未写结论、错误/回归、版本/commit/GitHub 链接、未决问题。`;
+    if (existing !== void 0) {
+      existing.text = text2;
+      return;
+    }
+    this.pushForced(state, { key, reason: "compaction", text: text2, renders: 0 });
+  }
+  /** 任务完成：除了切任务边界，还要提醒写“本阶段结论、证据、未决问题”。 */
+  observeTaskCompleted(sessionId, observation, position = {}) {
+    if (observation.taskId.trim().length === 0) return;
+    const state = this.stateOf(sessionId);
+    state.seq += 1;
+    const detail = excerpt2(observation.text);
+    const subject = observation.taskId.startsWith("goal:") ? `目标 ${observation.taskId.slice("goal:".length)}` : `任务 ${observation.taskId}`;
+    const text2 = detail.length === 0 ? `${subject} 已完成。请写本阶段结论、证据（测试/命令/文件）与未决问题。` : `${subject} 已完成：${detail}。请写本阶段结论、证据（测试/命令/文件）与未决问题。`;
+    this.pushForced(state, {
+      key: `task:${observation.taskId}:${state.seq}`,
+      reason: "task-completed",
+      text: text2,
+      ...position.turn === void 0 ? {} : { turn: position.turn },
+      ...position.step === void 0 ? {} : { step: position.step },
+      ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
+      renders: 0
+    });
+  }
+  /**
+   * 子代理结算：给父会话一条检查点，提醒父会话代写子代理发现。
+   *
+   * 子代理会话没有 omb_* 工具；同一条结算可能经 pre-step messages 与
+   * `user/message`（source.kind='subagent-settled'）两条路到达，按 child+内容去重。
+   */
+  observeSubagentSettled(sessionId, observation, position = {}) {
+    const text2 = compact3(observation.text);
+    const who = observation.childSessionId === void 0 ? "子代理" : `子代理 ${observation.childSessionId}`;
+    const detail = excerpt2(subagentDetail(text2));
+    const key = `subagent:${observation.childSessionId ?? "unknown"}:${hash2(detail)}`;
+    const state = this.stateOf(sessionId);
+    if (state.seenSettlements.includes(key)) return;
+    state.seenSettlements.push(key);
+    while (state.seenSettlements.length > SEEN_SETTLEMENT_LIMIT) state.seenSettlements.shift();
+    state.seq += 1;
+    const stop = observation.stopReason === void 0 ? "" : `（${observation.stopReason}）`;
+    const body = [
+      `${who} 已结束${stop}${detail.length === 0 ? "" : `：${detail}`}`,
+      "子代理会话没有 omb_* 工具，请父会话代写它的结论、证据与未决问题。"
+    ].join(" ");
+    this.pushForced(state, {
+      key: `subagent:${state.seq}`,
+      reason: "subagent-settled",
+      text: body,
+      ...position.turn === void 0 ? {} : { turn: position.turn },
+      ...position.step === void 0 ? {} : { step: position.step },
+      ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
+      renders: 0
+    });
+  }
+  /** 一次成功的 omb_remember/omb_update 销掉当前轮及更早的未记录信号与强制检查点。 */
+  noteWrite(sessionId, position = {}) {
+    const state = this.sessions.get(sessionId);
+    if (state === void 0) return;
+    const writeTurn = position.turn ?? state.lastUserTurn;
+    state.lastWriteTurn = writeTurn;
+    const kept = writeTurn === void 0 ? [] : state.pending.filter((item) => item.turn !== void 0 && item.turn > writeTurn);
+    state.pending.splice(0, state.pending.length, ...kept);
+    state.forced.splice(0, state.forced.length);
+    state.shown = void 0;
+  }
+  /**
+   * 生成本次 pre-step 的检查点文本；空串表示不显示，并应覆盖写空以清掉旧文本。
+   *
+   * 显示策略：首次/信号变化/跨轮立即显示；同一轮最多两次，第二次至少隔 12 步。
+   * 强制检查点（压缩/任务完成/子代理结算）首次立即显示，最多再显示一次。
+   */
+  render(sessionId, position = {}) {
+    const state = this.sessions.get(sessionId);
+    if (state === void 0) return "";
+    const turn = position.turn;
+    if (turn !== void 0) {
+      const kept = state.pending.filter((item) => item.expiresTurn === void 0 || turn < item.expiresTurn);
+      state.pending.splice(0, state.pending.length, ...kept);
+      const forced = state.forced.filter((item) => item.expiresTurn === void 0 || turn < item.expiresTurn);
+      state.forced.splice(0, state.forced.length, ...forced);
+    }
+    const pendingText = state.pending.length === 0 ? "" : this.pendingText(state, position);
+    const forcedText = this.forcedText(state, position);
+    if (pendingText.length === 0 && forcedText.length === 0) {
+      if (state.pending.length === 0) state.shown = void 0;
+      return "";
+    }
+    return [pendingText, forcedText].filter((part) => part.length > 0).join("\n\n");
+  }
+  /** 当前未记录信号数；`omb_status`/诊断可读。 */
+  pendingCount(sessionId) {
+    return this.sessions.get(sessionId)?.pending.length ?? 0;
+  }
+  /** 当前未销账的强制检查点数（压缩/任务完成/子代理结算）；测试与诊断可读。 */
+  forcedCount(sessionId) {
+    return this.sessions.get(sessionId)?.forced.length ?? 0;
+  }
+  clear(sessionId) {
+    this.sessions.delete(sessionId);
+  }
+  dispose() {
+    this.sessions.clear();
+  }
+  /** 入队一批信号：按 kind+文本去重，限制总量，并刷新展示状态。 */
+  pushSignals(state, signals, position) {
     for (const signal of signals) {
       if (state.pending.some((item) => item.text === signal.text && item.kind === signal.kind)) continue;
       state.seq += 1;
@@ -40017,35 +40978,39 @@ var MemoryCheckpointLedger = class {
       });
     }
     while (state.pending.length > PENDING_LIMIT) state.pending.shift();
-    state.shown = void 0;
   }
-  /** 一次成功的 omb_remember/omb_update 销掉当前轮及更早的未记录信号。 */
-  noteWrite(sessionId, position = {}) {
-    const state = this.sessions.get(sessionId);
-    if (state === void 0) return;
-    const writeTurn = position.turn ?? state.lastUserTurn;
-    state.lastWriteTurn = writeTurn;
-    const kept = writeTurn === void 0 ? [] : state.pending.filter((item) => item.turn !== void 0 && item.turn > writeTurn);
-    state.pending.splice(0, state.pending.length, ...kept);
-    state.shown = void 0;
+  pushForced(state, entry) {
+    const existing = state.forced.find((item) => item.key === entry.key);
+    if (existing !== void 0) return;
+    state.forced.push(entry);
+    while (state.forced.length > FORCED_LIMIT) state.forced.shift();
   }
-  /**
-   * 生成本次 pre-step 的检查点文本；空串表示不显示，并应覆盖写空以清掉旧文本。
-   *
-   * 显示策略：首次/信号变化/跨轮立即显示；同一轮最多两次，第二次至少隔 12 步。
-   * 这样既不会等到 Timeline 的 24 步才提醒，也不会在长工具循环里每 3 步刷屏。
-   */
-  render(sessionId, position = {}) {
-    const state = this.sessions.get(sessionId);
-    const turn = position.turn;
-    if (state !== void 0 && turn !== void 0) {
-      const kept = state.pending.filter((item) => item.expiresTurn === void 0 || turn < item.expiresTurn);
-      state.pending.splice(0, state.pending.length, ...kept);
+  /** 首次立即显示；之后最多再显示一次（同轮隔 12 步或跨轮），避免长任务每步刷屏。 */
+  shouldRenderForced(entry, position) {
+    if (entry.renders === 0) return true;
+    if (entry.renders >= 2) return false;
+    const sameTurn = entry.lastRenderTurn !== void 0 && position.turn !== void 0 && entry.lastRenderTurn === position.turn;
+    if (!sameTurn) return true;
+    if (entry.lastRenderStep === void 0 || position.step === void 0) return false;
+    return position.step - entry.lastRenderStep >= SAME_TURN_REPEAT_STEPS;
+  }
+  forcedText(state, position) {
+    const lines = [];
+    for (const entry of state.forced) {
+      if (!this.shouldRenderForced(entry, position)) continue;
+      entry.renders += 1;
+      entry.lastRenderTurn = position.turn;
+      entry.lastRenderStep = position.step;
+      lines.push(`[OMB 记忆检查点｜${forcedLabel(entry.reason)}]`, entry.text);
     }
-    if (state === void 0 || state.pending.length === 0) {
-      if (state !== void 0) state.shown = void 0;
-      return "";
-    }
+    if (lines.length === 0) return "";
+    lines.push(
+      "请在继续任务或给出最终回答前调用 omb_remember/omb_update 写入；已写过的用 omb_update 或 omb_link，不要重复写。"
+    );
+    return lines.join("\n");
+  }
+  /** 待记录信号的展示策略：首次/信号变化/跨轮立即显示；同轮最多两次。 */
+  pendingText(state, position) {
     const missed = state.pending.some((item) => item.turn !== void 0 && position.turn !== void 0 && item.turn < position.turn);
     const stale = state.pending.some((item) => item.step !== void 0 && position.step !== void 0 && position.step - item.step >= SAME_TURN_REPEAT_STEPS);
     const signature = state.pending.map((item) => `${item.kind}:${item.text}`).join("\0");
@@ -40065,20 +41030,10 @@ var MemoryCheckpointLedger = class {
     };
     return this.textOf(state, missed, stale);
   }
-  /** 当前未记录条数；`omb_status`/诊断可读。 */
-  pendingCount(sessionId) {
-    return this.sessions.get(sessionId)?.pending.length ?? 0;
-  }
-  clear(sessionId) {
-    this.sessions.delete(sessionId);
-  }
-  dispose() {
-    this.sessions.clear();
-  }
   textOf(state, missed, stale) {
     const lines = [
       `[OMB 记忆检查点${missed ? "｜上一轮未记录" : ""}]`,
-      `用户已给出 ${state.pending.length} 条值得长期保存的信号，尚未写入：`,
+      `已出现 ${state.pending.length} 条值得长期保存的信号，尚未写入：`,
       ...state.pending.map((item, index) => `${index + 1}. ${kindLabel(item.kind)}：${excerpt2(item.text)}`),
       "请在最终回答前调用 omb_remember 写入（kind=memory, category=fact，attrs 至少含 title 与 body）；如果这是已有状态机的变化，用 omb_update。若判定不需要长期保存，在回答中说明原因；不要只说“我会记住”。"
     ];
@@ -40089,7 +41044,13 @@ var MemoryCheckpointLedger = class {
   stateOf(sessionId) {
     const existing = this.sessions.get(sessionId);
     if (existing !== void 0) return existing;
-    const state = { pending: [], seq: 0 };
+    const state = {
+      pending: [],
+      seq: 0,
+      seenAssistant: [],
+      seenSettlements: [],
+      forced: []
+    };
     this.sessions.set(sessionId, state);
     while (this.sessions.size > SESSION_LIMIT) {
       const oldest = this.sessions.keys().next().value;
@@ -40560,9 +41521,14 @@ function createT1Session(deps) {
       if (evidence.length === 0) return Promise.resolve();
       return enqueue(evidenceQueues, sessionId, () => ingest(sessionId, evidence));
     },
+    currentTaskId: (sessionId) => activeTask.get(sessionId),
     observeTaskState,
     flushEvidence,
     observeUserMessage: (sessionId, text2, position) => memory.observeUserMessage(sessionId, text2, position ?? {}),
+    observeAssistantMessage: (sessionId, text2, position) => memory.observeAssistantMessage(sessionId, text2, position ?? {}),
+    observeCompaction: (sessionId, kind, compactionId) => memory.observeCompaction(sessionId, kind, compactionId),
+    observeTaskCompleted: (sessionId, observation, position) => memory.observeTaskCompleted(sessionId, observation, position ?? {}),
+    observeSubagentSettled: (sessionId, observation, position) => memory.observeSubagentSettled(sessionId, observation, position ?? {}),
     renderMemoryCheckpoint: (sessionId, position) => memory.render(sessionId, position ?? {}),
     noteMemoryWrite: (sessionId, position) => memory.noteWrite(sessionId, position ?? {}),
     memoryPendingCount: (sessionId) => memory.pendingCount(sessionId),
@@ -40572,34 +41538,138 @@ function createT1Session(deps) {
 }
 
 // plugin/v7/hooks.ts
+function positionOf(turn, step) {
+  return {
+    ...turn === void 0 ? {} : { turn },
+    ...step === void 0 ? {} : { step }
+  };
+}
+function assistantMessagesOf(messages) {
+  if (!Array.isArray(messages)) return [];
+  const claims = [];
+  for (const raw of messages) {
+    const record2 = asRecord(raw);
+    if (record2 === void 0) continue;
+    const source = asRecord(record2["source"]);
+    const assistant = record2["role"] === "assistant" || source?.["kind"] === "model";
+    if (!assistant) continue;
+    const text2 = contentText(record2["content"]);
+    if (text2.trim().length === 0) continue;
+    const turn = typeof record2["turn"] === "number" ? record2["turn"] : void 0;
+    const step = typeof record2["step"] === "number" ? record2["step"] : void 0;
+    claims.push({ text: text2, ...positionOf(turn, step) });
+  }
+  return claims;
+}
+function subagentSettlementsOf(messages) {
+  if (!Array.isArray(messages)) return [];
+  const claims = [];
+  for (const raw of messages) {
+    const record2 = asRecord(raw);
+    const source = asRecord(record2?.["source"]);
+    if (source?.["kind"] !== "subagent-settled") continue;
+    const childSessionId = typeof source["senderSessionId"] === "string" ? source["senderSessionId"] : void 0;
+    const stopReason = typeof source["stopReason"] === "string" ? source["stopReason"] : void 0;
+    claims.push({
+      text: contentText(record2?.["content"]),
+      ...childSessionId === void 0 ? {} : { childSessionId },
+      ...stopReason === void 0 ? {} : { stopReason }
+    });
+  }
+  return claims;
+}
+function subagentSettlementOfEvent(data) {
+  const record2 = asRecord(data);
+  const source = asRecord(record2?.["source"]);
+  if (source?.["kind"] !== "subagent-settled") return void 0;
+  const childSessionId = typeof source["senderSessionId"] === "string" ? source["senderSessionId"] : void 0;
+  const stopReason = typeof source["stopReason"] === "string" ? source["stopReason"] : void 0;
+  return {
+    text: contentText(record2?.["content"]),
+    ...childSessionId === void 0 ? {} : { childSessionId },
+    ...stopReason === void 0 ? {} : { stopReason }
+  };
+}
+function eventFocusText(type, data) {
+  const record2 = asRecord(data);
+  if (record2 === void 0) return "";
+  if (type.startsWith("compaction/")) return contentText(record2["summary"]);
+  if (type === "team/task") {
+    const task = asRecord(record2["task"]);
+    return [task?.["subject"], task?.["description"]].filter((part) => typeof part === "string" && part.trim().length > 0).join(" ");
+  }
+  if (type === "goal/change") {
+    const goal = asRecord(record2["goal"]);
+    return typeof goal?.["objective"] === "string" ? goal["objective"] : "";
+  }
+  if (type === "user/message") return contentText(record2["content"]);
+  return "";
+}
 function createHostHooks(deps) {
   const { ctx, supervisor, logger, config: config2, store, engine, promptSink, checkpointSink, session } = deps;
+  const lastToolFailure = /* @__PURE__ */ new Map();
   const clearSessionState = (sessionId) => {
     session.clear(sessionId);
+    lastToolFailure.delete(sessionId);
     promptSink.write(sessionId, "");
+    checkpointSink.write(sessionId, "");
   };
   const observeEvent = (sessionId, type, data) => {
-    const text2 = eventText(data);
+    const dataRecord = asRecord(data);
+    if (type === "assistant/message") {
+      const message = asRecord(dataRecord?.["message"]);
+      const text2 = contentText(message?.["content"] ?? dataRecord?.["content"]);
+      const turn = typeof dataRecord?.["turn"] === "number" ? dataRecord["turn"] : void 0;
+      const step = typeof dataRecord?.["step"] === "number" ? dataRecord["step"] : void 0;
+      if (text2.trim().length > 0) {
+        session.observeAssistantMessage(sessionId, text2, positionOf(turn, step));
+      }
+    }
+    if (type === "user/message") {
+      const settlement = subagentSettlementOfEvent(data);
+      if (settlement !== void 0) session.observeSubagentSettled(sessionId, settlement);
+    }
     const evidence = evidenceFromSessionEvent(type, data);
     for (const item of evidence) {
       if (item.kind === "task-state") session.observeTaskState(sessionId, item.taskId, item.taskStatus ?? "active");
-      if (item.kind === "task-completed") session.observeTaskState(sessionId, item.taskId, "cleared");
+      if (item.kind === "task-completed") {
+        session.observeTaskState(sessionId, item.taskId, "cleared");
+        if (item.taskId !== void 0) {
+          session.observeTaskCompleted(sessionId, {
+            taskId: item.taskId,
+            text: item.text,
+            ...item.eventType === void 0 ? {} : { eventType: item.eventType }
+          });
+        }
+      }
     }
     const actionable = evidence.filter((item) => item.kind !== "task-state");
     const ingestion = actionable.length === 0 ? void 0 : session.ingestEvidence(sessionId, actionable);
     if (type.startsWith("compaction/")) {
+      session.observeCompaction(
+        sessionId,
+        type,
+        typeof dataRecord?.["compactionId"] === "string" ? dataRecord["compactionId"] : void 0
+      );
       session.residentCache.delete(sessionId);
       session.immediateT1.delete(sessionId);
       session.lastT1.delete(sessionId);
       session.clearT1Content(sessionId);
-      session.pendingT1.set(sessionId, { scenario: "session-start", query: text2.slice(0, 4e3) });
+      const focus = eventFocusText(type, data).slice(0, 4e3);
+      const existing = session.pendingT1.get(sessionId);
+      if (focus.trim().length > 0 || existing === void 0) {
+        session.pendingT1.set(sessionId, { scenario: "session-start", query: focus });
+      }
       return ingestion;
     }
     if (isRecallTriggerEvent(type)) {
       session.residentCache.delete(sessionId);
       session.immediateT1.delete(sessionId);
       session.lastT1.delete(sessionId);
-      session.pendingT1.set(sessionId, { scenario: "session-start", query: text2.slice(0, 4e3) });
+      session.pendingT1.set(sessionId, {
+        scenario: "manual",
+        query: eventFocusText(type, data).slice(0, 4e3)
+      });
     }
     return ingestion;
   };
@@ -40616,15 +41686,17 @@ function createHostHooks(deps) {
     const callId = typeof record2?.["callId"] === "string" ? record2["callId"] : void 0;
     const name = typeof record2?.["name"] === "string" ? record2["name"] : "";
     if (callId === void 0 || name.length === 0 || name.startsWith("omb_")) return;
-    const raw = [name, eventText(record2?.["arguments"])].filter((part) => part.length > 0).join("\n").slice(0, 8e3);
+    const argumentsText = eventText(record2?.["arguments"]);
+    const raw = [name, argumentsText].filter((part) => part.length > 0).join("\n").slice(0, 8e3);
     if (raw.trim().length === 0) return;
     if (!hasStrongSignal(raw)) return;
     const position = sessionId === void 0 ? void 0 : session.currentStep.get(sessionId);
     if (sessionId !== void 0 && position !== void 0 && session.t1Step.get(sessionId) === position.key) return;
-    const query = (() => {
-      const signals = extractQuerySignals(raw);
-      return [raw, ...signals.paths, ...signals.errorCodes, ...signals.identifiers.slice(0, 8)].join(" ");
-    })();
+    const plan = buildT1QueryPlan({
+      toolName: name,
+      ...argumentsText.length === 0 ? {} : { toolArguments: argumentsText }
+    });
+    if (plan.query.trim().length === 0) return;
     const promise2 = (async () => {
       const context = await deps.resolveContext(exec);
       if (context === void 0) return { text: "" };
@@ -40632,13 +41704,14 @@ function createHostHooks(deps) {
       const text2 = await buildEventRecallText(
         engine,
         context,
-        query,
+        plan.query,
         "tool-before",
         400,
         (captured) => {
           notice = captured;
         },
-        session.recentT1EntityIds(context.sessionId)
+        session.recentT1EntityIds(context.sessionId),
+        { tool: [name, argumentsText].filter((part) => part.length > 0).join(" ") }
       );
       return { text: text2, ...notice === void 0 ? {} : { notice } };
     })().catch(() => ({ text: "" }));
@@ -40677,6 +41750,11 @@ function createHostHooks(deps) {
       const raw = [name, argumentsText, resultText].filter((part) => part.length > 0).join("\n").slice(0, 8e3);
       if (raw.trim().length === 0) return decision;
       const failed = toolFailed(resultRecord?.["isError"] === true, resultText);
+      const failurePosition = session.currentStep.get(sessionId);
+      rememberSessionState(lastToolFailure, sessionId, {
+        ...failurePosition === void 0 ? {} : { turn: failurePosition.turn, step: failurePosition.step },
+        failed
+      });
       if (!shouldRecallToolResult({ failed, argumentsText, resultText })) {
         if (callId !== void 0) session.prefetchedT1.delete(callId);
         return decision;
@@ -40686,9 +41764,17 @@ function createHostHooks(deps) {
         if (callId !== void 0) session.prefetchedT1.delete(callId);
         return decision;
       }
-      const signals = extractQuerySignals(raw);
-      const query = [raw, ...signals.paths, ...signals.errorCodes, ...signals.identifiers.slice(0, 8)].join(" ");
-      const fingerprint3 = recallContentFingerprint({ sessionId, query, result: resultText });
+      const plan = buildT1QueryPlan({
+        toolName: name,
+        ...argumentsText.length === 0 ? {} : { toolArguments: argumentsText },
+        ...resultText.length === 0 ? {} : { toolResult: resultText },
+        failedTool: failed
+      });
+      if (plan.query.trim().length === 0) {
+        if (callId !== void 0) session.prefetchedT1.delete(callId);
+        return decision;
+      }
+      const fingerprint3 = recallContentFingerprint({ sessionId, query: plan.query, result: resultText });
       if (session.lastT1.get(sessionId) === fingerprint3) {
         if (callId !== void 0) session.prefetchedT1.delete(callId);
         return decision;
@@ -40703,13 +41789,17 @@ function createHostHooks(deps) {
           buildEventRecallText(
             engine,
             context,
-            query,
+            plan.query,
             failed ? "tool-error" : "tool-before",
             400,
             (notice) => {
               generatedNotice = notice;
             },
-            session.recentT1EntityIds(sessionId)
+            session.recentT1EntityIds(sessionId),
+            {
+              ...failed && resultText.length > 0 ? { error: resultText } : {},
+              tool: [name, argumentsText].filter((part) => part.length > 0).join(" ")
+            }
           ),
           1500
         ) ?? "";
@@ -40757,6 +41847,16 @@ function createHostHooks(deps) {
     }
     const userText = lastUserText(record2["messages"]);
     if (userText !== void 0) session.observeUserMessage(sessionId, userText, { turn, step });
+    for (const claim2 of assistantMessagesOf(record2["messages"])) {
+      session.observeAssistantMessage(
+        sessionId,
+        claim2.text,
+        positionOf(claim2.turn ?? turn, claim2.step ?? step)
+      );
+    }
+    for (const settlement of subagentSettlementsOf(record2["messages"])) {
+      session.observeSubagentSettled(sessionId, settlement, { turn, step });
+    }
     checkpointSink.write(sessionId, session.renderMemoryCheckpoint(sessionId, { turn, step }));
     const triggered = session.pendingT1.get(sessionId);
     if (triggered !== void 0) {
@@ -40773,10 +41873,11 @@ function createHostHooks(deps) {
           config2.residentBudget,
           () => store.stats(),
           (notice2) => session.rememberInjection(sessionId, notice2),
-          () => store.preferenceSummaries?.(5) ?? Promise.resolve([]),
+          (limit) => store.preferenceSummaries?.(limit) ?? Promise.resolve([]),
           // T0 优先读投影看板（两块看板各一条 SQL + 一条新鲜度 SQL）；投影未启动
           // （DB 未就绪/启动失败）时保持旧的 engine/stats 路径，行为与没有读模型前一致。
-          deps.boards()
+          deps.boards(),
+          { ...session.currentTaskId(sessionId) === void 0 ? {} : { taskId: session.currentTaskId(sessionId) } }
         ),
         1500
       );
@@ -40799,8 +41900,15 @@ function createHostHooks(deps) {
       rememberSessionState(session.residentCache, sessionId, { turn, text: resident });
     }
     const toolText = lastToolText(record2["messages"]);
-    const recentText = lastRoundsText(record2["messages"], 2);
-    const eventSource = [triggered?.query, recentText, userText, toolText].filter((part) => typeof part === "string" && part.trim().length > 0).join("\n");
+    const failure2 = lastToolFailure.get(sessionId);
+    const failedNow = failure2?.failed === true && (failure2.turn === void 0 || turn === void 0 || failure2.turn === turn) && (failure2.step === void 0 || step === void 0 || step === failure2.step + 1);
+    const plan = buildT1QueryPlan({
+      ...triggered?.query !== void 0 && triggered.query.trim().length > 0 ? { eventText: triggered.query } : {},
+      ...userText === void 0 ? {} : { userText },
+      ...toolText === void 0 ? {} : { toolResult: toolText },
+      failedTool: failedNow
+    });
+    const eventSource = plan.query;
     const contentFingerprint2 = recallContentFingerprint({ sessionId, query: eventSource });
     const pendingImmediate = session.immediateT1.get(sessionId);
     let injected = "";
@@ -40811,21 +41919,29 @@ function createHostHooks(deps) {
     } else if (shouldRecallOnPreStep({ pending: triggered !== void 0, text: eventSource })) {
       const alreadyRecalled = stepKey !== void 0 && session.t1Step.get(sessionId) === stepKey;
       if (!alreadyRecalled && session.lastT1.get(sessionId) !== contentFingerprint2) {
-        const signals = extractQuerySignals(eventSource);
-        const query = [eventSource, ...signals.paths, ...signals.errorCodes, ...signals.identifiers.slice(0, 8)].join(" ");
-        const scenario = triggered?.scenario ?? (userText !== void 0 && recallScenarioForQuery(userText) === "last-time" ? "last-time" : toolFailed(false, eventSource) ? "tool-error" : turn === 1 ? "session-start" : "manual");
+        const scenario = triggered?.scenario ?? scenarioForT1({
+          failedTool: failedNow,
+          ...userText === void 0 ? {} : { userText },
+          ...turn === void 0 ? {} : { turn },
+          lastTime: userText !== void 0 && recallScenarioForQuery(userText) === "last-time"
+        });
         injected = await withTimeout(
           buildEventRecallText(
             engine,
             context,
-            query,
+            eventSource,
             scenario,
             400,
             // 先捕获 notice：宿主 reject 的 step 不会追加消息，那时不该登记 receipt/采用等待。
             (captured) => {
               notice = captured;
             },
-            session.recentT1EntityIds(sessionId)
+            session.recentT1EntityIds(sessionId),
+            {
+              ...userText === void 0 ? {} : { intent: userText },
+              ...failedNow && toolText !== void 0 ? { error: toolText } : {},
+              ...toolText !== void 0 && !failedNow ? { context: toolText } : {}
+            }
           ),
           1500
         ) ?? "";
@@ -41284,11 +42400,11 @@ async function denyWithAudit(store, principal, operation, reason, targetIds, cla
     ...auditId === void 0 ? {} : { auditId }
   });
 }
-async function requireEntityAccess(store, principal, operation, ids) {
+async function requireEntityAccess(store, principal, operation, ids, intent = "modify") {
   const targets = await readAuthorizationTargets(store.db, ids);
   const missing = targets.filter((target) => target.scope === void 0).map((target) => target.id);
   if (missing.length > 0) return notFound(`实体不存在：${missing.join(", ")}`);
-  const decision = entityAccessDecision(principal.tenant, targets);
+  const decision = entityAccessDecision(principal.tenant, targets, intent);
   if (decision.allowed) return void 0;
   return denyWithAudit(store, principal, operation, decision.reason, decision.targetIds);
 }
@@ -41416,7 +42532,13 @@ function createToolRuntime(deps) {
       if (unavailable !== void 0) return unavailable;
       try {
         const principal = principalOf(context, "omb_link");
-        const access = deniedOf(await requireEntityAccess(store, principal, "link", [input2.fromId, input2.toId]));
+        const access = deniedOf(await requireEntityAccess(
+          store,
+          principal,
+          "link",
+          [input2.fromId, input2.toId],
+          "reference"
+        ));
         if (access.denied !== void 0) return err(access.denied);
         const result = await store.link({
           ...input2,
@@ -41439,7 +42561,8 @@ function createToolRuntime(deps) {
             store,
             principal,
             "unlink",
-            [endpoints.fromId, endpoints.toId]
+            [endpoints.fromId, endpoints.toId],
+            "reference"
           ));
           if (access.denied !== void 0) return err(access.denied);
         }
@@ -41454,8 +42577,7 @@ function createToolRuntime(deps) {
       if (unavailable !== void 0) return unavailable;
       try {
         const principal = principalOf(context, operation);
-        const ids = input2.create === void 0 ? [input2.oldId, input2.newId] : [input2.oldId];
-        const access = deniedOf(await requireEntityAccess(store, principal, "supersede", ids));
+        const access = deniedOf(await requireEntityAccess(store, principal, "supersede", [input2.oldId]));
         if (access.denied !== void 0) return err(access.denied);
         const result = await store.supersede({
           ...input2,
@@ -41500,7 +42622,7 @@ function createToolRuntime(deps) {
       if (unavailable !== void 0) return unavailable;
       try {
         const principal = principalOf(context, "omb_history");
-        const access = deniedOf(await requireEntityAccess(store, principal, "history", [id]));
+        const access = deniedOf(await requireEntityAccess(store, principal, "history", [id], "reference"));
         if (access.denied !== void 0) return err(access.denied);
         const [entity, versions] = await Promise.all([
           store.get(id, { includeArchived: true }),
