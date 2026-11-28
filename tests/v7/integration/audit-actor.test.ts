@@ -19,11 +19,12 @@ import { createToolRuntime } from '../../../plugin/v7/tool-runtime.js'
 import { TEST_DATABASE_URL } from './helpers.js'
 
 /**
- * 审计 actor/source 与越权收紧的真实 PostgreSQL 证据（OMB 7.2.4）。
+ * 审计 actor/source 与越权收紧的真实 PostgreSQL 证据（OMB 7.2.4 → 7.4.0）。
  *
  * 用例直接驱动**真实工具运行时 + 真实 Store/AttributeWriter**，不使用 mock 写路径：
  * - 工具参数里的 `origin=user` 被覆盖，写入审计只认宿主派生的 actor/source；
  * - 跨项目 update/archive/rollback/replay 被拒绝，数据不变，拒绝事实进 `action='denied'` 审计；
+ * - 7.4.0 起跨项目读取（history）与链接（link/unlink）按共享语义允许，不再记拒绝审计；
  * - 回滚同时受工具层预检与适配器层（writer-rollback）校验，两层都拒绝跨租户；
  * - 同项目不同 session 仍可共同维护记忆（租户是项目，不是会话）；
  * - 跨项目审计列表不可见，越权拒绝计数可见；
@@ -380,7 +381,7 @@ describe('审计 actor/source 与越权收紧（真实 PostgreSQL + 工具运行
     expect(verifyChain(await chainRows())).toBeUndefined()
   })
 
-  it('给定链接/历史/重放当跨项目调用则拒绝；正常项目内路径保留且审计来源正确', async () => {
+  it('给定链接/历史/重放当跨项目调用则读取与链接按共享语义允许、重放仍拒绝；正常项目内路径保留且审计来源正确', async () => {
     const left = await rememberProject('session-a', '链接起点')
     const right = await rememberProject('session-a', '链接终点')
 
@@ -411,8 +412,15 @@ describe('审计 actor/source 与越权收紧（真实 PostgreSQL + 工具运行
       source: 'tool:omb_link',
     })
 
-    expect((await call('omb_history', { id: left }, 'session-b')).ok).toBe(false)
-    expect((await call('omb_link', { from: left, to: right, relation: 'related_to' }, 'session-b')).ok).toBe(false)
+    // 7.4.0：项目边界只约束「改目标实体」。读取（history）与链接（link/unlink）是共享语义，
+    // 跨项目允许且不产生 denied 审计；目标不存在仍按 not-found 拒绝（见矩阵测试）。
+    const crossHistory = await call('omb_history', { id: left }, 'session-b')
+    expect(crossHistory.ok, crossHistory.text).toBe(true)
+    expect(crossHistory.text).toContain('生命周期')
+    const crossLink = await call('omb_link', { from: left, to: right, relation: 'related_to' }, 'session-b')
+    expect(crossLink.ok, crossLink.text).toBe(true)
+    expect(crossLink.text).toContain('已存在链接')
+    expect(await auditRowsWhere('denied')).toHaveLength(0)
 
     // 构造一条跨项目 dead outbox：payload 里的实体属于 B 项目，A 会话不得重放。
     const foreign = await rememberProject('session-b', 'B 项目重放目标')

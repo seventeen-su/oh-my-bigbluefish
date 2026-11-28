@@ -121,6 +121,24 @@ describe('租户作用域与回滚权限', () => {
     if (!unknownTarget.allowed) expect(unknownTarget.reason).toBe('unknown-target')
   })
 
+  it('给定引用意图当目标在别的项目则允许（跨项目读/链），但无法证明作用域仍拒绝且修改意图保持边界', () => {
+    const foreign: { id: string; scope: { kind: 'project'; projectKey: string } } = {
+      id: 'mem_foreign',
+      scope: { kind: 'project', projectKey: 'foreign-key' },
+    }
+    // 读取/引用/链接跨项目允许，而且不需要租户（没有边界可判）。
+    expect(entityAccessDecision(TENANT_A, [foreign], 'reference')).toEqual({ allowed: true })
+    expect(entityAccessDecision(undefined, [foreign], 'reference')).toEqual({ allowed: true })
+    // 目标作用域查不到时两种意图都 fail-closed（无法证明存在就不放行）。
+    expect(entityAccessDecision(TENANT_A, [{ id: 'mem_missing' }], 'reference'))
+      .toMatchObject({ allowed: false, reason: 'unknown-target' })
+    // 修改意图保持 7.2.4 的项目边界与缺租户 fail-closed。
+    expect(entityAccessDecision(TENANT_A, [foreign], 'modify'))
+      .toMatchObject({ allowed: false, reason: 'cross-project' })
+    expect(entityAccessDecision(undefined, [foreign])).toMatchObject({ allowed: false, reason: 'unknown-tenant' })
+    expect(entityAccessDecision(undefined, [foreign], 'modify')).toMatchObject({ allowed: false, reason: 'unknown-tenant' })
+  })
+
   it('给定回滚事实当判定则外项目/无目标/拒绝记录不可回滚，目标都在租户内才放行', () => {
     const owned = entityScopeFact(entityOf({ kind: 'project', projectKey: PROJECT_A }))
     expect(rollbackAccessDecision({ facts: FACTS, targets: [owned], tenant: TENANT_A })).toEqual({ allowed: true })
