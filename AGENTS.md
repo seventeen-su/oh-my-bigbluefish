@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文件给维护者和 AI agent 使用。当前版本：**OMB 7.4.0**。当前架构见 `docs/ARCHITECTURE.md`，参与开发见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
+本文件给维护者和 AI agent 使用。当前版本：**OMB 7.4.1**。当前架构见 `docs/ARCHITECTURE.md`，参与开发见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
 
 ## 命令
 
@@ -52,7 +52,9 @@ domain <- ports <- app/retrieval/recall/jobs <- adapters <- plugin/v7
 17. 整条召回有总 deadline，后处理（摘要/富化/事件写入）只能用剩余预算；无绝对相关证据时返回空，不得注入 header/空壳。
 18. 全局实体保持跨项目共享可修改；项目实体禁止跨项目修改/回滚，但允许读取、引用、链接。
 19. 主动记忆不能只等用户明说：助手结论、压缩、任务完成、子代理结算、简短确认都要触发检查点；子代理结果由父会话代写。
-20. 生产数据库、profile 和真实用户会话不得用于实验。
+20. T1 自动召回必须过严格多切面门：项目名不是相关性证据；查询切面少于 3 个时至少命中 n-1 个，5 个切面至少 3 个，并且至少 1 个锚点或 2 个内容切面；无强证据返回空。
+21. 记录会话 y 轮内不自动召回刚写实体；compaction 清该会话冷却；其他会话/子代理按 sessionId 独立。
+22. 生产数据库、profile 和真实用户会话不得用于实验。
 
 ## 文档与提交
 
@@ -73,9 +75,11 @@ pnpm v7:test:pg
 pnpm v7:build
 ```
 
-7.4.0 闸门：81 文件 / 969 unit、43 文件 / 452 PG；构建 g68 / 1,621,408 bytes。
+7.4.1 闸门：84 文件 / 1022 unit、45 文件 / 480 PG；构建 g69 / 1,657,887 bytes。
 
 没有跑过的检查写“未验证”，不要写成“已完成”。
+
+
 
 
 

@@ -1,6 +1,6 @@
 # OMB 当前架构
 
-本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.0。
+本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.1。
 
 ## 目标与边界
 
@@ -63,6 +63,8 @@ trigger / fulltext / single_char / vector / time / state_board
 
 整条召回管线有**统一总预算**（默认 1500ms，其中阶段一/图扩展 1200ms、后处理保留 300ms）：摘要、精排富化、通道错误审计、`recall_event` 与访问计数只能用剩余预算；预算不足的步骤直接跳过，超时写入可解释的 warning / `deadline` emptyReason，不返回半成品。
 
+T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除，查询切面少于 3 个时至少命中 n-1 个，5 个切面至少 3 个，并必须有路径/错误码/版本/ID/引号锚点或两个内容切面；无强证据返回 `insufficient-aspect-coverage` 空结果。T2 手动检索不走这道严格门。
+
 融合使用 RRF，常数固定为 60。融合分不是概率：门控同时看原始分、多通道排名共识、单通道排名、相对分与**绝对相关性**。绝对证据来自精确 trigger/错误码/路径命中、真实语料校准的全文下限（ts_rank_cd/ts_rank 0.025）、真实 BGE 余弦下限（0.52）或连续单字子串；没有绝对证据的候选不返回，整批都没有时返回 `no-absolute-evidence` 空结果。query 侧向量走 `embedQuery()`（BGE 推荐指令前缀），文档侧仍走 `embed()`。显式 channels 限定的结构查询（T0 状态看板）与查询自带“昨天/最近 N 天”的纯时间查询分别按结构/时间证据放行。全部候选先做摘要特征初排，再对 Top K 一次批量富化精排；缺失富化按中性处理，避免只给前 24 条证据。
 
 嵌入模型固定为随包分发的 `bge-small-zh-v1.5`（中文检索训练目标）。英文查询不是它的强项：向量通道可能给出低余弦而被绝对相关性门控拒绝，此时英文命中的可靠路径是精确 trigger/全文（`search_tsv` 的 simple 词典）/单字子串；不要为了英文弱查询伪造向量证据，也不要把融合分当概率。
@@ -94,7 +96,7 @@ trigger / fulltext / single_char / vector / time / state_board
 Retrieved -> Referenced -> Utilized -> Validated
 ```
 
-T0/T1/T2 每次真实注入都写逐实体 receipt：`kept` 或 `quarantined`，未展示无条目。adoption 的 Retrieved 与后续三层只从 receipt 的 `kept` 派生；`recall_event` 只是事件审计，不能伪造采用。
+记录会话刚写的实体在 y=3 轮内不进入该会话的 T1/T0 自动注入；compaction 清该会话冷却，其他会话和子代理按独立 session 计数。T0/T1/T2 每次真实注入都写逐实体 receipt：`kept` 或 `quarantined`，未展示无条目。adoption 的 Retrieved 与后续三层只从 receipt 的 `kept` 派生；`recall_event` 只是事件审计，不能伪造采用。
 
 主动记忆不只看用户消息：助手根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点。compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命周期事件（另有 `compaction/summary-error` 仅用于摘要失败恢复），最早能在 `compaction/start` 入队，下一次 pre-step 才展示，因此无法保证“压缩前一定已落库”；检查点文案明确要求先写结论。子代理没有 omb_* 工具，父会话负责代写；但 DSH 只有 `delivery=parent` 才产生 `subagent-settled` 通知，`delivery=caller`（workflow/team 等调用方）只把结果返回给调用方，OMB 父会话不会自动收到结算检查点，必须由调用方把结论带回并显式写入。
 
@@ -129,7 +131,9 @@ pnpm v7:build
 
 `pnpm v7:deploy --apply` 在复制完成后再读 profile 内的 `package.json`、`version-manifest.json` 与 `exports["./v7"]`，必须与本次构建的版本/代际一致且 bundle 存在，否则命令失败并列出期望值与实际值；不能只靠 smoke import（旧 bundle 也能 import 成功）。dry-run 仍会校验构建源自身的 package/version-manifest 一致性。
 
-数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–020。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。
+数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–021。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。
+
+
 
 
 
