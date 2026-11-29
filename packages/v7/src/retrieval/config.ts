@@ -176,6 +176,11 @@ export interface RetrievalConfig {
    * 不承担相关性过滤职责；相关性由 `fusionGate` 的相对/一致性规则判断。
    */
   readonly fusedFloor: number
+  /**
+   * 手动检索（omb_recall）的最低相关度：只保留分数 ≥ 本轮最高分 × 该比例的命中。
+   * 与 T1 的多切面严格门不同，它只挡住“同项目/同词”的低分候选，不要求多通道共识。
+   */
+  readonly manualScoreFloor: number
   /** 融合层相对/一致性门控（全局缺省；场景可覆盖）。 */
   readonly fusionGate: FusionGate
   /**
@@ -222,8 +227,8 @@ const DEFAULT_FUSION_GATE: FusionGate = Object.freeze({
  */
 const DEFAULT_STRICT_RECALL: StrictRecallConfig = Object.freeze({
   minFacets: 3,
-  spanCoverage: 0.5,
-  minContentFacets: 2,
+  spanCoverage: 0.6,
+  minContentFacets: 3,
   maxFacets: 8,
   maxAnchors: 4,
   bigramRatio: 0.5,
@@ -262,7 +267,7 @@ function priors(overrides: Partial<RerankPriors> = {}): RerankPriors {
  * 当前项目在做什么不该因为「只出现在 state_board 的第 7 条」被丢掉。
  */
 export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = Object.freeze({
-  version: 'v7-retrieval-4',
+  version: 'v7-retrieval-5',
   rrfK: 60,
   seedLimit: 8,
   channelLimit: 50,
@@ -279,6 +284,7 @@ export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = Object.freeze({
     links: 0.1,
   }),
   fusedFloor: 0.0015,
+  manualScoreFloor: 0.55,
   fusionGate: DEFAULT_FUSION_GATE,
   strictRecall: DEFAULT_STRICT_RECALL,
   absoluteGate: DEFAULT_ABSOLUTE_GATE,
@@ -396,6 +402,7 @@ export interface RetrievalConfigOverrides {
   readonly hopDecay?: Partial<Record<1 | 2, number>>
   readonly channelFloors?: Partial<Record<RecallChannel, number>>
   readonly fusedFloor?: number
+  readonly manualScoreFloor?: number
   readonly fusionGate?: Partial<FusionGate>
   /** 严格自动召回切面门控参数；只覆盖显式字段。 */
   readonly strictRecall?: Partial<StrictRecallConfig>
@@ -509,6 +516,7 @@ export function createRetrievalConfig(overrides: RetrievalConfigOverrides = {}):
       ...(overrides.channelFloors ?? {}),
     },
     fusedFloor: overrides.fusedFloor ?? DEFAULT_RETRIEVAL_CONFIG.fusedFloor,
+    manualScoreFloor: overrides.manualScoreFloor ?? DEFAULT_RETRIEVAL_CONFIG.manualScoreFloor,
     fusionGate,
     strictRecall: {
       ...DEFAULT_RETRIEVAL_CONFIG.strictRecall,

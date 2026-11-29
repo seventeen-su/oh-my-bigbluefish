@@ -81,4 +81,89 @@ describe('RecallService 场景选择', () => {
     })
     expect(text).toContain('12. [fact] 命中 12')
   })
+
+  it('手动检索按最低相关度过滤低分命中，不拿不相干条目凑满 limit', async () => {
+    const hit = (index: number, score: number): RecallHit => ({
+      entityId: `mem_${String(index).padStart(4, '0')}`,
+      kind: 'memory',
+      title: `命中 ${index}`,
+      snippet: 'snippet',
+      category: 'fact',
+      scope: { kind: 'global' },
+      updatedAt: '2026-11-23T00:00:00.000Z',
+      score,
+      fusedScore: score / 10,
+      why: ['test'],
+      channels: ['fulltext'],
+      rawScores: { fulltext: score / 10 },
+      chainSiblings: [],
+      historyCount: 0,
+      lifecycle: 'active',
+    })
+    const engine = {
+      async recall(request: RecallRequest): Promise<RecallResult> {
+        return {
+          traceId: 'trc_test',
+          configVersion: 'test',
+          scenario: request.scenario ?? 'manual',
+          query: request.query,
+          hits: [hit(1, 1), hit(2, 0.7), hit(3, 0.3), hit(4, 0.1)],
+          channelErrors: [],
+          channels: [],
+          expansion: { seeds: 0, expanded: 0, chains: 0 },
+          warnings: [],
+        }
+      },
+    } as unknown as RecallEngine
+    const result = await new RecallService(engine, undefined, undefined, { manualScoreFloor: 0.55 }).recall(
+      { query: '当前项目状态' },
+      { sessionId: 'session-1', cwd: '/workspace', projectKey: '/workspace' },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value).toContain('命中 2 条')
+    expect(result.value).toContain('过滤掉 2 条低分命中')
+    expect(result.value).not.toContain('命中 3. ')
+  })
+
+  it('最高分本身很低时仍保留第一名，不返回空', async () => {
+    const engine = {
+      async recall(request: RecallRequest): Promise<RecallResult> {
+        return {
+          traceId: 'trc_test',
+          configVersion: 'test',
+          scenario: request.scenario ?? 'manual',
+          query: request.query,
+          hits: [{
+            entityId: 'mem_0001',
+            kind: 'memory',
+            title: '唯一命中',
+            snippet: 'snippet',
+            category: 'fact',
+            scope: { kind: 'global' },
+            updatedAt: '2026-11-23T00:00:00.000Z',
+            score: 0.01,
+            fusedScore: 0.001,
+            why: ['test'],
+            channels: ['fulltext'],
+            rawScores: { fulltext: 0.01 },
+            chainSiblings: [],
+            historyCount: 0,
+            lifecycle: 'active',
+          }],
+          channelErrors: [],
+          channels: [],
+          expansion: { seeds: 0, expanded: 0, chains: 0 },
+          warnings: [],
+        }
+      },
+    } as unknown as RecallEngine
+    const result = await new RecallService(engine, undefined, undefined, { manualScoreFloor: 0.55 }).recall(
+      { query: '当前项目状态' },
+      { sessionId: 'session-1', cwd: '/workspace', projectKey: '/workspace' },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value).toContain('唯一命中')
+  })
 })

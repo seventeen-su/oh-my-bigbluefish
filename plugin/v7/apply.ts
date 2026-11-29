@@ -107,12 +107,13 @@ export function apply(ctx: HostContextLike, rawConfig?: unknown): () => Promise<
     readFile: path => readFile(path, 'utf8'),
     taskReader: createDshTaskReader(ctx),
   })
+  const retrievalConfig = createRetrievalConfig({ timezone: config.timeZone })
   const engine = new RecallEngine({
     store,
     embedder,
     clock,
     // 日历日时区是显式配置：缺省取宿主时区（组合根解析一次），检索模块自己不读本地时区。
-    config: createRetrievalConfig({ timezone: config.timeZone }),
+    config: retrievalConfig,
   })
 
   // 检查点状态与转化事件共用 store 的同一事务；恢复/保存失败由账本记录并降级，
@@ -123,7 +124,12 @@ export function apply(ctx: HostContextLike, rawConfig?: unknown): () => Promise<
     clear: sessionId => store.clearCheckpointSession(sessionId),
   }
   const session = createT1Session({ store, logger, checkpointJournal })
-  const recallService = new RecallService(engine, dynamicService, injection => session.rememberPendingRecall(injection))
+  const recallService = new RecallService(
+    engine,
+    dynamicService,
+    injection => session.rememberPendingRecall(injection),
+    { manualScoreFloor: retrievalConfig.manualScoreFloor },
+  )
 
   const maintenance = new PostgresMaintenance(store.db)
   // timer 适配器无状态：worker 与 durable 调度共用一个实例，避免两套连接/两套语义。
