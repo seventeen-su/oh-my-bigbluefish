@@ -2286,6 +2286,129 @@ describe('v7 plugin entry', () => {
     await db.close()
     dispose()
   })
+
+  it('记录会话 y 轮冷却、其他会话独立、压缩后同轮解冻', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const preStep = host.listeners.get('agent/pre-step')
+    const sessionEvent = host.listeners.get('session/event')
+    const enter = async () => ({ kind: 'enter', messages: [] })
+    const path = 'packages/v7/src/cooldown-probe.ts'
+    const query = `ENOENT ${path} 报错`
+    const sessionA = { id: 'cooldown-session-a', header: { cwd: PROJECT } }
+
+    // 先建立 turn 1，让 remember 的 post-execute 能拿到当前轮次。
+    await preStep?.(
+      { agent: { session: sessionA }, messages: [{ source: { kind: 'user' }, content: '初始化' }], turn: 1, step: 1 },
+      enter,
+    )
+    const remembered = await host.tools.get('omb_remember')?.execute({
+      kind: 'memory',
+      category: 'fact',
+      scope: 'project',
+      attrs: { title: `冷却探针 ${path}`, body: `ENOENT ${path} 的修复记录` },
+    }, { agent: { session: sessionA } })
+    expect(remembered?.ok).toBe(true)
+    const entityId = /mem_[0-9a-f-]{36}/.exec(remembered?.text ?? '')?.[0]
+    expect(entityId).toBeDefined()
+    // fake host 的 tools.get(...).execute 不自动走 tools/post-execute；显式调用插件钩子，
+    // 验证真实宿主路径里“用最近 pre-step 的 turn 写冷却”。
+    await host.listeners.get('tools/post-execute')?.(
+      { name: 'omb_remember', callId: 'call-cooldown-1', arguments: {}, agent: { session: sessionA } },
+      { isError: false, content: [{ type: 'text', text: remembered?.text ?? '' }] },
+      async () => ({ kind: 'accept' }),
+    )
+
+    const db = new PostgresStore(TEST_DATABASE_URL)
+    const rows = await db.db.query<{ recorded_turn: number }>(
+      'select recorded_turn from omb.recall_cooldown where session_id = $1 and entity_id = $2',
+      [sessionA.id, entityId],
+    )
+    expect(rows.rows[0]?.recorded_turn).toBe(1)
+
+    // 记录会话 turn 2 仍在 y=3 窗口内：即使查询强命中，也不自动注入。
+    const sameSession = await preStep?.(
+      { agent: { session: sessionA }, messages: [{ source: { kind: 'user' }, content: query }], turn: 2, step: 1 },
+      enter,
+    )
+    expect(t1Messages(sameSession)).toHaveLength(0)
+
+    // 另一个会话不知道这次写入，count 独立，可以立即召回。
+    const otherSession = await preStep?.(
+      {
+        agent: { session: { id: 'cooldown-session-b', header: { cwd: PROJECT } } },
+        messages: [{ source: { kind: 'user' }, content: query }],
+        turn: 1,
+        step: 1,
+      },
+      enter,
+    )
+    expect(t1Messages(otherSession).length).toBeGreaterThan(0)
+
+    // compaction 后同一会话上下文不再明确：冷却清空，同轮可重新召回。
+    sessionEvent?.(
+      { id: sessionA.id, header: { cwd: PROJECT } },
+      { type: 'compaction/start', seq: 1, data: { summary: `ENOENT ${path}` } },
+    )
+    const afterCompaction = await preStep?.(
+      { agent: { session: sessionA }, messages: [{ source: { kind: 'user' }, content: query }], turn: 2, step: 2 },
+      enter,
+    )
+    expect(t1Messages(afterCompaction).length).toBeGreaterThan(0)
+
+    await db.close()
+    dispose()
+  })
+
+  it('T0 偏好同样尊重记录会话冷却，其他会话立即可见', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const preStep = host.listeners.get('agent/pre-step')
+    const enter = async () => ({ kind: 'enter', messages: [] })
+    const sessionA = { id: 'resident-cooldown-a', header: { cwd: PROJECT } }
+    await preStep?.(
+      { agent: { session: sessionA }, messages: [{ source: { kind: 'user' }, content: '初始化' }], turn: 1, step: 1 },
+      enter,
+    )
+    const title = '冷却期偏好不应重复常驻'
+    const remembered = await host.tools.get('omb_remember')?.execute({
+      kind: 'memory', category: 'fact', scope: 'global', attrs: { title, tags: ['偏好'] },
+    }, { agent: { session: sessionA } })
+    expect(remembered?.ok).toBe(true)
+    await host.listeners.get('tools/post-execute')?.(
+      { name: 'omb_remember', callId: 'call-resident-cooldown', arguments: {}, agent: { session: sessionA } },
+      { isError: false, content: [{ type: 'text', text: remembered?.text ?? '' }] },
+      async () => ({ kind: 'accept' }),
+    )
+
+    await preStep?.(
+      { agent: { session: sessionA }, messages: [{ source: { kind: 'user' }, content: '继续' }], turn: 2, step: 1 },
+      enter,
+    )
+    expect(host.provider?.({ agent: { session: sessionA } })).not.toContain(title)
+
+    await preStep?.(
+      {
+        agent: { session: { id: 'resident-cooldown-b', header: { cwd: PROJECT } } },
+        messages: [{ source: { kind: 'user' }, content: '继续' }],
+        turn: 1,
+        step: 1,
+      },
+      enter,
+    )
+    expect(host.provider?.({ agent: { session: { id: 'resident-cooldown-b' } } })).toContain(title)
+    dispose()
+  })
 })
 
 

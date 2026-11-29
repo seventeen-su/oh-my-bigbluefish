@@ -213,6 +213,27 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
    */
   const lastToolFailure = new Map<string, { readonly turn?: number; readonly step?: number; readonly failed: boolean }>()
 
+  /**
+   * 该会话刚写入、仍在 y 轮冷却窗内的实体。只按 sessionId 查：
+   * 其他会话/子代理没有行，因此不会被记录会话的冷却误伤。
+   */
+  const cooledEntityIds = async (sessionId: string, turn: number | undefined): Promise<readonly string[]> => {
+    if (turn === undefined || config.recallCooldownTurns <= 0 || store.cooldownEntityIds === undefined) return []
+    try {
+      return await store.cooldownEntityIds(sessionId, turn, config.recallCooldownTurns)
+    } catch (error) {
+      logger.warn('读取召回冷却失败，本轮不放宽为无冷却', messageOf(error))
+      // 读失败时保守返回空：多召回一次胜过把刚写的内容又注入一次。
+      return []
+    }
+  }
+
+  /** T1 的排除集：近期已投递 + 记录会话冷却。 */
+  const t1ExcludeIds = async (sessionId: string, turn: number | undefined): Promise<ReadonlySet<string>> => {
+    const cooled = await cooledEntityIds(sessionId, turn)
+    return new Set([...session.recentT1EntityIds(sessionId), ...cooled])
+  }
+
   /** 清掉一个 session 的全部 T0/T1 会话态，并清空它的 system prompt 文本。 */
   const clearSessionState = (sessionId: string): void => {
     session.clear(sessionId)
@@ -284,7 +305,11 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       if (focus.trim().length > 0 || existing === undefined) {
         session.pendingT1.set(sessionId, { scenario: 'session-start', query: focus })
       }
-      return ingestion
+      // 压缩后上下文不再明确：同一会话的“刚记录”冷却立即解冻。只清该 session，
+      // 子代理/其他会话的独立计数不受影响。
+      const cleared = store.clearSessionCooldown?.(sessionId)
+        .catch(error => logger.warn('压缩后清理召回冷却失败', messageOf(error)))
+      return Promise.all([ingestion, cleared]).then(() => undefined)
     }
     if (isRecallTriggerEvent(type)) {
       session.residentCache.delete(sessionId)
@@ -340,7 +365,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         'tool-before',
         400,
         captured => { notice = captured },
-        session.recentT1EntityIds(context.sessionId),
+        await t1ExcludeIds(context.sessionId, session.currentStep.get(context.sessionId)?.turn),
         { tool: [name, argumentsText].filter(part => part.length > 0).join(' ') },
       )
       // 预取可能被丢弃（报错时重新查、本步已有 T1、工具取消）：不在这里登记 receipt，
@@ -380,7 +405,21 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       if ((name === 'omb_remember' || name === 'omb_update') && resultRecord?.['isError'] !== true) {
         const writtenSessionId = sessionFromExec(exec)?.sessionId
         if (writtenSessionId !== undefined) {
-          session.noteMemoryWrite(writtenSessionId, session.currentStep.get(writtenSessionId) ?? {})
+          const position = session.currentStep.get(writtenSessionId)
+          session.noteMemoryWrite(writtenSessionId, position ?? {})
+          // ToolExecution 本身没有 turn；必须在 hooks 用最近 pre-step 的 turn 标记冷却，
+          // 否则 tool-runtime 只能看到 session、不知道第几轮，冷却不会生效。
+          const turn = position?.turn
+          const ids = [...toolResultText(result).matchAll(/\b(?:mem|st|chn|grp)_[0-9a-f-]{36}\b/g)]
+            .map(match => match[0])
+          if (turn !== undefined && ids.length > 0 && store.markSessionCooldown !== undefined) {
+            try {
+              await store.markSessionCooldown(writtenSessionId, [...new Set(ids)], turn)
+            } catch (error) {
+              // 冷却写失败不能影响已成功的记忆写入；下一轮最多多召回一次。
+              logger.warn('记录召回冷却失败', messageOf(error))
+            }
+          }
         }
       }
       // OMB 自己的工具结果不需要再被 OMB 召回，避免自激。
@@ -443,7 +482,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             failed ? 'tool-error' : 'tool-before',
             400,
             notice => { generatedNotice = notice },
-            session.recentT1EntityIds(sessionId),
+            await t1ExcludeIds(sessionId, position?.turn),
             {
               ...(failed && resultText.length > 0 ? { error: resultText } : {}),
               tool: [name, argumentsText].filter(part => part.length > 0).join(' '),
@@ -537,6 +576,8 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     const cached = session.residentCache.get(sessionId)
     let resident = cached !== undefined && cached.turn === turn ? cached.text : ''
     if (resident.length === 0) {
+      const cooled = await cooledEntityIds(sessionId, turn)
+      const excludeEntityIds = cooled.length === 0 ? undefined : new Set(cooled)
       const built = await withTimeout(
         buildResident(
           engine,
@@ -548,7 +589,10 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
           // T0 优先读投影看板（两块看板各一条 SQL + 一条新鲜度 SQL）；投影未启动
           // （DB 未就绪/启动失败）时保持旧的 engine/stats 路径，行为与没有读模型前一致。
           deps.boards(),
-          { ...(session.currentTaskId(sessionId) === undefined ? {} : { taskId: session.currentTaskId(sessionId) }) },
+          {
+            ...(session.currentTaskId(sessionId) === undefined ? {} : { taskId: session.currentTaskId(sessionId) }),
+            ...(excludeEntityIds === undefined ? {} : { excludeEntityIds }),
+          },
         ),
         1_500,
       )
@@ -623,7 +667,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             400,
             // 先捕获 notice：宿主 reject 的 step 不会追加消息，那时不该登记 receipt/采用等待。
             captured => { notice = captured },
-            session.recentT1EntityIds(sessionId),
+            await t1ExcludeIds(sessionId, turn),
             {
               ...(userText === undefined ? {} : { intent: userText }),
               ...(failedNow && toolText !== undefined ? { error: toolText } : {}),
