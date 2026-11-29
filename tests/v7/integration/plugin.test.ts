@@ -404,6 +404,38 @@ describe('v7 plugin entry', () => {
     await dispose()
   })
 
+  it('omb_history 对自动归档的完成状态显示归档事实', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const exec = { agent: { session: { id: 'session-history-archive', header: { cwd: PROJECT } } } }
+    const created = await host.tools.get('omb_remember')?.execute({
+      kind: 'state',
+      scope: 'project',
+      title: '历史归档探针',
+      status: 'in_progress',
+      time: '2026-11-29T00:00:00.000Z',
+    }, exec)
+    expect(created?.ok).toBe(true)
+    const id = /st_[0-9a-f-]{36}/.exec(created?.text ?? '')?.[0]
+    expect(id).toBeDefined()
+    const completed = await host.tools.get('omb_update')?.execute({
+      id,
+      expectedRevision: 1,
+      status: 'completed',
+      time: '2026-11-29T00:01:00.000Z',
+    }, exec)
+    expect(completed?.ok).toBe(true)
+    const history = await host.tools.get('omb_history')?.execute({ id, limit: 10 }, exec)
+    expect(history?.ok).toBe(true)
+    expect(history?.text).toContain('已归档')
+    await dispose()
+  })
+
   it('omb_admin 暴露 replay：宿主 schema 含 action/topic/outboxId，缺参数返回 invalid-input', async () => {
     const host = fakeHost()
     const dispose = apply(host.ctx, {
