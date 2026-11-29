@@ -1,3 +1,4 @@
+import { realpath as fsRealpath } from 'node:fs/promises'
 import type {
   CodeSpec,
   DynamicSpec,
@@ -37,7 +38,12 @@ export interface DynamicResolverOptions {
   /** url 动态值的宿主闸门；缺省表示 url 一律拒绝。 */
   readonly url?: UrlFetchPolicy
   readonly maxFileBytes?: number
-  /** 生产宿主必须传 fs.realpath；解析符号链接后再校验是否仍在 projectRoot 内。 */
+  /**
+   * 解析符号链接后校验是否仍在 projectRoot 内。
+   *
+   * 默认就是 `fs.realpath`：安全校验不能因为组合根漏传一个可选参数而被静默跳过。
+   * 测试可以注入替身，但生产装配不再需要显式传。
+   */
   readonly realpath?: (path: string) => Promise<string>
   /** stat 预检钩子；默认 lstat（不跟随符号链接），测试可注入替身。 */
   readonly statFile?: FileStat
@@ -60,14 +66,15 @@ export class DefaultDynamicResolver implements DynamicResolver {
   private readonly sandbox: CodeSandbox
   private readonly url?: UrlFetchPolicy
   private readonly maxFileBytes: number
-  private readonly realpath?: (path: string) => Promise<string>
+  private readonly realpath: (path: string) => Promise<string>
   private readonly statFile: FileStat
 
   constructor(options: DynamicResolverOptions = {}) {
     this.sandbox = options.sandbox ?? new QuickJsSandbox()
     this.url = options.url
     this.maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
-    this.realpath = options.realpath
+    // 漏传 realpath 也必须做符号链接逃逸检查；默认注入 fs.realpath。
+    this.realpath = options.realpath ?? fsRealpath
     this.statFile = options.statFile ?? defaultFileStat
   }
 
@@ -166,16 +173,14 @@ export class DefaultDynamicResolver implements DynamicResolver {
     }
     const resolved = resolveFilePath(root, spec.path)
     let readable = resolved
-    if (this.realpath !== undefined) {
-      const [realRoot, realFile] = await Promise.all([
-        this.realpath(root).catch(error => { throw fail(notFound(`项目根不可读：${root}（${messageOf(error)}）`)) }),
-        this.realpath(resolved).catch(error => { throw fail(notFound(`文件不存在：${spec.path}（${messageOf(error)}）`)) }),
-      ])
-      if (!isInsideRoot(realRoot, realFile)) {
-        throw fail(invalid(`文件符号链接越过项目根：${spec.path}`))
-      }
-      readable = realFile
+    const [realRoot, realFile] = await Promise.all([
+      this.realpath(root).catch(error => { throw fail(notFound(`项目根不可读：${root}（${messageOf(error)}）`)) }),
+      this.realpath(resolved).catch(error => { throw fail(notFound(`文件不存在：${spec.path}（${messageOf(error)}）`)) }),
+    ])
+    if (!isInsideRoot(realRoot, realFile)) {
+      throw fail(invalid(`文件符号链接越过项目根：${spec.path}`))
     }
+    readable = realFile
     const info = await this.statFile(readable).catch(error => { throw fail(statError(error, spec.path)) })
     assertRegularFile(spec.path, info, this.maxFileBytes)
     const text = await this.readTextFile(context, readable, spec.path)

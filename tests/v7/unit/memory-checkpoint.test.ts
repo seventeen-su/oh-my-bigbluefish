@@ -49,7 +49,7 @@ describe('主动记忆检查点账本', () => {
     ledger.observeUserMessage('s1', '以后不要在我电脑生产端做实验', { turn: 1, step: 1 })
     ledger.render('s1', { turn: 1, step: 1 })
 
-    ledger.noteWrite('s1', { turn: 1 })
+    ledger.noteWrite('s1', { turn: 1 }, { text: '以后不要在我电脑生产端做实验' })
     expect(ledger.pendingCount('s1')).toBe(0)
     expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
 
@@ -239,13 +239,105 @@ describe('压缩/任务完成/子代理结算强制检查点', () => {
     expect(text).toContain('未决问题')
   })
 
-  it('omb_remember 成功后强制检查点与待记录信号一起销账（含未渲染项；已知限制：不校验写入内容）', () => {
+  it('匹配的 omb_remember 内容只销掉对应信号与足够长的压缩检查点', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeCompaction('s1', 'compaction/start', 'cmp-1')
     ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
-    ledger.noteWrite('s1', { turn: 1 })
+    const result = ledger.noteWrite('s1', { turn: 1 }, {
+      text: '以后用 pnpm。结论：本地包管理统一用 pnpm，测试命令已通过；证据是 pnpm v7:test 与 commit 70a0915；'
+        + '未决问题：无。补充：发布前仍要跑 typecheck、lint、单元测试与真实 PostgreSQL 集成测试，'
+        + '并确认 profile 里的版本清单与构建产物一致。',
+      entityIds: ['mem_11111111-1111-4111-8111-111111111111'],
+    })
+    expect(result.matchedSignals).toBe(1)
+    expect(result.matchedForced).toBe(1)
     expect(ledger.forcedCount('s1')).toBe(0)
     expect(ledger.pendingCount('s1')).toBe(0)
     expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
+  })
+
+  it('无关的小写入不清空待办信号与强制检查点', () => {
+    const ledger = new MemoryCheckpointLedger()
+    ledger.observeCompaction('s1', 'compaction/start', 'cmp-1')
+    ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
+    const result = ledger.noteWrite('s1', { turn: 1 }, {
+      text: '今天的天气不错',
+      entityIds: ['mem_22222222-2222-4222-8222-222222222222'],
+    })
+    expect(result.matchedSignals).toBe(0)
+    expect(result.matchedForced).toBe(0)
+    expect(ledger.pendingCount('s1')).toBe(1)
+    expect(ledger.forcedCount('s1')).toBe(1)
+    expect(ledger.render('s1', { turn: 1, step: 2 })).toContain('以后用 pnpm')
+  })
+
+  it('一次写入只销掉真正匹配的信号，未匹配的继续提醒', () => {
+    const ledger = new MemoryCheckpointLedger()
+    ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
+    ledger.observeUserMessage('s1', '我们决定采用方案 B', { turn: 1, step: 1 })
+    const result = ledger.noteWrite('s1', { turn: 1 }, { text: '以后用 pnpm' })
+    expect(result.matchedSignals).toBe(1)
+    expect(ledger.pendingCount('s1')).toBe(1)
+    const text = ledger.render('s1', { turn: 1, step: 2 })
+    expect(text).toContain('决定/结论')
+    expect(text).not.toContain('以后用 pnpm')
+  })
+})
+
+describe('检查点持久化与转化事件', () => {
+  class FakeJournal {
+    readonly states = new Map<string, unknown>()
+    readonly events: import('../../../packages/v7/src/ports/checkpoints.js').CheckpointEventInput[] = []
+
+    async load(sessionId: string): Promise<unknown | undefined> {
+      const value = this.states.get(sessionId)
+      return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+    }
+
+    async save(sessionId: string, state: unknown, events: readonly import('../../../packages/v7/src/ports/checkpoints.js').CheckpointEventInput[]): Promise<void> {
+      this.states.set(sessionId, JSON.parse(JSON.stringify(state)))
+      this.events.push(...events)
+    }
+  }
+
+  it('热重载后能从持久化状态恢复待办信号', async () => {
+    const journal = new FakeJournal()
+    const first = new MemoryCheckpointLedger({ journal })
+    first.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
+    await first.ready('s1')
+    await first.flush()
+
+    const second = new MemoryCheckpointLedger({ journal })
+    const text = await second.renderAsync('s1', { turn: 1, step: 1 })
+    expect(text).toContain('以后用 pnpm')
+    expect(text).toContain('OMB 记忆检查点')
+  })
+
+  it('同轮匹配写入记 written_same_turn；未展示就写入额外记 fallback', async () => {
+    const journal = new FakeJournal()
+    const ledger = new MemoryCheckpointLedger({ journal })
+    ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 2, step: 1 })
+    const result = await ledger.noteWriteAsync('s1', { turn: 2 }, { text: '以后用 pnpm' })
+    await ledger.flush()
+    expect(result.matchedSignals).toBe(1)
+    const events = journal.events.map(event => event.event)
+    expect(events).toContain('detected')
+    expect(events).toContain('written_same_turn')
+    expect(events).toContain('fallback')
+  })
+
+  it('跨轮写入记 written_cross_turn，过期记 expired', async () => {
+    const journal = new FakeJournal()
+    const ledger = new MemoryCheckpointLedger({ journal })
+    ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
+    await ledger.noteWriteAsync('s1', { turn: 2 }, { text: '以后用 pnpm' })
+    await ledger.flush()
+    expect(journal.events.some(event => event.event === 'written_cross_turn')).toBe(true)
+
+    const expiring = new MemoryCheckpointLedger({ journal })
+    expiring.observeUserMessage('s2', '以后用 pnpm', { turn: 1, step: 1 })
+    await expiring.renderAsync('s2', { turn: 4, step: 1 })
+    await expiring.flush()
+    expect(journal.events.some(event => event.event === 'expired')).toBe(true)
   })
 })

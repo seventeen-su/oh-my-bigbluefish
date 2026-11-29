@@ -76,7 +76,18 @@ export function createBoot(deps: BootDeps): BootHandle {
       await deps.lifecycle?.ensureStarted()
       assertOpen()
       if (config.autoMigrate && !migrated) {
-        await migrateDatabase(config.databaseUrl, config.adminDatabaseUrl)
+        const report = await migrateDatabase(config.databaseUrl, config.adminDatabaseUrl)
+        if (report.vector?.iterativeScan === false) {
+          // 迁移不阻断安装：低版本走 exact scan，但必须让运维看见降级原因。
+          logger.warn(`pgvector 降级：${report.vector.reason ?? '未知原因'}`)
+        }
+        // 事件表只追加；启动时做一次有界清理（不是固定轮询），90 天足够看趋势。
+        void Promise.all([
+          store.pruneCheckpointEvents(90),
+          store.pruneCheckpointSessions(30),
+        ]).catch(error => {
+          logger.warn('清理过期检查点状态失败', { reason: messageOf(error) })
+        })
         migrated = true
       }
       assertOpen()

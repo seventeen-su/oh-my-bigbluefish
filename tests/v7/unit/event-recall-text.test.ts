@@ -143,6 +143,38 @@ describe('T1 事件召回文本', () => {
     expect(text).toBe('')
   })
 
+  it('T1 按实体真实 origin 分类：job/tool 不再被显示成 model=0.80', async () => {
+    const notices: RecallNotice[] = []
+    const engine = engineWith([
+      stateHit({ entityId: 'st_11111111111111111111111111111111', origin: 'job:extract', title: '后台抽取' }),
+      stateHit({ entityId: 'st_22222222222222222222222222222222', origin: 'tool:crawler', title: '工具写入' }),
+      stateHit({ entityId: 'st_33333333333333333333333333333333', title: '默认来源' }),
+    ])
+
+    await buildEventRecallText(
+      engine,
+      CONTEXT,
+      '工具报错处理',
+      'tool-before',
+      400,
+      notice => notices.push(notice),
+    )
+
+    const blocks = notices[0]?.receipt?.blocks ?? []
+    expect(blocks.find(block => block.id.endsWith('11111111111111111111111111111111'))).toMatchObject({
+      origin: 'job:extract',
+      trust: 0.6,
+    })
+    expect(blocks.find(block => block.id.endsWith('22222222222222222222222222222222'))).toMatchObject({
+      origin: 'tool:crawler',
+      trust: 0.4,
+    })
+    expect(blocks.find(block => block.id.endsWith('33333333333333333333333333333333'))).toMatchObject({
+      origin: 'model',
+      trust: 0.8,
+    })
+  })
+
   it('给定短标题在预算内当构建事件召回文本则保留 header 与命中内容', async () => {
     const engine = engineWith([stateHit({ title: '工具报错处理方法' })])
 

@@ -34,6 +34,11 @@ export class PostgresDb {
 
   async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect()
+    // 被借出的连接在管理员 terminate/数据库重启时，socket 会同时触发 query reject 与
+    // client 'error'。pg 默认把后者当 uncaught；这里显式消费，让调用方只看到 query
+    // 的 reject，不在宿主进程里留下未处理异常。
+    const consumeClientError = (): void => {}
+    client.on('error', consumeClientError)
     try {
       await client.query('begin')
       const value = await work(client)
@@ -43,6 +48,7 @@ export class PostgresDb {
       await client.query('rollback').catch(() => {})
       throw error
     } finally {
+      client.removeListener('error', consumeClientError)
       client.release()
     }
   }

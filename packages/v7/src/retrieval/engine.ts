@@ -658,6 +658,7 @@ export class RecallEngine {
         ...(item.summary.category === undefined ? {} : { category: item.summary.category }),
         ...(item.summary.status === undefined ? {} : { status: item.summary.status }),
         scope: item.summary.scope,
+        ...(item.summary.origin === undefined ? {} : { origin: item.summary.origin }),
         updatedAt: item.summary.updatedAt,
         ...(item.summary.eventTime === undefined ? {} : { eventTime: item.summary.eventTime }),
         ...(item.summary.taskId === undefined ? {} : { taskId: item.summary.taskId }),

@@ -1,6 +1,6 @@
 {
   "major": 7,
-  "description": "OMB 7.4.2 = 7.4.1 的补丁：把后台任务最终失败/恢复审计也纳入 hash chain，其余为 7.4.1 的精确召回、逐会话冷却与遗留收口。",
+  "description": "OMB 7.4.11 = 写入侧检查点转化率、检查点持久化与审查缺陷收口：noteWrite 内容匹配销账、T1 真实来源、pgvector 低版本降级、realpath 默认校验、测试漂移与死代码清理。",
   "features": [
     {
       "id": "v7-single-store",
@@ -112,8 +112,25 @@
         "迁移 021 recall_cooldown",
         "后台 job-final-failure/job-recovered 审计入 hash chain"
       ]
+    },
+    {
+      "id": "checkpoint-conversion",
+      "name": "检查点转化率、持久化与审查缺陷收口",
+      "since": "7.4.11",
+      "subfeatures": [
+        "noteWrite 按写入正文与信号摘录重合销账，无关小写入不清空待办/强制检查点",
+        "无内容证据的成功写入不销账，避免转化率虚高",
+        "检查点状态持久化到 checkpoint_session；重启/热重载后先恢复再展示",
+        "checkpoint_event 记录 detected/shown/written_same_turn/written_cross_turn/expired/fallback",
+        "omb_status 按信号类型/来源输出转化率与 24h 趋势；forced 单独统计 handled/expired",
+        "T1 RecallHit 增加 origin，job/tool 注入不再按 model=0.80 高估信任",
+        "pgvector <0.8 明确降级为 exact scan；迁移/启动/omb_status 可见",
+        "动态文件 realpath 默认注入，漏传也执行符号链接逃逸检查",
+        "onnx 缺权重分支、plugin-lifecycle 连接回收时序、deploy dry-run 干净克隆测试修正",
+        "移除 createCommandBus/dynamicSpecsOf/assertInsideRoot 死代码"
+      ]
     }
   ],
-  "version": "7.4.2"
+  "version": "7.4.11"
 }
 

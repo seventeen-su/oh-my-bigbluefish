@@ -57,13 +57,6 @@ export function resolveFilePath(root: string, candidate: string): string {
   return resolved
 }
 
-/** realpath 之后的根内断言；越界说明符号链接逃逸。 */
-export function assertInsideRoot(root: string, candidate: string): void {
-  if (resolveInsideRoot(root, candidate) === undefined) {
-    throw fail(invalid('文件符号链接越过项目根'))
-  }
-}
-
 /**
  * stat 预检：普通文件、非符号链接、大小不超过上限。
  * `info` 应来自 lstat（不跟随符号链接），这样未验证的符号链接会在读取前被拒绝。

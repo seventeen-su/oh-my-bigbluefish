@@ -177,6 +177,20 @@ async function countConnections(application: string): Promise<number> {
   return rows[0]?.count ?? 0
 }
 
+/**
+ * `pool.end()` 返回后，PostgreSQL 侧 `pg_stat_activity` 可能还要一个短窗口才移除
+ * 已关闭的后端（服务端回收连接不是同步完成）。这里不做固定 sleep：在 2.5s 上限内
+ * 轮询到“没有 OMB 连接”为止；超时仍原样断言，真实泄漏不会被掩盖成通过。
+ */
+async function expectNoOmbConnections(timeoutMs = 2_500): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if ((await ombConnections()).length === 0) return
+    await new Promise(resolveWait => setTimeout(resolveWait, 50))
+  }
+  expect(await ombConnections()).toEqual([])
+}
+
 async function terminate(applications: readonly string[]): Promise<number> {
   const result = await observer.query<{ terminated: number }>(
     `select count(*)::int as terminated
@@ -195,6 +209,8 @@ async function terminate(applications: readonly string[]): Promise<number> {
 beforeAll(async () => {
   await prepareDatabase()
   observer = new pg.Client({ connectionString: TEST_DATABASE_URL, application_name: 'omb-lifecycle-observer' })
+  // 这条观察连接也可能被数据库重启/管理员终止；没有 error 监听时 pg 会抛成 uncaught。
+  observer.on('error', () => {})
   await observer.connect()
 })
 
@@ -218,7 +234,7 @@ describe('插件热开关：apply/dispose 生命周期', () => {
     expect(plugin.host.listeners.size).toBe(0)
     expect(plugin.host.contexts.size).toBe(0)
     expect(plugin.host.sections.size).toBe(0)
-    expect(await ombConnections()).toEqual([])
+    await expectNoOmbConnections()
 
     // 重新开启：上一代的 teardown 结果可见，且 managed DB 关闭时如实报 disabled（不伪造 running）。
     const reopened = startPlugin()
@@ -230,7 +246,7 @@ describe('插件热开关：apply/dispose 生命周期', () => {
     } finally {
       await reopened.dispose()
     }
-    expect(await ombConnections()).toEqual([])
+    await expectNoOmbConnections()
   })
 
   it('给定重复装配 3 轮当每轮 await dispose 则工具不累积、连接不泄漏', async () => {
@@ -246,7 +262,7 @@ describe('插件热开关：apply/dispose 生命周期', () => {
       expect(plugin.host.tools.size).toBe(0)
       expect(plugin.host.listeners.size).toBe(0)
     }
-    expect(await ombConnections()).toEqual([])
+    await expectNoOmbConnections()
   })
 
   it('给定 jobs=true 当 await dispose 则 LISTEN/relay/worker/队列连接全部关闭', async () => {
@@ -259,7 +275,7 @@ describe('插件热开关：apply/dispose 生命周期', () => {
     expect(await countConnections('omb-v7-projection')).toBe(1)
 
     await plugin.dispose()
-    expect(await ombConnections()).toEqual([])
+    await expectNoOmbConnections()
   })
 
   it('给定连续两次踢掉全部 OMB 后端当恢复则各自只保留一条 LISTEN 连接并计数累加', async () => {
@@ -288,7 +304,7 @@ describe('插件热开关：apply/dispose 生命周期', () => {
     } finally {
       await plugin.dispose()
     }
-    expect(await ombConnections()).toEqual([])
+    await expectNoOmbConnections()
   })
 
   it('给定数据库重启踢掉全部 OMB 后端当恢复则 status 与写入都继续可用', async () => {
@@ -316,6 +332,6 @@ describe('插件热开关：apply/dispose 生命周期', () => {
     } finally {
       await plugin.dispose()
     }
-    expect(await ombConnections()).toEqual([])
+    await expectNoOmbConnections()
   })
 })

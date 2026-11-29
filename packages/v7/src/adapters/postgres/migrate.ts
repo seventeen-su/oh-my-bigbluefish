@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { assertDestructiveAllowed } from '../../security/trust.js'
+import { probePgvector, type PgvectorSupport } from './vector-support.js'
 
 /**
  * 源码测试时 migrations 与 migrate.ts 同目录；esbuild 单文件产物在
@@ -30,6 +31,8 @@ const CONNECT_TIMEOUT_MS = 5_000
 export interface MigrationReport {
   readonly applied: readonly string[]
   readonly total: number
+  /** 迁移完成后的 pgvector 能力；0.8 以下会明确标注降级。 */
+  readonly vector?: PgvectorSupport
 }
 
 function databaseName(connectionString: string): string {
@@ -122,7 +125,8 @@ export async function migrateDatabase(connectionString: string, adminConnectionS
     }
     await client.query('commit')
     await client.query('select pg_advisory_unlock(hashtext($1))', ['omb-v7-migrations'])
-    return { applied: pending, total: files.length }
+    const vector = await probePgvector(client)
+    return { applied: pending, total: files.length, vector }
   } catch (error) {
     await client.query('rollback').catch(() => {})
     throw error
@@ -140,37 +144,45 @@ export async function truncateAll(connectionString: string): Promise<void> {
   try {
     const schema = await client.query("select 1 from information_schema.schemata where schema_name = 'omb'")
     if (schema.rowCount === 0) return
-    await client.query(`
-      truncate table
-        omb.recall_event,
-        omb.recall_channel_error,
-        omb.resident_trace,
-        omb.adoption_receipt,
-        omb.adoption_receipt_hit,
-        omb.adoption_exposure,
-        omb.usage_opportunity,
-        omb.adoption_metric,
-        omb.adoption_stat,
-        omb.co_recall_pair,
-        omb.similar_cache,
-        omb.audit_log,
-        omb.reference,
-        omb.dynamic_stale,
-        omb.dynamic_dependency,
-        omb.trigger_key,
-        omb.chain_member,
-        omb.link,
-        omb.embedding,
-        omb.attribute,
-        omb.entity_view,
-        omb.evidence,
-        omb.entity,
-        omb.attr_registry,
-        omb.artifact,
-        omb.conflict_suppression,
-        omb.project_identity
-      restart identity cascade
-    `)
+    // 迁移失败/旧测试库可能缺少最新表（例如 022 尚未应用）；先按 to_regclass 过滤，
+    // 避免 truncateAll 本身因“表不存在”掩盖真正的迁移错误。
+    const tables = [
+      'omb.recall_event',
+      'omb.recall_channel_error',
+      'omb.checkpoint_event',
+      'omb.checkpoint_session',
+      'omb.resident_trace',
+      'omb.adoption_receipt',
+      'omb.adoption_receipt_hit',
+      'omb.adoption_exposure',
+      'omb.usage_opportunity',
+      'omb.adoption_metric',
+      'omb.adoption_stat',
+      'omb.co_recall_pair',
+      'omb.similar_cache',
+      'omb.audit_log',
+      'omb.reference',
+      'omb.dynamic_stale',
+      'omb.dynamic_dependency',
+      'omb.trigger_key',
+      'omb.chain_member',
+      'omb.link',
+      'omb.embedding',
+      'omb.attribute',
+      'omb.entity_view',
+      'omb.evidence',
+      'omb.entity',
+      'omb.attr_registry',
+      'omb.artifact',
+      'omb.conflict_suppression',
+      'omb.project_identity',
+    ]
+    const existing = await client.query<{ name: string }>(
+      'select name from unnest($1::text[]) as name where to_regclass(name) is not null',
+      [tables],
+    )
+    if (existing.rows.length === 0) return
+    await client.query(`truncate table ${existing.rows.map(row => row.name).join(', ')} restart identity cascade`)
     // 审计链被清空后重新从空链开始：这条日志只是给误操作留可追溯线索，不写库。
     if (process.env.NODE_ENV !== 'test') {
       console.warn(`[omb] 已清空数据库 ${databaseName} 的 omb schema 数据`)

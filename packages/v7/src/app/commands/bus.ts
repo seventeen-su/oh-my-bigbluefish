@@ -148,10 +148,6 @@ export class DefaultCommandBus implements CommandBus {
   }
 }
 
-export function createCommandBus(deps: CommandBusDeps): CommandBus {
-  return new DefaultCommandBus(deps)
-}
-
 function requireId(value: string, field: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new OmbFailure(invalid(`${field} 必须是非空字符串`))

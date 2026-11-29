@@ -4,7 +4,7 @@
 
 - Node.js 24+
 - pnpm 11+
-- PostgreSQL 17 + `vector`、`pg_trgm` 扩展
+- PostgreSQL 17 + `vector`、`pg_trgm` 扩展；`pgvector >= 0.8` 才使用迭代扫描，低版本按 exact scan 运行
 
 ```powershell
 pnpm install

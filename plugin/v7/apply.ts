@@ -28,6 +28,7 @@ import { UpdateService } from '../../packages/v7/src/app/update.js'
 import { RecallEngine } from '../../packages/v7/src/retrieval/engine.js'
 import { createRetrievalConfig } from '../../packages/v7/src/retrieval/config.js'
 import type { Clock } from '../../packages/v7/src/ports/clock.js'
+import type { CheckpointJournal } from '../../packages/v7/src/ports/checkpoints.js'
 import { Supervisor } from './supervisor.js'
 import { registerSkills } from './skills.js'
 import { registerMemoryProtocol } from './memory-protocol.js'
@@ -114,7 +115,14 @@ export function apply(ctx: HostContextLike, rawConfig?: unknown): () => Promise<
     config: createRetrievalConfig({ timezone: config.timeZone }),
   })
 
-  const session = createT1Session({ store, logger })
+  // 检查点状态与转化事件共用 store 的同一事务；恢复/保存失败由账本记录并降级，
+  // 不阻塞宿主（第一次真实写入会重试）。
+  const checkpointJournal: CheckpointJournal = {
+    load: sessionId => store.loadCheckpointSession(sessionId),
+    save: (sessionId, state, events) => store.saveCheckpointSession(sessionId, state, events),
+    clear: sessionId => store.clearCheckpointSession(sessionId),
+  }
+  const session = createT1Session({ store, logger, checkpointJournal })
   const recallService = new RecallService(engine, dynamicService, injection => session.rememberPendingRecall(injection))
 
   const maintenance = new PostgresMaintenance(store.db)

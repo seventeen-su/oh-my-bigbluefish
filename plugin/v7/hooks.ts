@@ -251,21 +251,25 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
    */
   const observeEvent = (sessionId: string, type: string, data: unknown): void | Promise<void> => {
     const dataRecord = asRecord(data)
+    // 会话事件未必带 turn/step（压缩/task/子代理事件常见）；缺省沿用最近 pre-step，
+    // 这样强制检查点也有 expiresTurn，不会因为事件字段缺失而永久驻留。
+    const current = session.currentStep.get(sessionId)
+    const eventTurn = typeof dataRecord?.['turn'] === 'number' ? dataRecord['turn'] : current?.turn
+    const eventStep = typeof dataRecord?.['step'] === 'number' ? dataRecord['step'] : current?.step
+    const eventPosition = positionOf(eventTurn, eventStep)
     // 助手侧结论：真实事件是 assistant/message；只进检查点账本，不产生采用证据。
     if (type === 'assistant/message') {
       const message = asRecord(dataRecord?.['message'])
       const text = contentText(message?.['content'] ?? dataRecord?.['content'])
-      const turn = typeof dataRecord?.['turn'] === 'number' ? dataRecord['turn'] : undefined
-      const step = typeof dataRecord?.['step'] === 'number' ? dataRecord['step'] : undefined
       if (text.trim().length > 0) {
-        session.observeAssistantMessage(sessionId, text, positionOf(turn, step))
+        session.observeAssistantMessage(sessionId, text, eventPosition)
       }
     }
     // 子代理结算：父会话可见的 user/message（source.kind='subagent-settled'）。
     // 子代理会话没有 omb_* 工具，所以由父会话代写它的发现。
     if (type === 'user/message') {
       const settlement = subagentSettlementOfEvent(data)
-      if (settlement !== undefined) session.observeSubagentSettled(sessionId, settlement)
+      if (settlement !== undefined) session.observeSubagentSettled(sessionId, settlement, eventPosition)
     }
     const evidence = evidenceFromSessionEvent(type, data)
     // 任务边界必须先同步生效：后续 Exposure/证据才能落到正确的 (session, task) 机会。
@@ -281,7 +285,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             taskId: item.taskId,
             text: item.text,
             ...(item.eventType === undefined ? {} : { eventType: item.eventType }),
-          })
+          }, eventPosition)
         }
       }
     }
@@ -292,6 +296,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         sessionId,
         type,
         typeof dataRecord?.['compactionId'] === 'string' ? dataRecord['compactionId'] : undefined,
+        eventPosition,
       )
       session.residentCache.delete(sessionId)
       // 压缩后旧工具结果的 T1 已经过期；丢掉 immediateT1 与指纹，让待消费事件重新召回。
@@ -406,12 +411,22 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         const writtenSessionId = sessionFromExec(exec)?.sessionId
         if (writtenSessionId !== undefined) {
           const position = session.currentStep.get(writtenSessionId)
-          session.noteMemoryWrite(writtenSessionId, position ?? {})
+          const ids = [...toolResultText(result).matchAll(/\b(?:mem|st|chn|grp)_[0-9a-f-]{36}\b/g)]
+            .map(match => match[0])
+          // 只拿“这次真正写进去的内容”销账：参数正文 + 返回实体文本。没有正文时
+          // noteMemoryWrite 不会清空任何检查点，避免无关小写入吞掉未处理提醒。
+          const writtenText = [
+            eventText(execRecord?.['arguments']),
+            toolResultText(result),
+          ].filter(part => part.trim().length > 0).join('\n')
+          await session.noteMemoryWrite(
+            writtenSessionId,
+            position ?? {},
+            { text: writtenText, ...(ids.length === 0 ? {} : { entityIds: [...new Set(ids)] }) },
+          )
           // ToolExecution 本身没有 turn；必须在 hooks 用最近 pre-step 的 turn 标记冷却，
           // 否则 tool-runtime 只能看到 session、不知道第几轮，冷却不会生效。
           const turn = position?.turn
-          const ids = [...toolResultText(result).matchAll(/\b(?:mem|st|chn|grp)_[0-9a-f-]{36}\b/g)]
-            .map(match => match[0])
           if (turn !== undefined && ids.length > 0 && store.markSessionCooldown !== undefined) {
             try {
               await store.markSessionCooldown(writtenSessionId, [...new Set(ids)], turn)
@@ -566,7 +581,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     for (const settlement of subagentSettlementsOf(record['messages'])) {
       session.observeSubagentSettled(sessionId, settlement, { turn, step })
     }
-    checkpointSink.write(sessionId, session.renderMemoryCheckpoint(sessionId, { turn, step }))
+    checkpointSink.write(sessionId, await session.renderMemoryCheckpoint(sessionId, { turn, step }))
     const triggered = session.pendingT1.get(sessionId)
     if (triggered !== undefined) {
       session.pendingT1.delete(sessionId)

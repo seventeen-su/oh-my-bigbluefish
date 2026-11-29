@@ -57,7 +57,7 @@ export interface DisposerOptions {
     readonly sessionDisposed?: (() => void) | undefined
   }
   /** T1 会话态：卸载后没有任何调用者会再读它，显式清空避免热重载时旧缓存跨实例存活。 */
-  readonly session: { dispose(): void }
+  readonly session: { dispose(): void; flush?(): Promise<void> }
   /** 关闭启动闸门：之后不再发起迁移/队列注册/运行时启动。 */
   readonly boot: { dispose(): void }
   /** 事件运行时（relay/timer/workflow + 两个 LISTEN notifier）。 */
@@ -123,6 +123,8 @@ async function disposeOnce(options: DisposerOptions): Promise<void> {
       name: 'drain',
       budgetMs: budgets?.drainMs ?? TEARDOWN_PHASE_BUDGET_MS.drain,
       steps: [
+        // 检查点状态在 store.close 之前落库；它与业务写入共用 store，不能留到 store 阶段。
+        { name: 'session.flush', run: () => options.session.flush?.() ?? Promise.resolve() },
         { name: 'eventRuntime.stop', run: () => options.eventRuntime.stop() },
         { name: 'projection.stop', run: () => options.projection.stop() },
         { name: 'queue.stop', run: () => options.queue.stop() },
