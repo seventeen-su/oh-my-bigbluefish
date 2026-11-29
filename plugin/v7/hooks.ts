@@ -35,7 +35,7 @@ import { wireHostHook, type Supervisor } from './supervisor.js'
 import { appendT1Message, isEnterDecisionLike } from './t1-message.js'
 import {
   buildT1QueryPlan,
-  hasStrongSignal,
+  hasPreciseAnchor,
   isRecallTriggerEvent,
   recallContentFingerprint,
   scenarioForT1,
@@ -318,8 +318,9 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     const argumentsText = eventText(record?.['arguments'])
     const raw = [name, argumentsText].filter(part => part.length > 0).join('\n').slice(0, 8_000)
     if (raw.trim().length === 0) return
-    // 只有路径/错误码/带上下文标识才值得在派发前先查一次；普通成功工具不预取。
-    if (!hasStrongSignal(raw)) return
+    // 派发前预取只认精确锚点（错误码/版本/commit/ID/引用），普通路径不预取：
+    // 成功工具本来也不会因为参数里的路径召回，为一个不会用的结果先查一次库是纯浪费。
+    if (!hasPreciseAnchor(raw)) return
     // 本步已经投递过 T1（pre-step 或前一个工具结果），不再为第二个工具预取。
     const position = sessionId === undefined ? undefined : session.currentStep.get(sessionId)
     if (sessionId !== undefined && position !== undefined && session.t1Step.get(sessionId) === position.key) return

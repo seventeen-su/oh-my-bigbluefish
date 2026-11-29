@@ -1,8 +1,15 @@
 import type { Category, EntityKind, StateStatus } from '../domain/entity.js'
 import { fail, invalid } from '../domain/errors.js'
 import { extractQuerySignals, normalizeText, tokenize } from '../domain/text.js'
-import type { AbsoluteGate, FusionGate, RetrievalConfig, ScenarioConfig } from './config.js'
+import type { AbsoluteGate, FusionGate, RetrievalConfig, ScenarioConfig, StrictRecallConfig } from './config.js'
 import { RECALL_SCENARIOS, STAGE_ONE_CHANNELS } from './constants.js'
+import {
+  FACET_KINDS,
+  FACET_SOURCES,
+  extractRecallFacets,
+  requiredFacetHits,
+  type RecallFacet,
+} from './strict.js'
 import { isValidTimeZone, localDayStartDaysAgo } from './timezone.js'
 import type { ExpansionMode, RecallRequest, RecallScenario, StageOneChannel, TimeWindow } from './types.js'
 
@@ -24,8 +31,16 @@ import type { ExpansionMode, RecallRequest, RecallScenario, StageOneChannel, Tim
  * 它必须是显式参数（请求 > 编译上下文 > 配置），绝不隐式读 Node 本地时区。
  */
 
-/** 计划 schema 版本；字段不兼容变更必须升版本，`parseRetrievalPlan` 会拒绝旧版本。 */
-export const PLAN_SCHEMA = 'omb.retrieval-plan/3'
+/**
+ * 计划 schema 版本；字段不兼容变更必须升版本，`parseRetrievalPlan` 会拒绝旧版本。
+ *
+ * v4（7.4.x）新增 `strict` 切面块：v3 计划没有切面，重放时若按当前语义「猜」成严格
+ * 或宽松都会静默改变召回口径，所以 `parseRetrievalPlan` 对 v3 直接拒绝（见 `LEGACY_PLAN_SCHEMAS`）。
+ */
+export const PLAN_SCHEMA = 'omb.retrieval-plan/4'
+
+/** 兼容识别用：这些旧 schema 的计划会被明确拒绝，而不是按新语义执行。 */
+export const LEGACY_PLAN_SCHEMAS = ['omb.retrieval-plan/3'] as const
 
 /**
  * 整条召回管线的总预算（ms）：阶段一/图扩展 + 摘要/富化/事件写入都要在这个预算内。
@@ -171,6 +186,30 @@ interface PlanDeadline {
   readonly retrievalMs: number
 }
 
+/** 严格门控没有生效的原因：请求没开（T2/manual），或显式通道结构查询（T0）。 */
+export type PlanStrictReason = 'request-not-strict' | 'structural-channels'
+
+/**
+ * 计划里的严格自动召回快照。
+ *
+ * - `facets` 是编译期从本步聚焦文本提取的可审计切面；`required` 由它算出，
+ *   重放时用计划里的值，不受当前配置影响；
+ * - `settings` 是阈值快照（bigram 覆盖率等），与门控阈值同口径；
+ * - `enabled=false` 时 `reason` 说明为什么没套语义严格门（没开 / 结构查询），
+ *   不会静默改变语义。
+ */
+export interface PlanStrict {
+  readonly enabled: boolean
+  readonly reason?: PlanStrictReason
+  readonly facets: readonly RecallFacet[]
+  readonly required: number
+  readonly settings: StrictRecallConfig
+  /** 被识别为项目名并从切面里剔除的 token（审计：项目名不是相关性证据）。 */
+  readonly projectTokens: readonly string[]
+  /** 被停用词/泛词/长度规则丢弃的候选片段（有界，审计用）。 */
+  readonly dropped: readonly string[]
+}
+
 export interface RetrievalPlan {
   readonly schema: string
   readonly configVersion: string
@@ -192,6 +231,8 @@ export interface RetrievalPlan {
   readonly limit: number
   readonly budget: PlanBudget
   readonly thresholds: PlanThresholds
+  /** 严格自动召回切面快照；T1 注入为 enabled，T2/T0 为 disabled+reason。 */
+  readonly strict: PlanStrict
   readonly deadline: PlanDeadline
   /** 计划内容哈希（不含本字段）；`parseRetrievalPlan` 会重算校验。 */
   readonly hash: string
@@ -450,9 +491,45 @@ function compileFilters(request: RecallRequest): PlanFilters {
 }
 
 /**
- * `request.channels` 的显式通道限定：只允许阶段一通道，且必须非空。
- * 空数组会编译出一份“什么都不跑”的计划，属于调用方 bug，直接拒绝而不是静默返回空结果。
+ * 严格自动召回编译：只有请求显式 `strict: true` 才提取切面；显式 channels 的结构查询
+ * （T0 状态看板）保留切面审计但 `enabled=false`，因为它问的不是语义相关。
+ * 切面提取是纯函数，项目名/停用词在编译期就剔除，计划里能看到「拿什么去匹配」。
  */
+function compileStrict(
+  request: RecallRequest,
+  channels: readonly StageOneChannel[] | undefined,
+  config: RetrievalConfig,
+): PlanStrict {
+  const settings = config.strictRecall
+  if (request.strict !== true) {
+    return {
+      enabled: false,
+      reason: 'request-not-strict',
+      facets: [],
+      required: 0,
+      settings,
+      projectTokens: [],
+      dropped: [],
+    }
+  }
+  const extraction = extractRecallFacets({
+    ...(request.focus === undefined ? {} : { focus: request.focus }),
+    query: request.query,
+    ...(request.projectKey === undefined ? {} : { projectKey: request.projectKey }),
+    config: settings,
+  })
+  const enabled = channels === undefined
+  return {
+    enabled,
+    ...(enabled ? {} : { reason: 'structural-channels' as const }),
+    facets: extraction.facets,
+    required: requiredFacetHits(extraction.facets.length, settings),
+    settings,
+    projectTokens: extraction.projectTokens,
+    dropped: extraction.dropped,
+  }
+}
+
 function resolveChannels(channels: RecallRequest['channels']): readonly StageOneChannel[] | undefined {
   if (channels === undefined) return undefined
   if (channels.length === 0) fail(invalid('channels 不能是空数组'))
@@ -571,6 +648,7 @@ export function compileRetrievalPlan(request: RecallRequest, context: PlanCompil
   // 显式通道限定是“最小召回”语义：不跑图扩展，避免为 T0 状态再打一次 links/expand。
   const expand: ExpansionMode = channels === undefined ? (request.expand ?? 'both') : 'none'
   const timeZone = resolveTimeZone(request, context)
+  const strict = compileStrict(request, channels, context.config)
 
   const body: PlanBody = {
     schema: PLAN_SCHEMA,
@@ -601,6 +679,7 @@ export function compileRetrievalPlan(request: RecallRequest, context: PlanCompil
       fusionGate: scenario.gate ?? context.config.fusionGate,
       absoluteGate: context.config.absoluteGate,
     },
+    strict,
     deadline: {
       atMs: Math.floor(context.executionAnchorMs) + totalMs,
       ms: totalMs,
@@ -621,7 +700,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function parseRetrievalPlan(value: unknown): RetrievalPlan {
   if (!isRecord(value)) fail(invalid('RetrievalPlan 必须是对象'))
   if (value.schema !== PLAN_SCHEMA) {
-    fail(invalid(`RetrievalPlan schema 不匹配：期望 ${PLAN_SCHEMA}，实际 ${String(value.schema)}`))
+    // 旧 v3 计划没有 strict 切面块：按新语义执行会静默把 T1 严格召回退化成宽松召回，
+    // 所以明确拒绝并说明原因，而不是尽力兼容。
+    const legacy = (LEGACY_PLAN_SCHEMAS as readonly string[]).includes(String(value.schema))
+    fail(invalid(
+      `RetrievalPlan schema 不匹配：期望 ${PLAN_SCHEMA}，实际 ${String(value.schema)}`
+      + (legacy ? '（v3 计划没有 strict 切面块，重放会静默改口径，已拒绝；请用当前编译器重新编译）' : ''),
+    ))
   }
   for (const key of ['query', 'normalizedQuery', 'configVersion', 'hash'] as const) {
     if (typeof value[key] !== 'string') fail(invalid(`RetrievalPlan.${key} 必须是字符串`))
@@ -673,6 +758,38 @@ export function parseRetrievalPlan(value: unknown): RetrievalPlan {
   }
   if (!Number.isFinite(value.limit)) {
     fail(invalid('RetrievalPlan.limit 必须是有限数字'))
+  }
+  const strict = value.strict
+  if (!isRecord(strict)) fail(invalid('RetrievalPlan.strict 必须是对象'))
+  if (typeof strict.enabled !== 'boolean') fail(invalid('RetrievalPlan.strict.enabled 必须是布尔值'))
+  if (!Array.isArray(strict.facets)) fail(invalid('RetrievalPlan.strict.facets 必须是数组'))
+  if (!Number.isFinite(strict.required) || Number(strict.required) < 0) {
+    fail(invalid('RetrievalPlan.strict.required 必须是非负有限数字'))
+  }
+  for (const facet of strict.facets) {
+    if (!isRecord(facet)) fail(invalid('RetrievalPlan.strict.facets 的元素必须是对象'))
+    if (typeof facet.text !== 'string' || facet.text.length === 0) {
+      fail(invalid('RetrievalPlan.strict.facets[].text 必须是非空字符串'))
+    }
+    if (!(FACET_KINDS as readonly string[]).includes(String(facet.kind))) {
+      fail(invalid(`RetrievalPlan.strict.facets[].kind 非法：${String(facet.kind)}`))
+    }
+    if (!(FACET_SOURCES as readonly string[]).includes(String(facet.source))) {
+      fail(invalid(`RetrievalPlan.strict.facets[].source 非法：${String(facet.source)}`))
+    }
+    if (typeof facet.anchor !== 'boolean') fail(invalid('RetrievalPlan.strict.facets[].anchor 必须是布尔值'))
+  }
+  const settings = strict.settings
+  if (!isRecord(settings)) fail(invalid('RetrievalPlan.strict.settings 必须是对象'))
+  for (const key of ['minFacets', 'spanCoverage', 'minContentFacets', 'bigramRatio', 'minSharedChars'] as const) {
+    if (!Number.isFinite(settings[key])) fail(invalid(`RetrievalPlan.strict.settings.${key} 必须是有限数字`))
+  }
+  // enabled=true 但 facets=[] 是合法计划（查询只剩项目名/泛词）：引擎会对所有候选
+  // 返回 insufficient-aspect-coverage 空结果，而不是拒绝执行。
+  if (strict.reason !== undefined) {
+    if (strict.reason !== 'request-not-strict' && strict.reason !== 'structural-channels') {
+      fail(invalid(`RetrievalPlan.strict.reason 非法：${String(strict.reason)}`))
+    }
   }
   if (value.channels !== undefined) {
     if (!Array.isArray(value.channels) || value.channels.length === 0) {

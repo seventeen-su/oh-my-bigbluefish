@@ -14,12 +14,20 @@ import {
 import type { RetrievalConfig } from './config.js'
 import { DEFAULT_RETRIEVAL_CONFIG } from './config.js'
 import { createDeadline, runWithinDeadline, type Deadline } from './deadline.js'
-import { explainEmpty, explainFiltered, explainHit, type WhyNot } from './explain.js'
+import {
+  explainAspectRejection,
+  explainEmpty,
+  explainFiltered,
+  explainHit,
+  type StrictExplanation,
+  type WhyNot,
+} from './explain.js'
 import { collectSeeds, type ChainInfo, type SeedSet } from './expand.js'
 import { applyExpansions, fuseStageOne, sortChannels, type FusionCandidate } from './fuse.js'
 import { gateCandidates } from './gate.js'
 import { runExpansionProviders, type ExpansionRunResult } from './providers/index.js'
 import { rerankPrior, type PriorResult } from './rerank.js'
+import { assessAspects, facetLabel, type AspectAssessment } from './strict.js'
 import type {
   EmptyReason,
   ExpansionStats,
@@ -355,6 +363,13 @@ export class RecallEngine {
         + '证据不足的不进入结果。',
       )
     }
+    // 严格自动召回（T1）：计划里 enabled 才生效；T2/T0 结构查询是 disabled + reason。
+    const strict = plan.strict.enabled ? plan.strict : undefined
+    if (strict !== undefined && strict.facets.length === 0) {
+      warnings.push(
+        '严格自动召回：本步聚焦文本没有可用切面（项目名/泛词不构成相关性证据），自动召回返回空，不注入。',
+      )
+    }
 
     const timingsNow = (): RecallResult['timings'] => {
       const totalMs = performance.now() - startedAt
@@ -434,6 +449,10 @@ export class RecallEngine {
     const filters = plan.filters
     const filtered: FilteredCandidate[] = []
     const filteredReasons: WhyNot[] = []
+    // 严格自动召回：切面判定放在硬过滤之后、重排之前——先证明「值得召回」，再排序。
+    const aspectRejections: WhyNot[] = []
+    const aspectEvidence = new Map<string, AspectAssessment>()
+    let aspectBest: StrictExplanation['best']
     let filteredOut = 0
     let timeFiltered = 0
     const timeWindow = plan.time.explicit === undefined ? undefined : boundsOf(plan.time.explicit)
@@ -498,7 +517,48 @@ export class RecallEngine {
         )
         continue
       }
+      if (strict !== undefined) {
+        const assessment = assessAspects(
+          strict.facets,
+          {
+            ...(summary.title === undefined ? {} : { title: summary.title }),
+            snippet: summary.snippet,
+            ...(summary.searchText === undefined ? {} : { searchText: summary.searchText }),
+          },
+          strict.settings,
+          strict.required,
+        )
+        if (!assessment.passed) {
+          aspectRejections.push(explainAspectRejection({
+            entityId: candidate.entityId,
+            hit: assessment.matched.map(item => facetLabel(item.facet)),
+            missing: assessment.missing.map(facetLabel),
+            required: assessment.required,
+            reason: assessment.reason ?? 'below-coverage',
+          }))
+          if (aspectBest === undefined || assessment.matched.length > aspectBest.hits) {
+            aspectBest = { entityId: candidate.entityId, hits: assessment.matched.length }
+          }
+          continue
+        }
+        aspectEvidence.set(candidate.entityId, assessment)
+      }
       filtered.push({ candidate, summary })
+    }
+
+    const strictExplanation: StrictExplanation | undefined = strict === undefined || aspectRejections.length === 0
+      ? undefined
+      : {
+          required: strict.required,
+          facetCount: strict.facets.length,
+          rejected: aspectRejections,
+          ...(aspectBest === undefined ? {} : { best: aspectBest }),
+        }
+    if (strict !== undefined && aspectRejections.length > 0) {
+      warnings.push(
+        `严格自动召回按切面淘汰 ${aspectRejections.length} 条候选（需要 ${strict.required}/${strict.facets.length} 个切面，`
+        + `至少 1 个锚点或 ${strict.settings.minContentFacets} 个内容切面）：切面不足的不进入结果。`,
+      )
     }
 
     if (filtered.length === 0) {
@@ -511,6 +571,7 @@ export class RecallEngine {
         timeFiltered,
         summariesFailed: false,
         filteredReasons,
+        ...(strictExplanation === undefined ? {} : { strict: strictExplanation }),
       }))
     }
 
@@ -584,6 +645,11 @@ export class RecallEngine {
         const raw = candidate.rawByChannel.get(channel)
         if (raw !== undefined) rawScores[channel] = raw
       }
+      const aspects = aspectEvidence.get(candidate.entityId)
+      const why = explainHit({ candidate, prior: item.prior, score: item.score })
+      if (aspects !== undefined && strict !== undefined) {
+        why.push(`aspect:${aspects.matched.length}/${strict.facets.length} required=${aspects.required}`)
+      }
       return {
         entityId: candidate.entityId,
         kind: item.summary.kind,
@@ -603,12 +669,21 @@ export class RecallEngine {
         ...(item.summary.validTo === undefined ? {} : { validTo: item.summary.validTo }),
         score: item.score,
         fusedScore: candidate.fused,
-        why: explainHit({ candidate, prior: item.prior, score: item.score }),
+        why,
         channels,
         rawScores,
         chainSiblings: chainSiblingTitles(candidate.entityId, expansion.chains, titles),
         historyCount: item.summary.historyCount,
         ...(candidate.link === undefined ? {} : { expanded: true }),
+        ...(aspects === undefined
+          ? {}
+          : {
+              aspects: {
+                hit: aspects.matched.map(match => facetLabel(match.facet)),
+                missing: aspects.missing.map(facetLabel),
+                required: aspects.required,
+              },
+            }),
       }
     })
 

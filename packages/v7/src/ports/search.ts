@@ -93,6 +93,14 @@ export interface EntitySummary {
   readonly updatedAt: string
   readonly historyCount: number
   readonly score?: number
+  /**
+   * 完整检索文本（`entity_view.search_text`：写入时 tokenize 后的空格分隔词袋）。
+   *
+   * 严格自动召回用它做切面匹配，避免只看到 240 字的 `snippet` 而漏掉正文后部的
+   * 路径/错误码。**适配器应提供该字段**；缺失时严格召回回退 `title+snippet`
+   * （匹配证据会标注 `via=text` 的覆盖更窄，不会伪造命中）。
+   */
+  readonly searchText?: string
 }
 
 /**

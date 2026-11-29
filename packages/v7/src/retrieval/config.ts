@@ -92,6 +92,35 @@ const DEFAULT_ABSOLUTE_GATE: AbsoluteGate = Object.freeze({
   singleChar: 0.99,
 })
 
+/**
+ * 严格自动召回（T1 注入）的切面门控参数。T2 手动检索、T0 结构查询不启用。
+ *
+ * 设计口径（见 retrieval/strict.ts）：切面数 n 的通过门槛是
+ * `max(3, ceil(n × spanCoverage))`；n ≤ 3 时按「缺一即可」（n-1，至少 1）放宽，
+ * 且始终至少有 1 个锚点命中或 `minContentFacets` 个内容切面命中。
+ * `required` 在编译期算好写进计划，重放不受当前配置影响。
+ */
+export interface StrictRecallConfig {
+  /** 至少命中几个切面（n 足够大时生效）。 */
+  readonly minFacets: number
+  /** 切面跨度：`ceil(n × spanCoverage)`。 */
+  readonly spanCoverage: number
+  /** 没有锚点时，至少要有几个非项目内容切面命中。 */
+  readonly minContentFacets: number
+  /** 一次最多提取几个切面（5–8；多出来的按锚点优先/意图优先丢弃）。 */
+  readonly maxFacets: number
+  /** 锚点切面最多几个（其余名额给内容切面）。 */
+  readonly maxAnchors: number
+  /** CJK 短语的 bigram 覆盖率下限（部分命中时）。 */
+  readonly bigramRatio: number
+  /** CJK 长短语的连续公共子串下限（字）。 */
+  readonly minSharedChars: number
+  /** CJK 内容切面的最短长度（字）。 */
+  readonly minCjkLength: number
+  /** 拉丁内容切面的最短长度；`t1`/`v7` 这类 2 字符带数字的另算。 */
+  readonly minLatinLength: number
+}
+
 export interface RerankPriors {
   /** 分类先验：fact/clue/event 分场景取值。 */
   readonly category: Readonly<Record<Category, number>>
@@ -150,6 +179,11 @@ export interface RetrievalConfig {
   /** 融合层相对/一致性门控（全局缺省；场景可覆盖）。 */
   readonly fusionGate: FusionGate
   /**
+   * 严格自动召回的切面门控参数；只在请求显式 `strict: true`（T1 注入）且
+   * 不是显式通道结构查询时生效。
+   */
+  readonly strictRecall: StrictRecallConfig
+  /**
    * 绝对相关性门控（每个返回候选至少一条绝对证据）；`null` 显式关闭，
    * 只用于隔离相对门控的单测或调用方明确声明的结构查询。
    */
@@ -179,6 +213,23 @@ const DEFAULT_FUSION_GATE: FusionGate = Object.freeze({
   relativeFloor: 0.35,
   minChannels: 2,
   singleChannelRank: 5,
+})
+
+/**
+ * 严格自动召回缺省：5 个切面时要求 3 个命中（用户建议的 3/5），8 个切面时 4 个；
+ * 短语部分覆盖要过半 bigram 或 4 个连续字。数值来自对抗语料校准
+ * （tests/v7/integration/strict-recall.test.ts + unit/retrieval/strict.test.ts）。
+ */
+const DEFAULT_STRICT_RECALL: StrictRecallConfig = Object.freeze({
+  minFacets: 3,
+  spanCoverage: 0.5,
+  minContentFacets: 2,
+  maxFacets: 8,
+  maxAnchors: 4,
+  bigramRatio: 0.5,
+  minSharedChars: 4,
+  minCjkLength: 2,
+  minLatinLength: 3,
 })
 
 function priors(overrides: Partial<RerankPriors> = {}): RerankPriors {
@@ -211,7 +262,7 @@ function priors(overrides: Partial<RerankPriors> = {}): RerankPriors {
  * 当前项目在做什么不该因为「只出现在 state_board 的第 7 条」被丢掉。
  */
 export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = Object.freeze({
-  version: 'v7-retrieval-3',
+  version: 'v7-retrieval-4',
   rrfK: 60,
   seedLimit: 8,
   channelLimit: 50,
@@ -229,6 +280,7 @@ export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = Object.freeze({
   }),
   fusedFloor: 0.0015,
   fusionGate: DEFAULT_FUSION_GATE,
+  strictRecall: DEFAULT_STRICT_RECALL,
   absoluteGate: DEFAULT_ABSOLUTE_GATE,
   timezone: DEFAULT_TIME_ZONE,
   singleCharMaxQueryLength: 2,
@@ -345,6 +397,8 @@ export interface RetrievalConfigOverrides {
   readonly channelFloors?: Partial<Record<RecallChannel, number>>
   readonly fusedFloor?: number
   readonly fusionGate?: Partial<FusionGate>
+  /** 严格自动召回切面门控参数；只覆盖显式字段。 */
+  readonly strictRecall?: Partial<StrictRecallConfig>
   /**
    * 绝对门控覆盖：对象 = 覆盖显式字段；`null` = 关闭绝对门控。
    * 不传 = 沿用默认校准值；禁止静默用 0 关闭，必须显式写 `null`。
@@ -456,6 +510,10 @@ export function createRetrievalConfig(overrides: RetrievalConfigOverrides = {}):
     },
     fusedFloor: overrides.fusedFloor ?? DEFAULT_RETRIEVAL_CONFIG.fusedFloor,
     fusionGate,
+    strictRecall: {
+      ...DEFAULT_RETRIEVAL_CONFIG.strictRecall,
+      ...(overrides.strictRecall ?? {}),
+    },
     absoluteGate: mergeAbsoluteGate(overrides.absoluteGate),
     timezone: overrides.timezone ?? DEFAULT_RETRIEVAL_CONFIG.timezone,
     singleCharMaxQueryLength: overrides.singleCharMaxQueryLength ?? DEFAULT_RETRIEVAL_CONFIG.singleCharMaxQueryLength,
