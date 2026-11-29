@@ -33,6 +33,7 @@ export type WhyNotCode =
   | 'below-relative'
   | 'no-consensus'
   | 'no-absolute'
+  | 'insufficient-aspect-coverage'
   | 'deadline'
   | `filtered-${FilterCode}`
   | 'summaries-failed'
@@ -99,6 +100,49 @@ export function explainFiltered(code: FilterCode, entityId: string, detail?: str
   }
 }
 
+/** 严格自动召回单条淘汰证据（命中/缺失切面）；由引擎逐候选生成。 */
+export interface AspectRejectionDetail {
+  readonly entityId: string
+  readonly hit: readonly string[]
+  readonly missing: readonly string[]
+  readonly required: number
+  readonly reason: 'no-facets' | 'below-coverage' | 'no-anchor'
+}
+
+/** whyNot 行里最多展开几个切面标签，避免一条证据变成整段报告。 */
+const MAX_ASPECT_LABELS = 6
+
+function aspectLabels(values: readonly string[]): string {
+  if (values.length === 0) return '[]'
+  const shown = values.slice(0, MAX_ASPECT_LABELS).join('|')
+  return values.length > MAX_ASPECT_LABELS ? `[${shown}|…+${values.length - MAX_ASPECT_LABELS}]` : `[${shown}]`
+}
+
+/**
+ * 切面覆盖不足的 whyNot：说明这条差多少、命中了哪些、缺哪些。
+ * `no-facets` 表示查询里只剩项目名/泛词，没有任何可匹配的内容切面。
+ */
+export function explainAspectRejection(detail: AspectRejectionDetail): WhyNot {
+  return {
+    code: 'insufficient-aspect-coverage',
+    message: `insufficient-aspect-coverage entity=${detail.entityId}`
+      + ` hits=${detail.hit.length} required=${detail.required}`
+      + ` reason=${detail.reason}`
+      + ` matched=${aspectLabels(detail.hit)} missing=${aspectLabels(detail.missing)}`,
+  }
+}
+
+/** 空结果时聚合的严格门控证据：需要几个切面、总共几个、逐条淘汰原因、最接近的一条。 */
+export interface StrictExplanation {
+  readonly required: number
+  readonly facetCount: number
+  readonly rejected: readonly WhyNot[]
+  readonly best?: {
+    readonly entityId: string
+    readonly hits: number
+  }
+}
+
 function rejectionWhyNot(rejection: GateRejection): WhyNot {
   if (rejection.code === 'below-raw') {
     const channel = rejection.channel === undefined ? '' : ` channel=${rejection.channel}`
@@ -150,6 +194,11 @@ export interface EmptyExplanationInput {
   readonly summariesFailed: boolean
   /** 被过滤候选的逐条原因，由引擎用 explainFiltered 生成；空结果时并入 whyNot。 */
   readonly filteredReasons: readonly WhyNot[]
+  /**
+   * 严格自动召回的切面淘汰证据；只有 `strict=true` 的请求才有。
+   * 有它时空结果原因是 `insufficient-aspect-coverage`，不是 `filtered-out`。
+   */
+  readonly strict?: StrictExplanation
   /**
    * 后处理（摘要/富化）在总预算内没完成时的步骤名；命中无法给出可解释结果，
    * 返回 `deadline` 而不是伪装成 below-threshold/filtered-out。
@@ -210,6 +259,7 @@ export function explainWhyNot(input: EmptyExplanationInput): readonly WhyNot[] {
   if (input.summariesFailed) {
     return [{ code: 'summaries-failed', message: 'summaries-failed 实体摘要读取失败，候选无法解释' }]
   }
+  if (input.strict !== undefined && input.strict.rejected.length > 0) return input.strict.rejected
   return input.filteredReasons
 }
 
@@ -281,6 +331,21 @@ function baseEmptyReason(input: EmptyExplanationInput): EmptyReasonBase {
     return {
       code: 'summaries-failed',
       message: '候选已通过门控，但读取实体摘要失败，无法给出可解释结果。',
+    }
+  }
+  if (input.strict !== undefined && input.strict.rejected.length > 0) {
+    const { required, facetCount, rejected, best } = input.strict
+    const bestNote = best === undefined ? '' : `；最接近的是 ${best.entityId}（${best.hits} 个切面）`
+    return {
+      code: 'insufficient-aspect-coverage',
+      message: `严格自动召回：有 ${rejected.length} 条候选通过了原始分/绝对/共识门控，但没有一条命中足够切面`
+        + `（需要 ${required}${facetCount > 0 ? `/${facetCount}` : ''}${bestNote}）；为避免注入非必要记忆，本次不返回。`,
+      details: {
+        required,
+        facets: facetCount,
+        rejected: rejected.length,
+        ...(best === undefined ? {} : { bestEntityId: best.entityId, bestHits: best.hits }),
+      },
     }
   }
   return {

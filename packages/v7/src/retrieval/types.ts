@@ -71,6 +71,15 @@ export interface RecallRequest {
    * 但它们只是历史证据，不能当作当前有效；归档仍由 `includeArchived` 单独控制。
    */
   readonly includeSuperseded?: boolean
+  /**
+   * 严格自动召回：T1 自动注入必须是 `true`，T2 手动检索保持宽松（缺省 `false`）。
+   *
+   * 打开后，候选除了要过原始分/绝对/共识门控，还必须在本步聚焦文本的多个
+   * **切面**上同时命中（见 `retrieval/strict.ts`）：项目名本身不构成切面，
+   * 只有锚点（路径/错误码/版本/commit/ID/引号短语）或 ≥2 个内容切面才算证据。
+   * 显式 `channels` 的结构查询（T0 状态看板）不套语义严格门，计划里会记录原因。
+   */
+  readonly strict?: boolean
   readonly limit?: number
   readonly hops?: 1 | 2
   /** 显式时间窗；缺省时按场景的 timeWindowDays 从 now 回推。 */
@@ -112,6 +121,7 @@ export type EmptyReasonCode =
   | 'all-channels-failed'
   | 'below-threshold'
   | 'no-absolute-evidence'
+  | 'insufficient-aspect-coverage'
   | 'filtered-out'
   | 'summaries-failed'
   | 'deadline'
@@ -120,6 +130,19 @@ export interface EmptyReason {
   readonly code: EmptyReasonCode
   readonly message: string
   readonly details?: JsonValue
+}
+
+/**
+ * 严格自动召回的切面证据：为什么这条命中被保留（`hit`）或淘汰（`missing`）。
+ * 只在 `strict` 请求里出现；宽松检索不产生这个字段。
+ */
+export interface AspectEvidence {
+  /** 命中的切面标签（`anchor:path:...` / `content:content:...`）。 */
+  readonly hit: readonly string[]
+  /** 未命中的切面标签。 */
+  readonly missing: readonly string[]
+  /** 本条需要的命中数。 */
+  readonly required: number
 }
 
 export interface RecallHit {
@@ -157,6 +180,8 @@ export interface RecallHit {
   readonly historyCount: number
   /** 这条命中是否由图扩展带到结果里（阶段一直接命中为缺省）。 */
   readonly expanded?: boolean
+  /** 严格自动召回的切面证据；宽松检索缺省。 */
+  readonly aspects?: AspectEvidence
 }
 
 export interface ExpansionStats {

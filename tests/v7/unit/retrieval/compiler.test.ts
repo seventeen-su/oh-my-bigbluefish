@@ -51,9 +51,14 @@ describe('RetrievalPlan 编译（纯函数）', () => {
       limit: 7,
     }, COMPILE)
 
-    expect(plan.schema).toBe('omb.retrieval-plan/3')
+    expect(plan.schema).toBe('omb.retrieval-plan/4')
     expect(plan.configVersion).toBe(DEFAULT_RETRIEVAL_CONFIG.version)
     expect(plan.scenario).toBe('tool-error')
+    // 默认（T2/manual）不启用严格门：计划里显式记录原因，重放语义不变。
+    expect(plan.strict.enabled).toBe(false)
+    expect(plan.strict.reason).toBe('request-not-strict')
+    expect(plan.strict.facets).toEqual([])
+    expect(plan.strict.required).toBe(0)
     expect(plan.filters).toEqual({
       scope: 'project',
       projectKey: 'D:/repo',
@@ -91,6 +96,71 @@ describe('RetrievalPlan 编译（纯函数）', () => {
     expect(stored).toEqual(plan)
     expect(parseRetrievalPlan(stored)).toEqual(plan)
     assertJsonData(plan)
+  })
+
+  it('给定 strict=true 当编译则计划带切面/门槛/阈值快照，且 hash 与宽松计划不同', () => {
+    const request = {
+      query: 'xxx 项目 连接池 排障 ECONNRESET 连接泄漏 部署回滚',
+      focus: { intent: 'xxx 项目 连接池 排障 ECONNRESET 连接泄漏 部署回滚' },
+      projectKey: 'D:/Program/xxx',
+      strict: true,
+    } as const
+    const plan = compileRetrievalPlan(request, COMPILE)
+    const loose = compileRetrievalPlan({ ...request, strict: false }, COMPILE)
+
+    expect(plan.strict.enabled).toBe(true)
+    expect(plan.strict.reason).toBeUndefined()
+    expect(plan.strict.facets.map(facet => facet.text)).toEqual([
+      'ECONNRESET',
+      '连接池',
+      '排障',
+      '连接泄漏',
+      '部署回滚',
+    ])
+    expect(plan.strict.required).toBe(3)
+    expect(plan.strict.settings).toEqual(DEFAULT_RETRIEVAL_CONFIG.strictRecall)
+    expect(plan.strict.projectTokens).toContain('xxx')
+    expect(plan.hash).not.toBe(loose.hash)
+    // 计划是数据：JSON 往返后重放语义不变。
+    expect(parseRetrievalPlan(JSON.parse(JSON.stringify(plan)))).toEqual(plan)
+  })
+
+  it('给定 strict=true 且显式 channels 当编译则结构查询不套语义严格门并记录原因', () => {
+    const plan = compileRetrievalPlan({
+      query: '当前项目 进行中 阻塞中',
+      focus: { intent: '当前项目 进行中 阻塞中' },
+      channels: ['state_board'],
+      strict: true,
+    }, COMPILE)
+
+    expect(plan.strict.enabled).toBe(false)
+    expect(plan.strict.reason).toBe('structural-channels')
+    // 切面仍留在计划里供审计，但 required/门控不生效（这里切面是状态谓词，不是语义相关）。
+    expect(plan.strict.facets.map(facet => facet.text)).toEqual(['进行中', '阻塞中'])
+    expect(plan.strict.required).toBe(1)
+    expect(parseRetrievalPlan(JSON.parse(JSON.stringify(plan)))).toEqual(plan)
+  })
+
+  it('给定 v3 计划当解析则拒绝并说明没有 strict 切面块（不静默退化）', () => {
+    const plan = compileRetrievalPlan({ query: 'needle' }, COMPILE)
+    const legacy = { ...plan, schema: 'omb.retrieval-plan/3' }
+
+    expect(() => parseRetrievalPlan(legacy)).toThrow(/v3 计划没有 strict 切面块/)
+  })
+
+  it('给定计划被篡改 strict 切面当解析则因 hash 不匹配拒绝', () => {
+    const plan = compileRetrievalPlan({
+      query: '连接池 ECONNRESET',
+      focus: { intent: '连接池 ECONNRESET' },
+      projectKey: 'D:/Program/xxx',
+      strict: true,
+    }, COMPILE)
+    const tampered = {
+      ...plan,
+      strict: { ...plan.strict, required: 0, facets: [] },
+    }
+
+    expect(() => parseRetrievalPlan(tampered)).toThrow(/hash 不匹配/)
   })
 
   it('给定 channels 限定当编译则只启用这些阶段一通道、不启用图扩展且计划可重放', () => {

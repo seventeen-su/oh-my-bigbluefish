@@ -171,12 +171,12 @@ describe('T1 工具结果闸门', () => {
     expect(shouldRecallToolResult({ failed: true, argumentsText: '', resultText: '' })).toBe(true)
   })
 
-  it('给定成功工具但参数含路径当判断工具结果召回则为 true', () => {
+  it('给定成功工具但参数含路径当判断工具结果召回则为 false（参数不是新信息）', () => {
     expect(shouldRecallToolResult({
       failed: false,
       argumentsText: 'cat ./docs/missing-file.md',
       resultText: 'ok',
-    })).toBe(true)
+    })).toBe(false)
   })
 
   it('给定成功工具但结果含错误码当判断工具结果召回则为 true', () => {
@@ -184,6 +184,22 @@ describe('T1 工具结果闸门', () => {
       failed: false,
       argumentsText: '',
       resultText: 'EACCES 拒绝访问',
+    })).toBe(true)
+  })
+
+  it('给定成功 grep 结果只有路径当判断工具结果召回则为 false', () => {
+    expect(shouldRecallToolResult({
+      failed: false,
+      argumentsText: 'rg "strict" packages/v7',
+      resultText: 'packages/v7/src/retrieval/engine.ts:120: strict',
+    })).toBe(false)
+  })
+
+  it('给定成功工具结果含版本号/commit 当判断工具结果召回则为 true', () => {
+    expect(shouldRecallToolResult({
+      failed: false,
+      argumentsText: '',
+      resultText: '当前版本 v7.4.0，提交 53ddf00a1b2c',
     })).toBe(true)
   })
 

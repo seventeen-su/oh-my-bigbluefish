@@ -852,7 +852,7 @@ describe('v7 plugin entry', () => {
     dispose()
   })
 
-  it('工具调用前启动预取，成功后复用而不等结果查询', async () => {
+  it('工具调用前对精确锚点预取，成功后复用而不等结果查询', async () => {
     const host = fakeHost()
     const dispose = apply(host.ctx, {
       databaseUrl: TEST_DATABASE_URL,
@@ -865,7 +865,7 @@ describe('v7 plugin entry', () => {
       kind: 'memory',
       category: 'fact',
       scope: 'project',
-      attrs: { title: '工具预取命中记忆', body: '调用前预取', tools: ['bash'] },
+      attrs: { title: '工具预取命中记忆 docs/spec.md', body: 'v7.4.0 预取 docs/spec.md 的处理方式', tools: ['bash'] },
     }, exec)
     expect(remembered?.ok).toBe(true)
 
@@ -876,14 +876,15 @@ describe('v7 plugin entry', () => {
     const toolExec = {
       callId: 'call-prefetch-1',
       name: 'bash',
-      // 成功工具只在参数含路径/错误码/上下文标识时才预取并注入；普通调用不再召回。
-      arguments: { command: 'cat ./docs/spec.md 工具预取命中记忆' },
+      // 预取只认精确锚点（版本/错误码/commit/ID），普通命令与裸路径不预取。
+      // 这里用版本号而不是 ENOENT：ENOENT 在结果里会被 toolFailed 判成失败工具。
+      arguments: { command: 'cat ./docs/spec.md v7.4.0' },
       agent: { session: { id: 'tool-prefetch-session', header: { cwd: PROJECT } } },
     }
     await expect(preExecute?.(toolExec, async () => ({ kind: 'allow' }))).resolves.toEqual({ kind: 'allow' })
     const decision = await postExecute?.(
       toolExec,
-      { isError: false, content: [{ type: 'text', text: '无关输出' }] },
+      { isError: false, content: [{ type: 'text', text: '已处理 v7.4.0 ./docs/spec.md' }] },
       async () => ({ kind: 'accept' }),
     ) as { additionalContexts?: { content?: { text?: string }[] }[] } | undefined
     const injected = decision?.additionalContexts?.[0]?.content?.[0]?.text ?? ''
@@ -2241,7 +2242,7 @@ describe('v7 plugin entry', () => {
       kind: 'memory',
       category: 'fact',
       scope: 'project',
-      attrs: { title: '工具失败聚焦探针', body: 'ENOENT 处理方式' },
+      attrs: { title: '工具失败聚焦探针', body: 'ENOENT 无法打开 ./docs/missing.md 时检查文件是否存在', error: 'ENOENT' },
     }, { agent: { session } })
     expect(remembered?.ok).toBe(true)
 

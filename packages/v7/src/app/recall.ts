@@ -111,6 +111,9 @@ export class RecallService {
     const request: RecallRequest = {
       query: input.query,
       scenario: recallScenarioForQuery(input.query),
+      // T2 是模型主动检索：宽松语义（相对/绝对门控照旧），不套 T1 的多切面严格门；
+      // 显式 false 让计划审计能区分「手动检索」与「自动注入」。
+      strict: false,
       ...(input.scope !== undefined ? { scope: input.scope } : {}),
       ...(projectKey !== undefined ? { projectKey } : {}),
       ...(input.category !== undefined ? { category: input.category } : {}),

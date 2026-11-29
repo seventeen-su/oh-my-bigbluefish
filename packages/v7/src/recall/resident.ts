@@ -964,6 +964,9 @@ export async function buildEventRecallText(
     query: auditQuery,
     scenario,
     ...(focus === undefined ? {} : { focus }),
+    // T1 是**自动注入**：没有用户在场确认，必须走严格多切面召回（项目名/同词语义不算
+    // 相关性证据）。T2 的 omb_recall 手动检索保持宽松，见 app/recall.ts。
+    strict: true,
     // 不强制 scope='project'（RET-03）：T1 要同时看到全局偏好/事实与当前项目。
     // state_board 通道在没有显式 scope 时仍按 projectKey 收窄，不会跨项目串状态。
     ...(projectKey !== undefined ? { projectKey } : {}),

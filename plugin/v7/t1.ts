@@ -14,6 +14,12 @@
  * - pre-step 的查询拆成 fulltext（精确信号）与 vector（自然语言意图），
  *   不再把最近两轮 + 工具输出 + 标识符拼成一个大 blob。检索 API 目前只接受
  *   单 query，所以 `query` 是聚焦字段的兼容回退，而不是历史上下文。
+ *
+ * 7.4.x 再收紧：
+ * - **成功工具**只有在结果里出现精确锚点（错误码/版本/commit/ID/显式引用）时才召回；
+ *   参数里的路径不算新信息，普通成功工具不再触发（否则每次读文件都查一次库）；
+ * - 派发前预取同样只认精确锚点；
+ * - 召回结果还要过检索层的多切面严格门（retrieval/strict.ts），这里只决定「要不要查」。
  */
 import { createHash } from 'node:crypto'
 import { extractQuerySignals } from '../../packages/v7/src/domain/text.js'
@@ -141,6 +147,39 @@ export function hasStrongSignal(text: string): boolean {
   if (signals.paths.length > 0 || pathTokens(text).length > 0) return true
   if (signals.errorCodes.some(code => isErrorCode(text, code))) return true
   return signals.identifiers.some(identifier => isContextualIdentifier(text, identifier))
+}
+
+/** 显式引号（反引号/中文引号）里的内容：用户明确指向的一段文本。 */
+const QUOTED_ANCHOR = /`([^`]{2,80})`|“([^”]{2,80})”/g
+/** 版本号：`7.4.0` / `v7.4.0-rc.1` 是精确事实。 */
+const VERSION_ANCHOR = /\bv?\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?\b/gi
+/** commit：≥7 位十六进制且至少一个数字，避免把 `defaced` 这类纯字母词当哈希。 */
+const COMMIT_ANCHOR = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi
+
+/**
+ * 只认**精确锚点**：错误码、版本号、commit、OMB/Timeline ID、带引号/命名空间标识。
+ *
+ * 与 `hasStrongSignal` 的区别：普通路径/文件名不算。工具成功读一个文件时参数里
+ * 总有路径，但那是「要读什么」而不是「读到了什么」；用它触发 T1 会让每一次文件
+ * 操作都查一次库（用户反馈的 90% 不必要召回）。成功工具只在结果里出现锚点时召回，
+ * 失败工具仍由 isError/失败特征触发，不因收紧而漏掉真实报错。
+ */
+export function hasPreciseAnchor(text: string): boolean {
+  if (text.trim().length === 0) return false
+  const signals = extractQuerySignals(text)
+  if (signals.errorCodes.some(code => isErrorCode(text, code))) return true
+  if (signals.identifiers.some(identifier => isContextualIdentifier(text, identifier))) return true
+  for (const match of text.matchAll(QUOTED_ANCHOR)) {
+    const value = match[1] ?? match[2] ?? ''
+    if (value.trim().length >= 2) return true
+  }
+  for (const match of text.matchAll(VERSION_ANCHOR)) {
+    if (match[0].length >= 4) return true
+  }
+  for (const match of text.matchAll(COMMIT_ANCHOR)) {
+    if (match[0].length >= 7) return true
+  }
+  return false
 }
 
 /**
@@ -324,10 +363,17 @@ export interface ToolResultGateInput {
   readonly resultText: string
 }
 
-/** 工具结果只在失败或参数/结果带强信号时召回；普通成功工具不召回。 */
+/**
+ * 工具结果闸门：失败必召回；成功工具只在**结果**里出现精确锚点时召回。
+ *
+ * 7.4.x 收紧：`argumentsText` 不再参与判定。参数里的路径只说明「这次要读哪个文件」，
+ * 不是新信息；用它触发会让每次读文件都查一次库。真正的报错、错误码、版本、commit、
+ * ID、显式引用仍能从结果里触发召回，所以不是靠放弃覆盖换安静。
+ */
 export function shouldRecallToolResult(input: ToolResultGateInput): boolean {
   if (input.failed) return true
-  return hasStrongSignal(input.argumentsText) || hasStrongSignal(input.resultText)
+  if (input.resultText.trim().length === 0) return false
+  return hasPreciseAnchor(input.resultText)
 }
 
 /**
