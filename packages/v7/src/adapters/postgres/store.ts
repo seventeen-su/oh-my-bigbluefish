@@ -663,6 +663,8 @@ export class PostgresStore implements Store {
           ...(row.status !== null ? { status: row.status } : {}),
           scope: row.scope === 'global' ? { kind: 'global' as const } : { kind: 'project' as const, projectKey: row.project_key },
           snippet: row.snippet,
+          // 严格召回需要完整 search_text 做切面覆盖；snippet 只覆盖前 240 字。
+          ...(row.search_text.length === 0 ? {} : { searchText: row.search_text }),
           archived: row.archived_at !== null,
           isCurrent: row.is_current,
           lifecycle: row.lifecycle,

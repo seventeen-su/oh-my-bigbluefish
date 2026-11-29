@@ -100,6 +100,11 @@ export interface ResidentBuildOptions {
   readonly taskId?: string
   readonly preferenceLimit?: number
   readonly stateLimit?: number
+  /**
+   * 本轮不注入的实体（记录会话冷却窗）。必须在装配前过滤，不能等到 receipt 之后：
+   * 否则文本里已经出现、receipt 却记为未注入，证据会自相矛盾。
+   */
+  readonly excludeEntityIds?: ReadonlySet<string>
 }
 
 /**
@@ -716,6 +721,11 @@ export async function buildResident(
     Math.min(RESIDENT_STATE_MAX, options.stateLimit ?? budgetDerivedLimit(budgetTokens, RESIDENT_STATE_MAX)),
   )
   const taskId = options.taskId?.trim()
+  const excluded = options.excludeEntityIds ?? new Set<string>()
+  const visible = <T extends { readonly entityId: string }>(items: readonly T[]): T[] =>
+    excluded.size === 0 ? [...items] : items.filter(item => !excluded.has(item.entityId))
+  const visibleSummaries = (items: readonly EntitySummary[]): EntitySummary[] =>
+    excluded.size === 0 ? [...items] : items.filter(item => !excluded.has(item.id))
   const toolHint: ResidentCandidate = {
     name: 'tool-hint',
     text: '需要细节用 omb_recall；长期结论用 omb_remember；状态更新用 omb_update。',
@@ -751,13 +761,13 @@ export async function buildResident(
   if (boardOutcome?.snapshot !== undefined && staleReason === undefined) {
     usedBoards = true
     const preferenceCandidate = compactBoardSummaries(
-      boardOutcome.snapshot.preference,
+      visible(boardOutcome.snapshot.preference),
       '偏好：',
       preferenceLimit,
       budgetTokens,
     )
     const stateCandidate = compactBoardStates(
-      boardOutcome.snapshot.state,
+      visible(boardOutcome.snapshot.state),
       '当前状态：',
       stateLimit,
       budgetTokens,
@@ -791,8 +801,11 @@ export async function buildResident(
       stats === undefined ? Promise.resolve(undefined) : stats().catch(() => undefined),
     ])
     recalledStates = states
+    const indexForResident = index === undefined || index.recentStates === undefined
+      ? index
+      : { ...index, recentStates: index.recentStates.filter(item => !excluded.has(item.id)) }
     // 状态按当前任务/最近状态筛选：写模型路径同样要排除其它任务的旧状态。
-    const stateHits = states?.hits ?? []
+    const stateHits = visible((states?.hits ?? []).map(hit => ({ ...hit, entityId: hit.entityId })))
     const stateById = new Map(stateHits.map(hit => [hit.entityId, hit]))
     const selectedStates = selectCurrentTaskItems(
       stateHits.map(hit => ({
@@ -811,9 +824,9 @@ export async function buildResident(
     candidates = [
       ...(preferenceItems === undefined
         ? []
-        : [compactSummaries(preferenceItems, '偏好：', preferenceLimit, budgetTokens)]),
+        : [compactSummaries(visibleSummaries(preferenceItems), '偏好：', preferenceLimit, budgetTokens)]),
       compactHits(selectedStates, '当前状态：', stateLimit, budgetTokens),
-      ...indexCandidates(index),
+      ...indexCandidates(indexForResident),
       toolHint,
     ]
       .filter((candidate): candidate is ResidentCandidate => candidate !== undefined)
@@ -1105,3 +1118,4 @@ function compact(
   }
   return entries
 }
+
