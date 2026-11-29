@@ -138,9 +138,9 @@ describe('registerSkills', () => {
     expect(observation.complete).toBe(true)
     expect(observation.candidates.map(candidate => candidate.name)).toEqual([...OMB_SKILL_NAMES])
     expect(observation.candidates.map(candidate => candidate.description)).toEqual([
-      '需要长期记住、去重、归档或组织事实/线索/事件时用；单库属性化记忆的写入规则。',
-      '用户提到上次/之前/原来，或需要旧结论、项目状态、错误签名、相关链接时用；检索与展开规则。',
-      '任务开始/推进/阻塞/完成，或需要状态机历史与链接时用；状态、归档与历史规则。',
+      '任务开始/推进/收尾时主动记录问题、过程、结论、偏好或项目事实；需要去重、归档或组织思维链时用。',
+      '任务涉及过去决定、旧结论、项目状态、错误签名、相关链接，或用户说上次/之前/原来时用；检索与展开规则。',
+      '任务开始/推进/阻塞/完成，或需要状态机、历史版本、建链顺序时用；状态、归档与历史规则。',
       '需要查看/回滚后台巩固、合并冲突、清理低显著度记忆、核对证据来源时用；巩固调度、幂等与证据规则。',
     ])
     for (const candidate of observation.candidates) {
@@ -316,6 +316,11 @@ describe('skills 说明与实现一致', () => {
     expect(memory).toContain('userConfirmed')
     expect(memory).toContain('同一工具调用')
     expect(memory).toContain('retracted')
+    expect(memory).toContain('先判断形状')
+    expect(memory).toContain('问题、尝试/失败过程、结论')
+    const recall = contents.get('omb-recall')?.content ?? ''
+    expect(recall).toContain('最低相关度')
+    expect(recall).toContain('至少 3 个内容切面')
     const consolidate = contents.get('omb-consolidate')?.content ?? ''
     expect(consolidate).toContain('不是全表扫描周期')
     expect(consolidate).toContain('utilityConfidence')

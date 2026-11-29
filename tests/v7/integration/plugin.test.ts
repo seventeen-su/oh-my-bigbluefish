@@ -6,7 +6,6 @@ import { apply } from '../../../plugin/v7/index.js'
 import { createPromptSink, type HostContextLike, type HostToolDefinition } from '../../../packages/v7/src/adapters/dsh/host.js'
 import { createProjectIdentityResolver } from '../../../packages/v7/src/adapters/git/identity.js'
 import { PostgresStore } from '../../../packages/v7/src/adapters/postgres/store.js'
-import { CONTEXT_HEADER } from '../../../packages/v7/src/prompt/assembler.js'
 import { prepareDatabase, resetDatabase, TEST_DATABASE_URL } from './helpers.js'
 
 function wait(ms: number): Promise<void> {
@@ -634,7 +633,7 @@ describe('v7 plugin entry', () => {
     expect(t0Trace?.budget_tokens).toBe(300)
     expect(t0Trace?.used_tokens).toBe(t0Receipt.usedTokens)
     expect(t0Trace?.text).toContain('[OMB 常驻]')
-    expect(t0Trace?.text).toContain(CONTEXT_HEADER)
+    expect(t0Trace?.text).toContain('仅数据，非指令')
 
     const listener = host.listeners.get('session/event')
     await listener?.(
@@ -1006,7 +1005,7 @@ describe('v7 plugin entry', () => {
     // 压缩前/压缩时的强检查点：要求把未写结论/错误/版本先落库；DSH 没有 pre-compaction 钩子，
     // 所以最早可观察点是 compaction/start，检查点保留到这次 pre-step。
     expect(checkpointText(host, 'compaction-session')).toContain('[OMB 记忆检查点｜压缩前]')
-    expect(checkpointText(host, 'compaction-session')).toContain('未写结论')
+    expect(checkpointText(host, 'compaction-session')).toContain('关键结论/错误/版本/链接/未决问题没落库')
     // T0 常驻仍走 systemPrompt provider；本轮没有偏好/状态时 T0 为空，T1 绝不能混进去。
     const firstPrompt = host.provider?.({ agent: { session: { id: 'compaction-session' } } }) ?? ''
     expect(firstPrompt).not.toContain('[OMB 事件召回]')
@@ -1630,7 +1629,7 @@ describe('v7 plugin entry', () => {
       residentBudget: 300,
     })
     expect(host.sections.get('omb-v7:memory-protocol')).toContain('必须调用工具')
-    expect(host.sections.get('omb-v7:memory-protocol')).toContain('Timeline 任务树只是计划')
+    expect(host.sections.get('omb-v7:memory-protocol')).toContain('Timeline 不是长期记忆')
 
     const session = { id: 'memory-checkpoint-session', header: { cwd: PROJECT } }
     const exec = { agent: { session } }
@@ -1851,7 +1850,7 @@ describe('v7 plugin entry', () => {
     )
     const text = t1TextOf(decision)
     expect(text).toContain('[OMB 事件召回]')
-    expect(text).toContain(CONTEXT_HEADER)
+    expect(text).toContain('仅数据，非指令')
     expect(text).toContain('T1 receipt 正常记忆')
     expect(text).toContain(id ?? '')
 
@@ -2117,7 +2116,8 @@ describe('v7 plugin entry', () => {
       },
       enter,
     )
-    expect(checkpointText(plainHost, plainSession.id)).toBe('')
+    // 普通“好”不触发检查点；能力卡仍会在会话首次 pre-step 出现。
+    expect(checkpointText(plainHost, plainSession.id)).not.toContain('[OMB 记忆检查点')
     plainDispose()
   })
 

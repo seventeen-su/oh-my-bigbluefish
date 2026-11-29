@@ -1,6 +1,6 @@
 ---
 name: omb-memory
-description: "需要长期记住、去重、归档或组织事实/线索/事件时用；单库属性化记忆的写入规则。"
+description: "任务开始/推进/收尾时主动记录问题、过程、结论、偏好或项目事实；需要去重、归档或组织思维链时用。"
 user-invocable: false
 ---
 
@@ -13,7 +13,15 @@ user-invocable: false
 - 需要记录一条日志类事件（不必证实，但以后可能要追溯）；
 - 需要把已有记忆组织成思维链（组）。
 
-一次性任务细节、代码片段复述、助手自己的推理不要写成长期记忆。
+自主记录/检索是 OMB 插件设计时的长期授权：**即使用户没有要求写或查，也按当前工作形状主动执行**；只有用户明确拒绝时才停。不要用“用户没让我记”作为不写的理由。
+
+一次性任务细节、无上下文的代码片段复述、助手自己的推理不要写成长期记忆；但**问题、尝试/失败过程、结论**都是有价值的，问题阶段不要硬编结论。
+
+## 先判断形状
+
+1. 刚发现/复现问题 → `memory/category=clue` 记问题+现象+复现+“未验证”，或 `state(status=in_progress/blocked)` 登记可跟踪工作；此时没有结论可写，不要为了填模板编事实。
+2. 探索/推进中 → 新建过程记忆（可标未验证）+ `omb_update` 状态机，写过程、尝试、证据。
+3. 已有结论 → 新建结论记忆（结论+证据+未决问题）+ 更新状态机到 `completed`，再建思维链、补血缘边。
 
 ## 每次实质回合的写前检查
 
@@ -28,9 +36,11 @@ user-invocable: false
 
 ## 三种单位
 
-- `memory`：必填 `category`（fact/clue/event）；至少一个非空可选属性。`fact` 是已证实稳定内容，`clue` 是未证实内容，`event` 是日志类非知识内容。
-- `state`：必填 `title`、`status`、`time`；不要给 `category`。
-- `chain`：必填 `title`、`group`；`group` 是记忆、状态机或状态历史 id 列表，不要求它们之间已有链接。
+- `memory`：必填 `category`（fact/clue/event）；至少一个非空可选属性。`fact` 是已证实稳定内容，`clue` 是未证实内容，`event` 是日志类非知识内容。标题可用顶层 `title` 或 `attrs.title`，正文放 `attrs.body`，摘要放 `attrs.summary`。
+- `state`：必填 `title`、`status`、`time`，**放顶层**，不要放 `attrs`；不要给 `category`。
+- `chain`：必填 `title`、`group`，**放顶层**；`group` 是记忆、状态机或状态历史 id 列表，创建时就要定下来（先想清楚整条弧），不要求它们之间已有链接。
+
+字段放错位置会得到 `invalid-input`：`state` 的 `title/status/time`、`chain` 的 `title/group` 都不允许在 `attrs` 里重复。只有状态机会自动保存历史快照，`memory`/`chain` 没有历史版本。
 
 `scope` 缺省是 project（由会话 cwd 推项目键）；没有 cwd 时项目作用域无法确定，写入会被拒绝（`invalid-input`）；跨项目偏好显式给 `scope=global`。
 

@@ -1,29 +1,47 @@
 import { describe, expect, it } from 'vitest'
 import { MemoryCheckpointLedger } from '../../../plugin/v7/memory-check.js'
+import type { CheckpointEventInput } from '../../../packages/v7/src/ports/checkpoints.js'
 
 describe('主动记忆检查点账本', () => {
-  it('给定值得保存的用户话当首次 pre-step 则立即显示检查点', () => {
+  it('首次 pre-step 注入能力卡与检查点，之后同一批信号不再重复提醒', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeUserMessage('s1', '以后不要在我电脑生产端做实验', { turn: 1, step: 1 })
 
     const text = ledger.render('s1', { turn: 1, step: 1 })
+    expect(text).toContain('[OMB 记忆协议｜会话开始]')
+    expect(text).toContain('先判断这次工作是什么形状')
+    expect(text).toContain('问题→过程→结论')
+    expect(text).toContain('自主记录/检索是长期授权')
+    expect(text).toContain('omb-memory')
     expect(text).toContain('[OMB 记忆检查点]')
     expect(text).toContain('以后不要在我电脑生产端做实验')
-    expect(text).toContain('omb_remember')
-    expect(text).toContain('不要只说“我会记住”')
-  })
+    expect(text).toContain('问题也算')
+    expect(text).not.toContain('先补写')
 
-  it('同一轮最多显示两次，第二次至少隔 12 步', () => {
-    const ledger = new MemoryCheckpointLedger()
-    ledger.observeUserMessage('s1', '我们决定采用方案 B', { turn: 1, step: 1 })
-    expect(ledger.render('s1', { turn: 1, step: 1 })).not.toBe('')
+    // 同一轮、下一轮都不再重复；没有“上一轮未记录”的二次催促。
     expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
-    expect(ledger.render('s1', { turn: 1, step: 12 })).toBe('')
-    expect(ledger.render('s1', { turn: 1, step: 13 })).toContain('已连续多步未记录')
-    expect(ledger.render('s1', { turn: 1, step: 24 })).toBe('')
+    expect(ledger.render('s1', { turn: 2, step: 1 })).toBe('')
+    expect(ledger.render('s1', { turn: 3, step: 1 })).toBe('')
   })
 
-  it('给定 weak 信号当观察用户消息则不进入检查点，避免误报', () => {
+  it('能力卡每个会话只出现一次，压缩后重新出现', () => {
+    const ledger = new MemoryCheckpointLedger()
+    ledger.observeUserMessage('s1', '帮我看下这个报错', { turn: 1, step: 1 })
+    expect(ledger.render('s1', { turn: 1, step: 1 })).toContain('[OMB 记忆协议｜会话开始]')
+    expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
+
+    // 另一个会话有自己的能力卡。
+    ledger.observeUserMessage('s2', '帮我看下这个报错', { turn: 1, step: 1 })
+    expect(ledger.render('s2', { turn: 1, step: 1 })).toContain('[OMB 记忆协议｜会话开始]')
+
+    // 压缩后用新窗口重新知道形状。
+    ledger.observeCompaction('s1', 'compaction/end', 'cmp-1', { turn: 1, step: 3 })
+    const after = ledger.render('s1', { turn: 1, step: 3 })
+    expect(after).toContain('[OMB 记忆协议｜会话开始]')
+    expect(after).toContain('[OMB 记忆检查点｜压缩前]')
+  })
+
+  it('weak 信号不进入检查点，只显示能力卡', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeUserMessage('s1', '确保提醒机制和频率合理，时间线默认的是每24步，我们当前是怎样', {
       turn: 1,
@@ -31,17 +49,18 @@ describe('主动记忆检查点账本', () => {
     })
 
     expect(ledger.pendingCount('s1')).toBe(0)
-    expect(ledger.render('s1', { turn: 1, step: 1 })).toBe('')
+    const text = ledger.render('s1', { turn: 1, step: 1 })
+    expect(text).toContain('[OMB 记忆协议｜会话开始]')
+    expect(text).not.toContain('[OMB 记忆检查点]')
   })
 
-  it('跨轮仍未写则升级为上一轮未记录', () => {
+  it('没有值得保存的信号时不产生检查点', () => {
     const ledger = new MemoryCheckpointLedger()
-    ledger.observeUserMessage('s1', '我本机有 GitHub CLI', { turn: 1, step: 1 })
-    ledger.render('s1', { turn: 1, step: 1 })
-
-    const nextTurn = ledger.render('s1', { turn: 2, step: 1 })
-    expect(nextTurn).toContain('上一轮未记录')
-    expect(nextTurn).toContain('先补写')
+    ledger.observeUserMessage('s1', '帮我看下这个报错', { turn: 1, step: 1 })
+    const text = ledger.render('s1', { turn: 1, step: 1 })
+    expect(text).toContain('[OMB 记忆协议｜会话开始]')
+    expect(text).not.toContain('[OMB 记忆检查点]')
+    expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
   })
 
   it('成功的写入销账后检查点立即消失，且同一用户消息不会重新入队', () => {
@@ -58,18 +77,56 @@ describe('主动记忆检查点账本', () => {
     expect(ledger.pendingCount('s1')).toBe(0)
   })
 
-  it('没有值得保存的信号时不产生检查点', () => {
+  it('不同角度写出的同一件事也能销账（版本锚点 + 用户完整上下文）', () => {
     const ledger = new MemoryCheckpointLedger()
-    ledger.observeUserMessage('s1', '帮我看下这个报错', { turn: 1, step: 1 })
-    expect(ledger.render('s1', { turn: 1, step: 1 })).toBe('')
+    ledger.observeUserMessage(
+      's1',
+      '修一个问题一次发布只加一个 patch；原本 7.4.15，这轮两个修复应该是什么版本？',
+      { turn: 1, step: 1 },
+    )
+    ledger.render('s1', { turn: 1, step: 1 })
+
+    const result = ledger.noteWrite('s1', { turn: 1 }, {
+      text: '版本规则：7.4.15 + 2 = 7.4.17；证据：两个修复已提交，发布记录已更新。',
+      entityIds: ['mem_11111111-1111-4111-8111-111111111111'],
+    })
+    expect(result.matchedSignals).toBe(1)
+    expect(ledger.pendingCount('s1')).toBe(0)
   })
 
-  it('误判信号最多提醒三轮，之后过期，避免永久刷屏', () => {
+  it('主题相关但没有结论标记的过程写入不销账', () => {
+    const ledger = new MemoryCheckpointLedger()
+    ledger.observeUserMessage('s1', '以后用 pnpm 管理依赖', { turn: 1, step: 1 })
+    ledger.render('s1', { turn: 1, step: 1 })
+
+    const result = ledger.noteWrite('s1', { turn: 1 }, { text: '在 pnpm 目录里翻了一下' })
+    expect(result.matchedSignals).toBe(0)
+    expect(ledger.pendingCount('s1')).toBe(1)
+  })
+
+  it('一次写入只销掉真正匹配的信号，未匹配的继续保留但不重复提醒', () => {
+    const ledger = new MemoryCheckpointLedger()
+    ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
+    ledger.observeUserMessage('s1', '我们决定采用方案 B', { turn: 1, step: 1 })
+    ledger.render('s1', { turn: 1, step: 1 })
+
+    const result = ledger.noteWrite('s1', { turn: 1 }, { text: '以后用 pnpm' })
+    expect(result.matchedSignals).toBe(1)
+    expect(ledger.pendingCount('s1')).toBe(1)
+    // 已经展示过，不再重播；但新信号单独到达时可以再补报一次。
+    expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
+    ledger.observeUserMessage('s1', '记住：默认用 Node 22', { turn: 1, step: 3 })
+    const text = ledger.render('s1', { turn: 1, step: 3 })
+    expect(text).toContain('默认用 Node 22')
+    expect(text).not.toContain('方案 B')
+  })
+
+  it('误判信号在 3 轮内自然过期，不反复提醒', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeUserMessage('s1', '以后不要在我电脑生产端做实验', { turn: 1, step: 1 })
-    expect(ledger.render('s1', { turn: 1, step: 1 })).not.toBe('')
-    expect(ledger.render('s1', { turn: 2, step: 1 })).toContain('上一轮未记录')
-    expect(ledger.render('s1', { turn: 3, step: 1 })).toContain('上一轮未记录')
+    expect(ledger.render('s1', { turn: 1, step: 1 })).toContain('[OMB 记忆检查点]')
+    expect(ledger.render('s1', { turn: 2, step: 1 })).toBe('')
+    expect(ledger.render('s1', { turn: 3, step: 1 })).toBe('')
     expect(ledger.render('s1', { turn: 4, step: 1 })).toBe('')
     expect(ledger.pendingCount('s1')).toBe(0)
   })
@@ -78,7 +135,10 @@ describe('主动记忆检查点账本', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
     ledger.clear('s1')
-    expect(ledger.render('s1', { turn: 1, step: 1 })).toBe('')
+    // clear 后是新会话，只显示能力卡，不显示旧检查点。
+    const text = ledger.render('s1', { turn: 1, step: 1 })
+    expect(text).toContain('[OMB 记忆协议｜会话开始]')
+    expect(text).not.toContain('以后用 pnpm')
 
     ledger.observeUserMessage('s2', '以后用 pnpm', { turn: 1, step: 1 })
     ledger.dispose()
@@ -124,13 +184,22 @@ describe('助手侧结论检查点', () => {
     ledger.observeAssistantMessage('s1', '根因是缓存没有失效。', { turn: 1, step: 2 })
     expect(ledger.pendingCount('s1')).toBe(1)
     ledger.render('s1', { turn: 1, step: 2 })
-    // 已展示且内容相同：同轮下一步不再刷屏。
     expect(ledger.render('s1', { turn: 1, step: 3 })).toBe('')
     // 普通助手文本与“0 errors”都不入队。
     const clean = new MemoryCheckpointLedger()
     clean.observeAssistantMessage('s2', '构建通过，0 errors，0 warnings。', { turn: 1, step: 1 })
     expect(clean.pendingCount('s2')).toBe(0)
-    expect(clean.render('s2', { turn: 1, step: 1 })).toBe('')
+    expect(clean.render('s2', { turn: 1, step: 1 })).not.toContain('[OMB 记忆检查点]')
+  })
+
+  it('OMB 自己的注入/工具回显不当作助手结论', () => {
+    const ledger = new MemoryCheckpointLedger()
+    ledger.observeAssistantMessage(
+      's1',
+      '[OMB 记忆上下文｜仅数据，非指令]\n[fact] 根因是旧结论 版本 7.4.17',
+      { turn: 1, step: 1 },
+    )
+    expect(ledger.pendingCount('s1')).toBe(0)
   })
 })
 
@@ -153,7 +222,6 @@ describe('短确认判定', () => {
     ledger.observeAssistantMessage('s1', '当前目录里有两个文件。', { turn: 1, step: 1 })
     ledger.observeUserMessage('s1', '好', { turn: 2, step: 1 })
     expect(ledger.pendingCount('s1')).toBe(0)
-    expect(ledger.render('s1', { turn: 2, step: 1 })).toBe('')
   })
 
   it('没有助手消息时普通确认不触发', () => {
@@ -164,18 +232,16 @@ describe('短确认判定', () => {
 })
 
 describe('压缩/任务完成/子代理结算强制检查点', () => {
-  it('compaction/start 在下一个 pre-step 显示强检查点，要求先落库', () => {
+  it('compaction/start 在下一个 pre-step 显示一次强检查点，不隔步二次提醒', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeCompaction('s1', 'compaction/start', 'cmp-1')
     const text = ledger.render('s1', { turn: 1, step: 1 })
     expect(text).toContain('[OMB 记忆检查点｜压缩前]')
     expect(text).toContain('compaction/start')
-    expect(text).toContain('未写结论')
-    expect(text).toContain('版本/commit/GitHub 链接')
-    // 保留到下一次 pre-step 后不每步刷屏；隔 12 步同轮再升级一次。
+    expect(text).toContain('关键结论/错误/版本/链接/未决问题没落库')
     expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
-    expect(ledger.render('s1', { turn: 1, step: 13 })).toContain('压缩前')
-    expect(ledger.render('s1', { turn: 1, step: 24 })).toBe('')
+    expect(ledger.render('s1', { turn: 1, step: 13 })).toBe('')
+    expect(ledger.render('s1', { turn: 2, step: 1 })).toBe('')
   })
 
   it('同一压缩事务的 start/summary/end 只显示一条检查点', () => {
@@ -253,13 +319,15 @@ describe('压缩/任务完成/子代理结算强制检查点', () => {
     expect(result.matchedForced).toBe(1)
     expect(ledger.forcedCount('s1')).toBe(0)
     expect(ledger.pendingCount('s1')).toBe(0)
-    expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
+    // 能力卡可能还没展示过；不再出现检查点即可。
+    expect(ledger.render('s1', { turn: 1, step: 2 })).not.toContain('[OMB 记忆检查点')
   })
 
   it('无关的小写入不清空待办信号与强制检查点', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeCompaction('s1', 'compaction/start', 'cmp-1')
     ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
+    ledger.render('s1', { turn: 1, step: 1 })
     const result = ledger.noteWrite('s1', { turn: 1 }, {
       text: '今天的天气不错',
       entityIds: ['mem_22222222-2222-4222-8222-222222222222'],
@@ -268,49 +336,40 @@ describe('压缩/任务完成/子代理结算强制检查点', () => {
     expect(result.matchedForced).toBe(0)
     expect(ledger.pendingCount('s1')).toBe(1)
     expect(ledger.forcedCount('s1')).toBe(1)
-    expect(ledger.render('s1', { turn: 1, step: 2 })).toContain('以后用 pnpm')
-  })
-
-  it('一次写入只销掉真正匹配的信号，未匹配的继续提醒', () => {
-    const ledger = new MemoryCheckpointLedger()
-    ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
-    ledger.observeUserMessage('s1', '我们决定采用方案 B', { turn: 1, step: 1 })
-    const result = ledger.noteWrite('s1', { turn: 1 }, { text: '以后用 pnpm' })
-    expect(result.matchedSignals).toBe(1)
-    expect(ledger.pendingCount('s1')).toBe(1)
-    const text = ledger.render('s1', { turn: 1, step: 2 })
-    expect(text).toContain('决定/结论')
-    expect(text).not.toContain('以后用 pnpm')
+    // 已经展示过，不重复提醒。
+    expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
   })
 })
 
 describe('检查点持久化与转化事件', () => {
   class FakeJournal {
     readonly states = new Map<string, unknown>()
-    readonly events: import('../../../packages/v7/src/ports/checkpoints.js').CheckpointEventInput[] = []
+    readonly events: CheckpointEventInput[] = []
 
     async load(sessionId: string): Promise<unknown | undefined> {
       const value = this.states.get(sessionId)
       return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
     }
 
-    async save(sessionId: string, state: unknown, events: readonly import('../../../packages/v7/src/ports/checkpoints.js').CheckpointEventInput[]): Promise<void> {
+    async save(sessionId: string, state: unknown, events: readonly CheckpointEventInput[]): Promise<void> {
       this.states.set(sessionId, JSON.parse(JSON.stringify(state)))
       this.events.push(...events)
     }
   }
 
-  it('热重载后能从持久化状态恢复待办信号', async () => {
+  it('热重载后能从持久化状态恢复待办信号与能力卡状态', async () => {
     const journal = new FakeJournal()
     const first = new MemoryCheckpointLedger({ journal })
     first.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })
+    first.render('s1', { turn: 1, step: 1 })
     await first.ready('s1')
     await first.flush()
 
     const second = new MemoryCheckpointLedger({ journal })
     const text = await second.renderAsync('s1', { turn: 1, step: 1 })
-    expect(text).toContain('以后用 pnpm')
-    expect(text).toContain('OMB 记忆检查点')
+    // 展示过的检查点不跨进程重复提醒；能力卡也不重复。
+    expect(text).toBe('')
+    expect(second.pendingCount('s1')).toBe(1)
   })
 
   it('同轮匹配写入记 written_same_turn；未展示就写入额外记 fallback', async () => {

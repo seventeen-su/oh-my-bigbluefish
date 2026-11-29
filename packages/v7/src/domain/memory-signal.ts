@@ -291,17 +291,68 @@ export interface WrittenSignalMatch {
   readonly required: number
   /** 信号原文（去掉检查点省略号）直接出现在写入文本里。 */
   readonly contains: boolean
+  /** 命中路径：原文包含 / 精确锚点 / 全文主题覆盖。 */
+  readonly via?: 'contains' | 'anchor' | 'topic' | 'coverage'
+}
+
+/** 具体锚点：ID、版本、commit、路径、引号短语。 */
+const ANCHOR_PATTERNS = [
+  /\b(?:mem|st|chn|grp|trc|sv|lnk|art|evd)_[0-9a-z-]{6,}\b/giu,
+  /\bv?\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?\b/giu,
+  /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/giu,
+  /(?:[A-Za-z]:\\[^\s"'`]+|\/(?:[\w.@-]+\/)+[\w.@-]+)/gu,
+  /`([^`]{2,80})`|“([^”]{2,80})”/gu,
+]
+
+/** 写入侧结论/证据标记：没有这些词的纯过程记录不应靠主题覆盖销账。 */
+const WRITE_CONCLUSION = /(?:结论|根因|决定|规则|统一|以后|不再|必须|已修复|验证|通过|发布|版本|commit|未决|证据|采用|定为|确认)/iu
+
+/** 主题覆盖时忽略的泛词：它们出现在任何一条记忆里都不构成“同一件事”。 */
+const TOPIC_STOPWORDS = new Set([
+  '以后', '之后', '现在', '可以', '需要', '应该', '问题', '结论', '记忆', '记录', '这个', '那个',
+  '我们', '你们', '因为', '所以', '但是', '以及', '还是', '就是', '没有', '不是', '可能', '已经',
+  '进行', '使用', '支持', '功能', '实现', '修复', '测试', '发布', '版本', '错误', '失败', '文件',
+  '项目', '任务', '状态', '工作', '内容', '提醒', '候选', '信号', '检查', '用户', '工具', '字段',
+  'remember', 'update', 'memory', 'state', 'chain', 'attrs', 'title', 'category', 'fact',
+])
+
+function anchorTokens(text: string): string[] {
+  const tokens: string[] = []
+  for (const pattern of ANCHOR_PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      const value = (match[1] ?? match[2] ?? match[0]).trim().toLowerCase()
+      if (value.length >= 3) tokens.push(value)
+    }
+  }
+  return [...new Set(tokens)]
+}
+
+function topicTokens(text: string): string[] {
+  return [...new Set(tokenize(text, 256).filter(token => (
+    token.length >= 2 && !TOPIC_STOPWORDS.has(token)
+  )))]
+}
+
+function latinConcrete(token: string): boolean {
+  return /^[a-z0-9][a-z0-9_.-]{2,}$/iu.test(token)
 }
 
 /**
  * 判断一次成功写入是否处理了某条检查点。
  *
- * 这不是语义相似度：只做 NFKC/大小写归一后，用与写入侧相同的 CJK bigram + 英文词
- * tokenizer 求覆盖。短信号（≤4 个 token）要求至少 2 个 token 或原文包含；长信号要求
- * 至少 3 个且覆盖 ≥30%。这样“无关的小写入”不能清掉子代理/阶段结论检查点，而真正
- * 写了同一条结论的正文能稳定命中。宁可漏销账（下一次检查点继续提醒），也不虚高转化率。
+ * 不是只看“候选短句有没有被原样写进去”。实际写入常常是同一件事的另一个角度：
+ * - 原文包含 → 直接命中；
+ * - 具体锚点（ID/版本/commit/路径/引号短语）在写入里出现 → 命中；
+ * - 候选短句覆盖不够时，用**完整用户消息**补足主题覆盖；写入带结论/证据标记才生效；
+ * - 具体英文/数字词（如 pnpm、7.4.17）与结论同时出现，也视为处理了同一件事。
+ *
+ * 宁可漏销账（下一次新信号还会提醒），也不让无关小写入吞掉提醒；但不再要求逐字复述。
  */
-export function matchWrittenSignal(signalText: string, writtenText: string): WrittenSignalMatch {
+export function matchWrittenSignal(
+  signalText: string,
+  writtenText: string,
+  originText?: string,
+): WrittenSignalMatch {
   const signal = compact(signalText).replace(/…$/u, '')
   const written = compact(writtenText)
   if (signal.length === 0 || written.length === 0) {
@@ -311,23 +362,50 @@ export function matchWrittenSignal(signalText: string, writtenText: string): Wri
   const normalizedWritten = normalizeText(written)
   const contains = normalizedSignal.length >= 2 && normalizedWritten.includes(normalizedSignal)
   if (contains) {
-    return { score: 1, matched: 1, required: 1, contains: true }
+    return { score: 1, matched: 1, required: 1, contains: true, via: 'contains' }
   }
-  const signalTokens = [...new Set(tokenize(signal, 128).filter(token => token.length >= 2))]
+  const writtenTokens = new Set(tokenize(written, 2048))
+  const anchors = [...anchorTokens(signal), ...(originText === undefined ? [] : anchorTokens(originText))]
+  if (anchors.some(anchor => normalizedWritten.includes(anchor))) {
+    return { score: 1, matched: 1, required: 1, contains: false, via: 'anchor' }
+  }
+  const signalTokens = topicTokens(signal)
   if (signalTokens.length === 0) {
     return { score: 0, matched: 0, required: 1, contains: false }
   }
-  const writtenTokens = new Set(tokenize(written, 2048))
-  const matched = signalTokens.reduce((count, token) => count + (writtenTokens.has(token) ? 1 : 0), 0)
+  const matchedSignal = signalTokens.reduce((count, token) => count + (writtenTokens.has(token) ? 1 : 0), 0)
+  const signalCoverage = matchedSignal / signalTokens.length
+  const conclusion = WRITE_CONCLUSION.test(written)
+  const concreteShared = signalTokens.some(token => latinConcrete(token) && writtenTokens.has(token))
+  const originTokens = originText === undefined ? [] : topicTokens(originText)
+  const matchedOrigin = originTokens.reduce((count, token) => count + (writtenTokens.has(token) ? 1 : 0), 0)
+  const originCoverage = originTokens.length === 0 ? 0 : matchedOrigin / originTokens.length
   const required = signalTokens.length <= 4
     ? Math.min(2, signalTokens.length)
     : Math.max(3, Math.ceil(signalTokens.length * 0.3))
-  const score = matched / signalTokens.length
-  return { score, matched, required, contains: false }
+  // 短句覆盖达到原门槛：和旧行为一致。
+  if (matchedSignal >= required && signalCoverage >= (required <= 2 ? 0.5 : 0.3)) {
+    return { score: signalCoverage, matched: matchedSignal, required, contains: false, via: 'coverage' }
+  }
+  // 同一件事的另一个角度：写入是结论/证据，且整段用户消息的主题被覆盖。
+  // 长用户消息要求至少 3 个共同主题词，避免只共享两个泛词就销账。
+  const minOriginTokens = originTokens.length > 8 ? 3 : 2
+  if (conclusion && originCoverage >= 0.3 && matchedOrigin >= minOriginTokens) {
+    return { score: originCoverage, matched: matchedOrigin, required: minOriginTokens, contains: false, via: 'topic' }
+  }
+  // 具体英文/数字词 + 结论：例如“以后用 pnpm”被写成“统一 pnpm，测试通过”。
+  if (conclusion && concreteShared) {
+    return { score: Math.max(signalCoverage, 0.5), matched: Math.max(matchedSignal, 1), required: 1, contains: false, via: 'topic' }
+  }
+  return { score: Math.max(signalCoverage, originCoverage), matched: matchedSignal, required, contains: false }
 }
 
 /** 一次写入是否足以销掉该信号：直接包含，或达到短/长信号的覆盖门槛。 */
-export function writtenSignalMatches(signalText: string, writtenText: string): boolean {
-  const match = matchWrittenSignal(signalText, writtenText)
-  return match.contains || (match.matched >= match.required && match.score >= (match.required <= 2 ? 0.5 : 0.3))
+export function writtenSignalMatches(
+  signalText: string,
+  writtenText: string,
+  originText?: string,
+): boolean {
+  const match = matchWrittenSignal(signalText, writtenText, originText)
+  return match.contains || match.via !== undefined
 }

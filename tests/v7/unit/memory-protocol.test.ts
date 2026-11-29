@@ -35,8 +35,12 @@ describe('常驻记忆协议', () => {
     expect(section.interpolate).toBe(false)
     expect(section.text).toBe(MEMORY_PROTOCOL_TEXT)
     expect(section.text).toContain('必须调用工具')
-    expect(section.text).toContain('Timeline 任务树只是计划')
+    expect(section.text).toContain('Timeline 不是长期记忆')
     expect(section.text).toContain('expectedRevision')
+    expect(section.text).toContain('先判形状')
+    expect(section.text).toContain('自主记录/检索是长期授权')
+    expect(section.text).toContain('问题、过程、结论都可写')
+    expect(section.text).toContain('omb-memory/omb-recall/omb-state/omb-consolidate')
   })
 
   it('宿主没有 section 时只降级，不抛异常', () => {

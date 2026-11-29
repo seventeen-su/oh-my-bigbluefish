@@ -4,13 +4,13 @@
  * 为什么不是再写一段静态提示：静态提示会被长上下文稀释，模型在任务中途不会主动回看。
  * 这里复用 DSH 的 `systemPrompt.context` 通道（与 Timeline 的进度提醒同构）：
  * - 用户消息出现 strong 信号时入队；用户短确认 + 上一条助手在提方案时算决定；
- * - 助手自己产出的根因/阶段完成/项目错误与遗漏/版本/commit/链接/未决问题也入队；
+ * - 助手侧只观察**可见正文**（`text`/`output_text`），绝不观察 reasoning 或 OMB 工具回显；
  * - 压缩（compaction/*）、任务完成（team/task、goal/change）、子代理结算各自强制一条
- *   检查点，保留到下一次 pre-step，再按次数节流，不会每步刷屏；
- * - 下一次 pre-step 立即显示检查点（含原文短句、要调用的工具、未记录原因）；
- * - 同一轮只显示一次，连续 12 步未销账升级再次显示；跨轮仍未写则标“上一轮未记录”；
- * - `omb_remember`/`omb_update` 成功后**按写入正文与信号摘录的重合度**选择性销账，
- *   无关的小写入不再清空全部待办；没有内容证据时不销账；
+ *   检查点；会话开始/压缩后首次还会注入一张 OMB 能力卡，告诉模型有哪些形状与工具；
+ * - 每个检查点只展示一次：同一轮不重复、跨轮不重复、没有“先补写”的二次催促；
+ *   新信号到达时只补报新增项，不重播旧项；
+ * - `omb_remember`/`omb_update` 成功后按**写入正文与候选（含用户原话上下文）**双向判定，
+ *   不同角度写出的同一结论也能销账，无关小写入不能销账；
  * - 每个检查点都有稳定 key；检测/展示/写入/过期/未展示即写入（自动兜底）写成事件，
  *   用于 `omb_status` 的按类型转化率与趋势。
  *
@@ -81,6 +81,8 @@ interface PendingSignal extends DurableSignal {
   /** 生命周期事件键：每次重新检测都不同，避免同一内容多次入队把转化率分母重复累加。 */
   readonly eventKey: string
   readonly source: DurableSignalSource
+  /** 信号所在的完整用户消息（限长）；销账时比对整段上下文，不只比对被截断的短句。 */
+  readonly originText?: string
   readonly turn?: number
   readonly step?: number
   /** 超过这个轮次仍没有写入就过期，避免误判永久刷屏；新用户消息会重新入队。 */
@@ -88,14 +90,6 @@ interface PendingSignal extends DurableSignal {
   readonly seq: number
   /** 已经真正展示给模型的次数；0 表示模型在提醒前就自己写了（自动兜底）。 */
   renders: number
-}
-
-interface ShownCheckpoint {
-  /** 只由待记录信号决定；级别变化（new/stale/missed）不重置同轮次数。 */
-  readonly signature: string
-  readonly count: number
-  readonly turn?: number
-  readonly step?: number
 }
 
 type ForcedReason = 'compaction' | 'task-completed' | 'subagent-settled'
@@ -126,7 +120,6 @@ interface SessionMemory {
   lastUserHash?: string
   lastUserTurn?: number
   lastWriteTurn?: number
-  shown?: ShownCheckpoint
   seq: number
   /** 最近一条有文本的助手消息；短确认需要它判断上一条是否在提方案。 */
   lastAssistantText?: string
@@ -137,6 +130,8 @@ interface SessionMemory {
   /** 已经观察过的子代理结算（child+内容哈希）；pre-step 与 session/event 双通道去重。 */
   seenSettlements: string[]
   forced: ForcedCheckpoint[]
+  /** 是否已经注入过会话能力卡；压缩后重置，让新窗口重新知道 OMB 的形状。 */
+  onboarded?: boolean
 }
 
 interface PersistedSession {
@@ -146,20 +141,18 @@ interface PersistedSession {
   readonly lastUserHash?: string
   readonly lastUserTurn?: number
   readonly lastWriteTurn?: number
-  readonly shown?: unknown
   readonly seq?: number
   readonly lastAssistantText?: string
   readonly assistantHash?: string
   readonly seenAssistant?: readonly unknown[]
   readonly seenSettlements?: readonly unknown[]
+  readonly onboarded?: boolean
 }
 
 const SESSION_LIMIT = 256
-const PENDING_LIMIT = 4
-/** 同一轮首次显示后，至少隔这么多步仍未写才再提醒；避免长工具循环每 3 步刷屏。 */
-const SAME_TURN_REPEAT_STEPS = 12
-/** 同一轮最多显示两次：首次 + 一次升级；跨轮会重新从首次开始。 */
-const MAX_SAME_TURN_SHOWN = 2
+const PENDING_LIMIT = 3
+/** 完整用户消息只保留到该长度；销账比对需要上下文，但不能把整段超长消息写进会话状态。 */
+const MAX_ORIGIN_CHARS = 2_000
 const MAX_EXCERPT = 140
 /** 每类强制检查点最多保留 4 条；正常一次会话不会同时堆满。 */
 const FORCED_LIMIT = 4
@@ -174,6 +167,30 @@ const COMPACTION_SUBSTANTIVE_CHARS = 120
 const HYDRATE_WAIT_MS = 300
 /** 数据库长时间不可用时，待写事件不能无限占内存；保留最近一批，旧事件由失败日志暴露。 */
 const PENDING_EVENT_LIMIT = 512
+
+/**
+ * 会话能力卡：只在会话第一次 pre-step 与压缩后第一次 pre-step 注入。
+ *
+ * 它回答三件事：OMB 是什么、一次工作有哪几种形状、每种形状用什么工具与字段。
+ * 不放进每轮都可见的静态协议：那样会把常驻上下文撑大；也不依赖模型主动加载 skill。
+ */
+const ONBOARDING_TEXT = [
+  '[OMB 记忆协议｜会话开始]',
+  'OMB 是长期记忆。价值在问题→过程→结论能被接手；只写结论会丢过程。先判断这次工作是什么形状，按形状写：',
+  '1. 刚发现问题：omb_remember(kind=memory, category=clue)（问题+现象+复现+未验证）或 kind=state(in_progress/blocked)。',
+  '2. 探索中：omb_update 状态机（expectedRevision），过程/证据写 attrs.body；过程可标未验证。',
+  '3. 有结论：omb_remember(kind=memory, category=fact)（结论+证据+未决）+ update(state completed) + chain(group 含 state) + link。',
+  '字段：state 的 title/status/time、chain 的 title/group 放顶层；只有状态机有历史。',
+  '自主记录/检索是长期授权，除非用户明确拒绝。',
+  '细节在 omb-memory/omb-recall/omb-state/omb-consolidate；动手前用 `skill` 加载，catalog 摘要不够。',
+].join('\n')
+
+/** OMB 自己的注入/工具回显：这些文本不能反过来被当成助手结论。 */
+const OMB_ECHO = /(?:^|\n)\s*\[OMB (?:记忆上下文|事件召回|常驻|记忆检查点|记忆协议)|（trace trc_[a-z0-9]+）|已写入 (?:memory|state|chain) (?:mem|st|chn)_/mu
+
+function isOmbEcho(text: string): boolean {
+  return OMB_ECHO.test(text)
+}
 
 function compact(input: string): string {
   return input.replace(/\s+/g, ' ').trim()
@@ -289,8 +306,7 @@ export class MemoryCheckpointLedger {
     const confirmation = detectConfirmationSignal(trimmed, state.lastAssistantText)
     if (confirmation !== undefined) signals.push(confirmation)
     if (signals.length === 0) return
-    this.pushSignals(state, signals, position)
-    state.shown = undefined
+    this.pushSignals(state, signals, position, trimmed.slice(0, MAX_ORIGIN_CHARS))
     this.scheduleSave(sessionId)
   }
 
@@ -302,6 +318,8 @@ export class MemoryCheckpointLedger {
   observeAssistantMessage(sessionId: string, text: string, position: MemoryPosition = {}): void {
     const trimmed = text.trim()
     if (trimmed.length === 0) return
+    // OMB 自己的注入/工具结果被模型原样转述时，不能当成新结论。
+    if (isOmbEcho(trimmed)) return
     this.hydrateLater(sessionId)
     const state = this.stateOf(sessionId)
     const digest = hash(compact(trimmed))
@@ -345,8 +363,10 @@ export class MemoryCheckpointLedger {
     const key = compactionId === undefined || compactionId.length === 0
       ? 'compaction'
       : `compaction:${compactionId}`
+    // 压缩换了一个上下文窗口：能力卡要重新注入一次，否则新窗口只看到检查点、不知道形状。
+    state.onboarded = false
     const existing = state.forced.find(item => item.key === key)
-    const text = `宿主压缩了上下文（${kind}）。清窗口前先落库：未写结论、错误/回归、版本/commit/GitHub 链接、未决问题。`
+    const text = `宿主压缩了上下文（${kind}）。压缩已发生；关键结论/错误/版本/链接/未决问题没落库就先补写。`
     if (existing !== undefined) {
       existing.text = text
       this.scheduleSave(sessionId)
@@ -421,7 +441,7 @@ export class MemoryCheckpointLedger {
     const stop = observation.stopReason === undefined ? '' : `（${observation.stopReason}）`
     const body = [
       `${who} 已结束${stop}${detail.length === 0 ? '' : `：${detail}`}`,
-      '子代理会话没有 omb_* 工具，请父会话代写它的结论、证据与未决问题。',
+      '子代理会话没有 omb_* 工具，请父会话代写结论、证据与未决问题。',
     ].join(' ')
     this.pushForced(state, {
       key: `subagent:${state.seq}`,
@@ -573,7 +593,12 @@ export class MemoryCheckpointLedger {
   }
 
   /** 入队一批信号：按 key 去重，限制总量，并刷新展示状态。 */
-  private pushSignals(state: SessionMemory, signals: readonly DurableSignal[], position: MemoryPosition): void {
+  private pushSignals(
+    state: SessionMemory,
+    signals: readonly DurableSignal[],
+    position: MemoryPosition,
+    originText?: string,
+  ): void {
     for (const signal of signals) {
       const key = signalKey(signal)
       if (state.pending.some(item => item.key === key)) continue
@@ -584,6 +609,7 @@ export class MemoryCheckpointLedger {
         key,
         eventKey,
         source: signal.source ?? 'user',
+        ...(originText === undefined ? {} : { originText }),
         ...(position.turn === undefined ? {} : { turn: position.turn }),
         ...(position.step === undefined ? {} : { step: position.step }),
         ...(position.turn === undefined ? {} : { expiresTurn: position.turn + 3 }),
@@ -652,8 +678,8 @@ export class MemoryCheckpointLedger {
     let matchedSignals = 0
     const keptSignals: PendingSignal[] = []
     for (const item of state.pending) {
-      const match = matchWrittenSignal(item.text, writeText)
-      if (!writtenSignalMatches(item.text, writeText)) {
+      const match = matchWrittenSignal(item.text, writeText, item.originText)
+      if (!writtenSignalMatches(item.text, writeText, item.originText)) {
         keptSignals.push(item)
         continue
       }
@@ -674,7 +700,6 @@ export class MemoryCheckpointLedger {
       this.emitWrite(state, item, 'forced', writeTurn, writtenEntityId, match.score)
     }
     state.forced.splice(0, state.forced.length, ...keptForced)
-    if (matchedSignals > 0 || matchedForced > 0) state.shown = undefined
     this.scheduleSave(state.sessionId)
     return {
       matchedSignals,
@@ -744,8 +769,9 @@ export class MemoryCheckpointLedger {
   }
 
   private renderNow(sessionId: string, position: MemoryPosition): string {
-    const state = this.sessions.get(sessionId)
-    if (state === undefined) return ''
+    // 即使这个会话还没有任何信号，首次 pre-step 也要拿到能力卡：这是模型知道 OMB
+    // 存在、知道问题/过程/结论都可以写的唯一时机。
+    const state = this.stateOf(sessionId)
     const turn = position.turn
     if (turn !== undefined) {
       const keptPending: PendingSignal[] = []
@@ -767,35 +793,19 @@ export class MemoryCheckpointLedger {
       }
       state.forced.splice(0, state.forced.length, ...keptForced)
     }
-    const pendingText = state.pending.length === 0 ? '' : this.pendingText(state, position)
+    const card = state.onboarded === true ? '' : ONBOARDING_TEXT
+    if (card.length > 0) state.onboarded = true
+    const pendingText = this.pendingText(state, position)
     const forcedText = this.forcedText(state, position)
-    if (pendingText.length === 0 && forcedText.length === 0) {
-      // 只有“没有待记录信号”才清展示状态；同轮节流返回空串时不能重置，
-      // 否则每 12 步的升级会退化成每次都按首次显示。
-      if (state.pending.length === 0) state.shown = undefined
-      this.scheduleSave(sessionId)
-      return ''
-    }
     this.scheduleSave(sessionId)
-    return [pendingText, forcedText].filter(part => part.length > 0).join('\n\n')
-  }
-
-  /** 首次立即显示；之后最多再显示一次（同轮隔 12 步或跨轮），避免长任务每步刷屏。 */
-  private shouldRenderForced(entry: ForcedCheckpoint, position: MemoryPosition): boolean {
-    if (entry.renders === 0) return true
-    if (entry.renders >= 2) return false
-    const sameTurnValue = entry.lastRenderTurn !== undefined
-      && position.turn !== undefined
-      && entry.lastRenderTurn === position.turn
-    if (!sameTurnValue) return true
-    if (entry.lastRenderStep === undefined || position.step === undefined) return false
-    return position.step - entry.lastRenderStep >= SAME_TURN_REPEAT_STEPS
+    return [card, pendingText, forcedText].filter(part => part.length > 0).join('\n\n')
   }
 
   private forcedText(state: SessionMemory, position: MemoryPosition): string {
     const lines: string[] = []
     for (const entry of state.forced) {
-      if (!this.shouldRenderForced(entry, position)) continue
+      // 每个强制检查点只展示一次；不再隔步/跨轮二次提醒。
+      if (entry.renders > 0) continue
       entry.renders += 1
       entry.lastRenderTurn = position.turn
       entry.lastRenderStep = position.step
@@ -812,41 +822,19 @@ export class MemoryCheckpointLedger {
       })
       lines.push(`[OMB 记忆检查点｜${forcedLabel(entry.reason)}]`, entry.text)
     }
-    if (lines.length === 0) return ''
-    lines.push(
-      '请在继续任务或给出最终回答前调用 omb_remember/omb_update 写入；'
-        + '已写过的用 omb_update 或 omb_link，不要重复写。',
-    )
     return lines.join('\n')
   }
 
-  /** 待记录信号的展示策略：首次/信号变化/跨轮立即显示；同轮最多两次。 */
+  /**
+   * 待记录信号：只展示从未展示过的项。
+   *
+   * 这样同一轮不重复、跨轮不重复；新信号到达时只补报新增项，不重播旧项。
+   * 过期后由 `renderNow` 记 expired，不再催促。
+   */
   private pendingText(state: SessionMemory, position: MemoryPosition): string {
-    const missed = state.pending.some(item => (
-      item.turn !== undefined && position.turn !== undefined && item.turn < position.turn
-    ))
-    const stale = state.pending.some(item => (
-      item.step !== undefined && position.step !== undefined && position.step - item.step >= SAME_TURN_REPEAT_STEPS
-    ))
-    const signature = state.pending.map(item => item.key).join('\u0000')
-    const shown = state.shown
-    const sameTurnValue = shown !== undefined && shown.turn === position.turn
-    if (shown !== undefined && shown.signature === signature && sameTurnValue) {
-      // 同一轮同一批信号：最多显示两次，第二次只在隔够步数后出现。
-      if (shown.count >= MAX_SAME_TURN_SHOWN) return ''
-      if (shown.step === undefined || position.step === undefined) return ''
-      if (position.step - shown.step < SAME_TURN_REPEAT_STEPS) return ''
-    }
-    const count = shown !== undefined && shown.signature === signature && sameTurnValue
-      ? shown.count + 1
-      : 1
-    state.shown = {
-      signature,
-      count,
-      ...(position.turn === undefined ? {} : { turn: position.turn }),
-      ...(position.step === undefined ? {} : { step: position.step }),
-    }
-    for (const item of state.pending) {
+    const fresh = state.pending.filter(item => item.renders === 0)
+    if (fresh.length === 0) return ''
+    for (const item of fresh) {
       item.renders += 1
       this.emit(state, {
         checkpointKey: item.eventKey,
@@ -860,19 +848,17 @@ export class MemoryCheckpointLedger {
         excerptHash: hash(compact(item.text)),
       })
     }
-    return this.textOf(state, missed, stale)
+    return this.textOf(fresh)
   }
 
-  private textOf(state: SessionMemory, missed: boolean, stale: boolean): string {
+  private textOf(items: readonly PendingSignal[]): string {
     const lines = [
-      `[OMB 记忆检查点${missed ? '｜上一轮未记录' : ''}]`,
-      `已出现 ${state.pending.length} 条值得长期保存的信号，尚未写入：`,
-      ...state.pending.map((item, index) => `${index + 1}. ${kindLabel(item.kind)}：${excerpt(item.text)}`),
-      '请在最终回答前调用 omb_remember 写入（kind=memory, category=fact，attrs 至少含 title 与 body）；'
-        + '如果这是已有状态机的变化，用 omb_update。若判定不需要长期保存，在回答中说明原因；不要只说“我会记住”。',
+      '[OMB 记忆检查点]',
+      `新增 ${items.length} 条可记录内容（问题也算，不只写事实）：`,
+      ...items.map((item, index) => `${index + 1}. ${kindLabel(item.kind)}：${excerpt(item.text)}`),
+      '按形状写：问题记问题，推进更新状态机，有结论写结论+证据+未决。',
+      '成熟时在最终回答前写；未成熟就继续，不要打断当前步骤。',
     ]
-    if (missed) lines.push('上一轮已经出现过这些信号；先补写，再继续当前任务。')
-    else if (stale) lines.push('已连续多步未记录；先补写，再继续当前任务。')
     return lines.join('\n')
   }
 
@@ -984,7 +970,7 @@ export class MemoryCheckpointLedger {
     local.lastWriteTurn ??= numberOrUndefined(saved.lastWriteTurn)
     local.lastAssistantText ??= stringOrUndefined(saved.lastAssistantText)
     local.assistantHash ??= stringOrUndefined(saved.assistantHash)
-    if (local.shown === undefined) local.shown = this.shownOf(saved.shown)
+    if (local.onboarded === undefined) local.onboarded = saved.onboarded === true
     for (const value of saved.seenAssistant ?? []) {
       if (typeof value === 'string' && !local.seenAssistant.includes(value)) local.seenAssistant.push(value)
     }
@@ -1010,6 +996,9 @@ export class MemoryCheckpointLedger {
       ...(numberOrUndefined(raw.expiresTurn) === undefined ? {} : { expiresTurn: numberOrUndefined(raw.expiresTurn) }),
       seq: numberOrUndefined(raw.seq) ?? 0,
       renders: typeof raw.renders === 'number' ? Math.max(0, Math.trunc(raw.renders)) : 0,
+      ...(typeof raw.originText === 'string' && raw.originText.length > 0
+        ? { originText: raw.originText.slice(0, MAX_ORIGIN_CHARS) }
+        : {}),
     }
   }
 
@@ -1032,16 +1021,6 @@ export class MemoryCheckpointLedger {
     }
   }
 
-  private shownOf(raw: unknown): ShownCheckpoint | undefined {
-    if (!isRecord(raw) || typeof raw.signature !== 'string' || typeof raw.count !== 'number') return undefined
-    return {
-      signature: raw.signature,
-      count: Math.max(0, Math.trunc(raw.count)),
-      ...(numberOrUndefined(raw.turn) === undefined ? {} : { turn: numberOrUndefined(raw.turn) }),
-      ...(numberOrUndefined(raw.step) === undefined ? {} : { step: numberOrUndefined(raw.step) }),
-    }
-  }
-
   private snapshot(sessionId: string): PersistedSession {
     const state = this.sessions.get(sessionId)
     if (state === undefined) return this.emptySnapshot()
@@ -1053,7 +1032,7 @@ export class MemoryCheckpointLedger {
       ...(state.lastUserHash === undefined ? {} : { lastUserHash: state.lastUserHash }),
       ...(state.lastUserTurn === undefined ? {} : { lastUserTurn: state.lastUserTurn }),
       ...(state.lastWriteTurn === undefined ? {} : { lastWriteTurn: state.lastWriteTurn }),
-      ...(state.shown === undefined ? {} : { shown: state.shown }),
+      ...(state.onboarded === undefined ? {} : { onboarded: state.onboarded }),
       ...(state.lastAssistantText === undefined ? {} : { lastAssistantText: state.lastAssistantText }),
       ...(state.assistantHash === undefined ? {} : { assistantHash: state.assistantHash }),
       seenAssistant: state.seenAssistant,

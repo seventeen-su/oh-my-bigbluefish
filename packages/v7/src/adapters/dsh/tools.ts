@@ -44,11 +44,13 @@ const rememberSchema = z.object({
   kind: z.enum(['memory', 'state', 'chain']).describe('memory=事实/线索/事件；state=状态机；chain=思维链/组'),
   category: z.enum(['fact', 'clue', 'event']).optional(),
   scope: z.enum(['global', 'project']).optional().describe('缺省 project；global 用于跨项目偏好'),
-  title: z.string().max(MAX_TITLE).optional(),
-  status: statusValue.optional(),
-  time: z.string().max(MAX_TIME_CHARS).optional(),
-  group: z.array(z.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional(),
-  attrs: z.record(z.string(), JSON_VALUE).optional().describe('可选属性；普通值是静态，{"$dynamic":{...}} 是动态'),
+  title: z.string().max(MAX_TITLE).optional().describe('memory 可选；state/chain 必填，必须放顶层，不要放 attrs'),
+  status: statusValue.optional().describe('state 必填，放顶层；更新状态用 omb_update'),
+  time: z.string().max(MAX_TIME_CHARS).optional().describe('state 必填，放顶层'),
+  group: z.array(z.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional()
+    .describe('chain 必填：成员实体 ID 数组，创建时就要定下来；放顶层，不要放 attrs'),
+  attrs: z.record(z.string(), JSON_VALUE).optional()
+    .describe('普通静态属性；{"$dynamic":{...}} 是动态属性。title/status/time/group 等必填字段用顶层，不要在这里重复'),
   confidence: z.number().min(0).max(1).optional(),
   pinned: z.boolean().optional(),
   origin: z.string().max(MAX_ORIGIN_CHARS).optional()
@@ -267,9 +269,14 @@ function projectScope(context: ToolContext, scope: 'global' | 'project' | undefi
   return projectKey === undefined ? undefined : { kind: 'project', projectKey }
 }
 
-function buildRemember(input: z.infer<typeof rememberSchema>, context: ToolContext): WriteEntityInput | undefined {
+interface BuiltRemember {
+  readonly input?: WriteEntityInput
+  readonly error?: string
+}
+
+function buildRemember(input: z.infer<typeof rememberSchema>, context: ToolContext): BuiltRemember {
   const scope = projectScope(context, input.scope)
-  if (scope === undefined) return undefined
+  if (scope === undefined) return { error: 'invalid-input: 缺少项目作用域（需要 session cwd）' }
   let attrs = input.attrs as Record<string, RawAttributeValue> | undefined
   // memory 的 title 是可选属性：模型常把标题放在顶层（与 state/chain 一致），
   // 这里映射到 attrs.title，避免“调用成功但标题被静默丢弃”。
@@ -284,15 +291,27 @@ function buildRemember(input: z.infer<typeof rememberSchema>, context: ToolConte
     ...(input.origin !== undefined ? { origin: input.origin } : {}),
   }
   if (input.kind === 'memory') {
-    if (input.category === undefined) return undefined
-    return { ...base, kind: 'memory', category: input.category }
+    if (input.category === undefined) {
+      return {
+        error: 'invalid-input: kind=memory 必须给 category（fact/clue/event）；问题/过程/结论写 attrs.body，标题可选',
+      }
+    }
+    return { input: { ...base, kind: 'memory', category: input.category } }
   }
   if (input.kind === 'state') {
-    if (input.title === undefined || input.status === undefined || input.time === undefined) return undefined
-    return { ...base, kind: 'state', title: input.title, status: input.status, time: input.time }
+    if (input.title === undefined || input.status === undefined || input.time === undefined) {
+      return {
+        error: 'invalid-input: kind=state 需要顶层 title、status、time；不要放进 attrs（例如 {"kind":"state","title":"...","status":"in_progress","time":"..."}）',
+      }
+    }
+    return { input: { ...base, kind: 'state', title: input.title, status: input.status, time: input.time } }
   }
-  if (input.title === undefined || input.group === undefined || input.group.length === 0) return undefined
-  return { ...base, kind: 'chain', title: input.title, group: input.group }
+  if (input.title === undefined || input.group === undefined || input.group.length === 0) {
+    return {
+      error: 'invalid-input: kind=chain 需要顶层 title 与 group（成员 ID 数组，创建时必填）；先想清楚整条弧再建',
+    }
+  }
+  return { input: { ...base, kind: 'chain', title: input.title, group: input.group } }
 }
 
 export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[] {
@@ -321,16 +340,22 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_remember',
-    '当用户给出长期偏好、已确认事实、决定/结论、项目状态或需要分组的内容时调用；完成一个任务阶段后也应检查结论是否要写。memory 的标题用 title（或 attrs.title），正文用 attrs.body，摘要用 attrs.summary；状态机用 title/status/time。状态机可用可选动态属性 statusRule 让后台刷新自动推进状态。返回相似属性名、相似记忆与归档冲突，先复用/去重/建链再写。',
+    '记录记忆/状态/思维链。先判形状：memory（category 必填；问题/过程/结论都可写，正文 attrs.body，标题顶层 title 或 attrs.title）；'
+      + 'state（title/status/time 放顶层；推进用 omb_update+expectedRevision；只有状态机有历史）；'
+      + 'chain（title/group 放顶层；group 创建时必填，先想清楚整条弧，之后 omb_link 补血缘）。'
+      + '顺序：问题→memory(clue)/state；推进→update(state)；结论→memory(fact)+update(completed)+chain(group 含 state)+link。'
+      + '返回相似属性/记忆/归档冲突；先复用/去重/建链再写。细节用 skill 加载 omb-memory/omb-state。',
     toolParameters(rememberSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(rememberSchema, rawArgs, REMEMBER_ARRAY_LIMITS)
       if (!parsed.ok) return { ok: false, text: parsed.text }
       const context = await runtime.context(exec)
       if (context === undefined) return { ok: false, text: 'missing-session: 无法确定会话/项目' }
-      const input = buildRemember(parsed.data, context)
-      if (input === undefined) return { ok: false, text: 'invalid-input: 缺少该 kind 的必填字段或项目作用域' }
-      return resultOf(await runtime.remember(input, context))
+      const built = buildRemember(parsed.data, context)
+      if (built.input === undefined) {
+        return { ok: false, text: built.error ?? 'invalid-input: 缺少该 kind 的必填字段或项目作用域' }
+      }
+      return resultOf(await runtime.remember(built.input, context))
     },
   )
 
@@ -349,7 +374,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_update',
-    '实体有明确 id、需要改属性/状态/标题时调用；归档/取消归档用 omb_admin。状态机更新会自动存档历史。必须带 expectedRevision 以避免覆盖并发修改。',
+    '实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。归档/取消归档用 omb_admin。',
     toolParameters(updateSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(updateSchema, rawArgs, UPDATE_ARRAY_LIMITS)

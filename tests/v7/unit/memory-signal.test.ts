@@ -173,6 +173,24 @@ describe('写入正文与信号摘录的重合判定', () => {
     expect(writtenSignalMatches(signal, '更新了 requestHeader 的注释')).toBe(false)
   })
 
+  it('没有原文包含时，具体英文词+结论也能销账', () => {
+    expect(writtenSignalMatches('以后用 pnpm', '结论：包管理统一 pnpm，测试已通过')).toBe(true)
+    expect(writtenSignalMatches('以后用 pnpm', '在 pnpm 目录里翻了一下')).toBe(false)
+  })
+
+  it('不同角度写同一件事：完整用户消息里的版本锚点可销账', () => {
+    const origin = '修一个问题一次发布只加一个 patch；原本 7.4.15，这轮两个修复应该是什么版本？'
+    const written = '版本规则：7.4.15 + 2 = 7.4.17；证据：两个修复已提交，发布记录已更新。'
+    const match = matchWrittenSignal('修一个问题一次发布只加一个 patch', written, origin)
+    expect(match.via).toBe('anchor')
+    expect(writtenSignalMatches('修一个问题一次发布只加一个 patch', written, origin)).toBe(true)
+  })
+
+  it('只有共享主题词但没有结论标记时不销账', () => {
+    const origin = '以后用 pnpm 管理依赖'
+    expect(writtenSignalMatches('以后用 pnpm 管理依赖', '在 pnpm 目录里翻了一下', origin)).toBe(false)
+  })
+
   it('空信号/空写入永不匹配，避免无内容销账', () => {
     expect(writtenSignalMatches('', '任意内容')).toBe(false)
     expect(writtenSignalMatches('以后用 pnpm', '')).toBe(false)

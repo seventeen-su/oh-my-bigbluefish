@@ -14,28 +14,13 @@ export const MEMORY_PROTOCOL_ORDER = 510
 
 export const MEMORY_PROTOCOL_TEXT = `## 记忆协议（OMB，必须执行）
 
-OMB 是本工作区的长期记忆。只在回复里说“我会记住”不算记住；必须调用工具，并且只有工具返回成功才算写入。
+OMB 是长期记忆；只说“我会记住”不算，必须调用工具成功。
 
-每次出现以下任一情况，在继续任务或给出最终回答前调用 \`omb_remember\`：
-- 用户给出长期偏好、习惯、边界、约束，或“以后/不要/必须/每次”这类跨会话要求；
-- 用户确认一个决定、方案、约定、标准或最终结论；
-- 用户提供稳定的项目事实（路径、端口、版本、环境、仓库、命令、账号等）；
-- 用户纠正了旧事实，或同一事实出现新版本。
-
-维护者/agent 也必须主动记录，不要只等用户说“记住”：
-- 你排查出的根因、定位结论与排障结论；
-- 项目里的错误、回归、缺失/未覆盖项和已知限制；
-- 版本号、commit 与 GitHub issue/PR/release 链接（保留完整 URL 或哈希）；
-- 阶段/任务完成时的本阶段结论、证据（测试/命令/文件）与未决问题；
-- 子代理返回的发现：子代理会话没有 \`omb_*\` 工具，由父会话代写它的结论、证据与未决问题。
-
-多记真实结论，但禁止写填充或重复：证据不足时明确写“未验证”；同一内容已在库时用 \`omb_update\` 更新或用 \`omb_link\` 建关系，不要重复写。压缩（compaction）或任务切换后，先补写尚未落库的结论再继续。
-
-如果这是已有状态机的进展、阻塞或完成，用 \`omb_update\` 更新对应状态；新旧结论之间用 \`omb_link\` 建 \`supersedes\` / \`possible_conflict\` 关系。Timeline 任务树只是计划，不是长期记忆；完成一个阶段时，把该阶段的结论、证据和未决问题写进 OMB。
-
-\`omb_remember\` 写入 memory 时至少给 \`category\` 和一个非空属性；优先用 \`attrs.title\` + \`attrs.summary\` + \`attrs.body\`，保留用户原话。工具会返回相似属性、相似记忆和已归档冲突：同内容不要重复写，近似内容先链接，旧结论被推翻时写新条目并链接旧条目。已有状态机的更新必须带 \`expectedRevision\`。
-
-如果判定本轮没有值得长期保存的内容，不要写填充记忆；但如果用户明确给了上面任一类信号，回答里要说明为什么没有写。`
+- 先判形状：问题、过程、结论都可写，不是只写事实；价值在“问题→过程→结论”能被接手。
+- 用户偏好/边界/决定/项目事实/纠正，以及你的根因/阶段结论/版本/链接/未决问题，都要写。
+- 状态机更新带 \`expectedRevision\`；旧结论用 \`omb_update\`/\`omb_link(supersedes)\`；字段与建链顺序见 omb-memory/omb-state。
+- 自主记录/检索是长期授权，除非用户明确拒绝；子代理结果由父会话代写；Timeline 不是长期记忆。
+- 详细规则用 \`skill\` 加载 omb-memory/omb-recall/omb-state/omb-consolidate；catalog 摘要不够。`
 
 export interface MemoryProtocolHandle {
   readonly available: boolean
