@@ -48,9 +48,23 @@ user-invocable: false
 
 1. 同内容已存在 → 不重复写，改用 `omb_link` 建关系；
 2. 近似但数字/条件不同 → 写成新条目，用 `omb_link` 链接 `related_to` 或 `possible_conflict`；
-3. 旧结论被推翻、有了新说法 → 新条目 + `omb_link from=新条目 to=旧条目 relation=supersedes`（或 `omb_admin action=supersede targetId=旧 newId=新 [reason] [effectiveAt]`）。这是**取代**，不是普通关系边：同一事务里旧条目变成 `superseded`、写 `valid_to`、退出普通召回/图扩展/采用率重排，但历史检索和 `omb_history` 仍能看到它并标注「已于某时被谁取代」。取代不是归档，**不要再 archive**；撤销取代用 `omb_admin rollback auditId=...`；
+3. 旧结论被推翻、有了新说法 → 新条目 + `omb_link from=新条目 to=旧条目 relation=supersedes`（或 `omb_admin action=supersede targetId=旧 newId=新 [reason] [effectiveAt]`）。这是**取代**，不是普通关系边：同一事务里旧条目变成 `superseded`、写 `valid_to`、退出普通召回/图扩展/采用/效用重排，但历史检索和 `omb_history` 仍能看到它并标注「已于某时被谁取代」。取代不是归档，**不要再 archive**；撤销取代用 `omb_admin rollback auditId=...`；
 4. 旧结论不是被替代，而是**被证伪**（实验失败、事实错误）→ `omb_admin action=retract targetId=旧 [reason]`，它与取代是两种状态，不能互相覆盖；
 5. 已归档条目要恢复 → 先 `omb_admin action=unarchive targetId=...`；`omb_update` 不能直接改已归档条目。
+
+## 生命周期与证据（7.4.x）
+
+- `supersedes` 不是普通关系标记：它是生命周期操作。旧条目在同一事务里变成 `superseded`、写 `valid_to`，默认退出普通检索、图扩展和采用/效用重排；只有 `includeSuperseded`/历史时间窗/`omb_history` 还能看到它，并标注「已被谁取代」。不要再用 `archive` 处理被取代条目。
+- 旧结论是**被证伪**而不是被替代时用 `retract`：`retracted` 与 `superseded` 是两种状态，不能互相覆盖。归档（`archived`）只影响可见性，不等于取代/证伪。
+- 证据以 `omb.evidence` 账本为准，不来自模型在 `attrs` 里自报的字符串。`attrs.userConfirmed`/`attrs.assertedBy` 是不可信内容：它们可以保存，但**不会**产生 user 证据，也不会让线索晋升。只有宿主派生的 `origin=user` 才算用户确认；当前 `omb_*` 工具路径不提供该来源。
+- `file` 证据按规范化文件主题去重：两个会话引用同一文件只算一份独立来源；`session` 证据按会话去重；`tool` 证据只说明是工具产生，不等于已验证。
+- 写入证据由 `omb_remember`（文件/会话）、artifact 抽取和系统校验写入；`omb_update` 只做修改，不自动产生新证据。
+
+## 写入幂等
+
+- 同一工具调用（同一 `callId`）重试复用同一个 commandId，命中 `audit_log.command_id` 唯一约束，返回首次结果；不会重复写实体、审计或 outbox。
+- 新调用写入完全相同的内容时走内容幂等：复用原实体、revision 不前进，新证据并入原实体并写 `EvidenceAdded` 事件。相似但不等的内容（不同时间/项目/条件）照常并存。
+- 不要为了“保险”重复调用写入同一结论；也不要把内容幂等当成“覆盖”：要改内容用 `omb_update`，要取代/证伪用生命周期操作。
 
 ## 关系与组
 

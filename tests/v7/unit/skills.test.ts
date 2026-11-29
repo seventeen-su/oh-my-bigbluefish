@@ -294,12 +294,33 @@ describe('skills 说明与实现一致', () => {
       expect(definition.content).not.toContain('从 `omb_recall` 或 `omb_history` 拿')
       expect(definition.content).not.toContain('每次更新自动写历史版本')
       expect(definition.content).not.toContain('旧条目保留，不物理删除')
+      expect(definition.content).not.toContain('supersedes 只是普通关系')
+      expect(definition.content).not.toContain('userConfirmed=true` | user')
     }
     const state = contents.get('omb-state')?.content ?? ''
     expect(state).toContain('`expectedRevision` 是必填')
     expect(state).toContain('只有状态机更新会自动写历史快照')
+    expect(state).toContain('不是全表扫描')
     const recall = contents.get('omb-recall')?.content ?? ''
     expect(recall).toContain('同组成员会作为独立命中参与计分')
     expect(recall).not.toContain('只「带出同组标题」')
+    expect(recall).toContain('严格门')
+  })
+
+  it('生命周期、证据、幂等与调度说明和 7.4.x 实现一致', async () => {
+    const host = fakeHost()
+    registerSkills(host.ctx, recordingLogger().logger)
+    const contents = await contentsOf(providerOf(host))
+    const memory = contents.get('omb-memory')?.content ?? ''
+    expect(memory).toContain('不是普通关系标记')
+    expect(memory).toContain('userConfirmed')
+    expect(memory).toContain('同一工具调用')
+    expect(memory).toContain('retracted')
+    const consolidate = contents.get('omb-consolidate')?.content ?? ''
+    expect(consolidate).toContain('不是全表扫描周期')
+    expect(consolidate).toContain('utilityConfidence')
+    expect(consolidate).toContain('不产生** user 证据')
+    const state = contents.get('omb-state')?.content ?? ''
+    expect(state).toContain('不是全表扫描')
   })
 })
