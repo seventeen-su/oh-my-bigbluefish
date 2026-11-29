@@ -5,6 +5,7 @@ import type {
   JobFinalFailureSummary,
 } from '../../ports/jobs.js'
 import { iso, PostgresDb } from './db.js'
+import { insertAudit } from './writer-audit.js'
 
 export const JOB_FINAL_FAILURE_ACTION = 'job-final-failure'
 export const JOB_RECOVERED_ACTION = 'job-recovered'
@@ -65,24 +66,23 @@ export class PostgresJobFailureLog implements JobFailureLog {
 
   async record(failure: JobFinalFailure): Promise<void> {
     await this.db.transaction(async client => {
-      await client.query(
-        `insert into omb.audit_log (actor, action, target_ids, after, job_id)
-         values ('job', $1, $2::text[], $3::jsonb, $4)`,
-        [
-          JOB_FINAL_FAILURE_ACTION,
-          [failure.jobId],
-          JSON.stringify({
-            jobId: failure.jobId,
-            name: failure.name,
-            payload: failure.payload,
-            error: failure.error,
-            attempt: failure.attempt,
-            retryLimit: failure.retryLimit,
-            at: failure.at,
-          }),
-          failure.jobId,
-        ],
-      )
+      // 最终失败也是审计事实：与业务写入共用 hash chain，不能留裸 INSERT。
+      await insertAudit(client, {
+        actor: 'job',
+        actorKind: 'job',
+        action: JOB_FINAL_FAILURE_ACTION,
+        targetIds: [failure.jobId],
+        jobId: failure.jobId,
+        after: {
+          jobId: failure.jobId,
+          name: failure.name,
+          payload: failure.payload,
+          error: failure.error,
+          attempt: failure.attempt,
+          retryLimit: failure.retryLimit,
+          at: failure.at,
+        },
+      })
     })
   }
 
@@ -93,12 +93,11 @@ export class PostgresJobFailureLog implements JobFailureLog {
    * 审计历史仍完整。并发成功最多重复写两条恢复行，不影响计数语义。
    */
   async recordRecovery(name: string, at: string): Promise<void> {
-    await this.db.query(
-      `insert into omb.audit_log (actor, action, after)
-       select 'job', $2, jsonb_build_object('name', $1::text, 'at', $3::text)
-       where exists (
-         select 1 from omb.audit_log f
-         where f.action = $4
+    await this.db.transaction(async client => {
+      // 条件插入与链式审计在同一事务：只有确实存在未解除失败时才追加恢复行。
+      const unresolved = await client.query(
+        `select 1 from omb.audit_log f
+         where f.action = $3
            and f.after->>'name' = $1
            and not exists (
              select 1 from omb.audit_log r
@@ -106,9 +105,17 @@ export class PostgresJobFailureLog implements JobFailureLog {
                and r.after->>'name' = $1
                and r.created_at > f.created_at
            )
-       )`,
-      [name, JOB_RECOVERED_ACTION, at, JOB_FINAL_FAILURE_ACTION],
-    )
+         limit 1`,
+        [name, JOB_RECOVERED_ACTION, JOB_FINAL_FAILURE_ACTION],
+      )
+      if ((unresolved.rowCount ?? 0) === 0) return
+      await insertAudit(client, {
+        actor: 'job',
+        actorKind: 'job',
+        action: JOB_RECOVERED_ACTION,
+        after: { name, at },
+      })
+    })
   }
 
   async summary(limit = 5): Promise<JobFinalFailureSummary> {
