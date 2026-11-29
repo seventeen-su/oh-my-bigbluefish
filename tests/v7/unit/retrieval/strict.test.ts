@@ -108,9 +108,9 @@ describe('严格召回切面门槛', () => {
     [3, 2],
     [4, 3],
     [5, 3],
-    [6, 3],
-    [7, 4],
-    [8, 4],
+    [6, 4],
+    [7, 5],
+    [8, 5],
   ])('给定 %i 个切面当计算门槛则需要 %i 个命中', (facetCount, expected) => {
     expect(requiredFacetHits(facetCount, CONFIG)).toBe(expected)
   })
@@ -172,12 +172,24 @@ describe('严格召回候选匹配', () => {
     expect(assessment.contents).toBe(0)
   })
 
-  it('给定单个内容切面命中当判定则不通过（没有锚点且内容切面不足 2 个）', () => {
+  it('给定单个内容切面命中当判定则不通过（没有锚点且内容切面不足 3 个）', () => {
     const facets = extract('连接池').facets
     const assessment = assessAspects(facets, { snippet: '连接池参数笔记' }, CONFIG, 1)
 
     expect(assessment.passed).toBe(false)
     expect(assessment.reason).toBe('no-anchor')
+  })
+
+  it('给定两个内容切面命中当判定仍不通过（无锚点至少 3 个内容切面）', () => {
+    const facets = [
+      { text: '连接池', kind: 'content' as const, source: 'intent' as const, anchor: false },
+      { text: '泄漏', kind: 'content' as const, source: 'intent' as const, anchor: false },
+    ]
+    const assessment = assessAspects(facets, { snippet: '连接池泄漏排查记录' }, CONFIG, 2)
+
+    expect(assessment.passed).toBe(false)
+    expect(assessment.reason).toBe('no-anchor')
+    expect(assessment.contents).toBe(2)
   })
 
   it('给定长中文短语只有部分字连续当判定则按连续公共子串命中', () => {

@@ -86,11 +86,42 @@ export function recallScenarioForQuery(query: string): RecallScenario {
 }
 
 export class RecallService {
+  private readonly manualScoreFloor: number
+
   constructor(
     private readonly engine: RecallEngine,
     private readonly dynamic?: DynamicService,
     private readonly onRecall?: (injection: RecallInjection) => void,
-  ) {}
+    options: { readonly manualScoreFloor?: number } = {},
+  ) {
+    const floor = options.manualScoreFloor
+    this.manualScoreFloor = typeof floor === 'number' && Number.isFinite(floor)
+      ? Math.max(0, Math.min(1, floor))
+      : 0.55
+  }
+
+  /**
+   * 手动检索最低相关度：只保留与本轮最高分相差不超过阈值的命中。
+   *
+   * T2 不需要 T1 的多切面严格门，但也不能把“同项目/同词”的低分候选撑满 limit。
+   * 保留第一名，避免一个查询只有一条绝对相关时反而返回空。
+   */
+  private applyManualFloor(result: RecallResult): RecallResult {
+    if (result.hits.length <= 1 || this.manualScoreFloor <= 0) return result
+    const top = result.hits[0]?.score ?? 0
+    if (!Number.isFinite(top) || top <= 0) return result
+    const floor = top * this.manualScoreFloor
+    const hits = result.hits.filter((hit, index) => index === 0 || hit.score >= floor)
+    if (hits.length === result.hits.length) return result
+    return {
+      ...result,
+      hits,
+      warnings: [
+        ...result.warnings,
+        `手动检索按最低相关度过滤掉 ${result.hits.length - hits.length} 条低分命中（阈值 ${this.manualScoreFloor.toFixed(2)}×最高分）`,
+      ],
+    }
+  }
 
   async recall(input: RecallToolInput, context: RuntimeContext): Promise<Result<string>> {
     if (input.query.trim().length === 0) return err({ code: 'invalid-input', message: 'query 不能为空' })
@@ -137,7 +168,7 @@ export class RecallService {
       injected: true,
     }
     try {
-      const result = await this.engine.recall(request)
+      const result = this.applyManualFloor(await this.engine.recall(request))
       const dependencyWarnings = new Set<string>()
       if (this.dynamic !== undefined && result.hits.length > 0) {
         await Promise.all(result.hits.slice(0, 5).map(async hit => {
