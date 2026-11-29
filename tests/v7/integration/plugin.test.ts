@@ -363,6 +363,47 @@ describe('v7 plugin entry', () => {
     dispose()
   })
 
+  it('同一 tool callId 的 omb_remember 重试复用首次结果，不重复实体/审计', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, {
+      databaseUrl: TEST_DATABASE_URL,
+      autoMigrate: true,
+      jobs: false,
+      residentBudget: 300,
+    })
+    const exec = {
+      agent: { session: { id: 'session-idempotent', header: { cwd: PROJECT } } },
+      callId: 'call-idempotent-1',
+    }
+    const args = {
+      kind: 'memory',
+      category: 'fact',
+      scope: 'project',
+      attrs: { title: '幂等工具入口探针', body: '同一调用重试只能产生一次写入' },
+    }
+    const first = await host.tools.get('omb_remember')?.execute(args, exec)
+    expect(first?.ok).toBe(true)
+    const retry = await host.tools.get('omb_remember')?.execute(args, exec)
+    expect(retry?.ok).toBe(true)
+    expect(retry?.text).toContain('同一调用重试')
+
+    // 新 callId 是另一次调用：内容幂等可以复用实体，但必须产生自己的命令审计。
+    const nextCall = await host.tools.get('omb_remember')?.execute(args, { ...exec, callId: 'call-idempotent-2' })
+    expect(nextCall?.ok).toBe(true)
+    expect(nextCall?.text).toContain('内容相同')
+
+    const db = new PostgresStore(TEST_DATABASE_URL)
+    const counts = await db.db.query<{ entities: string; audits: string }>(
+      `select
+         (select count(*)::text from omb.entity where kind = 'memory') as entities,
+         (select count(*)::text from omb.audit_log where command_id like 'tool:omb_remember:%') as audits`,
+    )
+    expect(Number(counts.rows[0]?.entities)).toBe(1)
+    expect(Number(counts.rows[0]?.audits)).toBe(2)
+    await db.close()
+    await dispose()
+  })
+
   it('omb_admin 暴露 replay：宿主 schema 含 action/topic/outboxId，缺参数返回 invalid-input', async () => {
     const host = fakeHost()
     const dispose = apply(host.ctx, {
