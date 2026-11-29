@@ -58,7 +58,10 @@ domain <- ports <- app/retrieval/recall/jobs <- adapters <- plugin/v7
 23. T1 注入必须带实体真实 `origin`；job/tool 来源不能按 model=0.80 高估信任。
 24. pgvector <0.8 不得使用 `hnsw.iterative_scan`；降级为 exact scan，并在迁移/启动/`omb_status` 明确显示。
 25. 动态文件读取默认注入 `fs.realpath`；组合根漏传也必须执行符号链接逃逸检查。
-26. 生产数据库、profile 和真实用户会话不得用于实验。
+26. Skill 是模型实际遵循的操作协议：生命周期、Evidence、调度周期、幂等与召回边界变化时，必须同步 `skills/` 并用测试锁住关键口径。
+27. `omb_remember`/`omb_update` 工具入口必须用稳定 `callId` 派生 commandId；`systemCommandMeta` 的 UUID 只允许内部一次性写入，不能成为工具写路径的静默回退。
+28. Cordis 组合根必须把显式 `timeZone` 传入 `createRetrievalConfig`；检索层不得自己读本地时区。
+29. 生产数据库、profile 和真实用户会话不得用于实验。
 
 ## 文档与提交
 
