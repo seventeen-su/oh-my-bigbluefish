@@ -71,7 +71,10 @@ function lifecycleLines(entity: Entity): string[] {
     detail = `${entity.retractedAt === undefined ? '' : `（${entity.retractedAt}）`}`
       + `${entity.retractedReason === undefined ? '' : `，原因 ${entity.retractedReason}`}`
   }
-  return [`生命周期：${label}${detail}${window}`]
+  const archived = entity.archivedAt === undefined
+    ? ''
+    : `；已归档${entity.archiveReason === undefined ? '' : `（${entity.archiveReason}）`}`
+  return [`生命周期：${label}${detail}${window}${archived}`]
 }
 
 export interface ToolRuntimeDeps {
