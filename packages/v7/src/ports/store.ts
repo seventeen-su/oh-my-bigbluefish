@@ -227,6 +227,35 @@ export interface Store {
    * **不再影响采用指标**：Retrieved/机会/采用层级只从 `recordAdoptionReceipt` 派生。
    */
   markRecallInjected?(traceId: string): Promise<void>
+  /**
+   * 记录会话冷却（021）：把刚写入当前会话的实体按 `(entity_id, session_id)` upsert，
+   * 用本次 `turn` 刷新窗口。同一会话重复标记只保留一行；实体 id 先去重。
+   *
+   * **turn 缺失策略**：由调用方负责不调用（`tool-runtime` 在 `context.turn` 缺失时跳过），
+   * 绝不把缺失值伪造成 `0`（那会让窗口永远命中）。适配器对非安全整数或负数 `turn`
+   * 抛 `invalid-input`，不静默接受。
+   *
+   * 失败语义：冷却只是召回降噪，写失败不应让调用方的记忆写入失败（调用方降级）。
+   * 旧 fake 存储可以不实现；`PostgresStore` 实现。
+   */
+  markSessionCooldown?(sessionId: string, entityIds: readonly string[], turn: number): Promise<void>
+  /**
+   * 返回该会话内仍处于冷却窗的实体 id。
+   *
+   * 窗口语义：`recorded_turn > turn - turns and recorded_turn <= turn`。
+   * `turns=3` 时 turn 1 写入的实体在 turn 1/2/3 命中、turn 4 解冻；`turns<=0` 表示
+   * 关闭（返回空数组）。查询只命中传入的 `sessionId`：不同会话与子代理会话互不影响；
+   * `recorded_turn > turn` 的旧轮次行按陈旧数据处理（不冷却），避免轮次回退造成永久冷却。
+   *
+   * 默认 `turns` 取插件配置 `recallCooldownTurns`（默认 3，可由
+   * `OMB_RECALL_COOLDOWN_TURNS` 覆盖；0 关闭），由组合根传给本方法。
+   */
+  cooldownEntityIds?(sessionId: string, turn: number, turns: number): Promise<readonly string[]>
+  /**
+   * 清空该会话的全部冷却行（compaction / 会话换代后立即解冻）。
+   * 只影响传入的 `sessionId`；幂等，空会话 id 是 no-op。
+   */
+  clearSessionCooldown?(sessionId: string): Promise<void>
   /** 记录一次 T0 常驻构建（预算、段落、裁剪），不参与 adopted 统计。 */
   recordResidentTrace(trace: ResidentTraceInput): Promise<void>
   /**

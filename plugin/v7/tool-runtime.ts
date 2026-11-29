@@ -279,6 +279,27 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
   const principalOf = (context: ToolContext, operation: ToolOperation): AuditPrincipal =>
     deriveToolPrincipal(context, operation)
 
+  /**
+   * 记录会话冷却（021）：成功 remember/update 后，把返回实体标记到**当前 session/turn**。
+   *
+   * 为什么 update 也标记：刚被本会话改过的内容对该会话是“已知”的，下一轮再自动召回
+   * 只是重复；标记按 `(entity_id, session_id)` 隔离，不会误伤其他会话或子代理会话。
+   *
+   * 降级边界：
+   * - `context.turn` 缺失（或非法）时不调用存储，**不写**任何行；把缺失伪造成 0 会让
+   *   冷却窗口永远命中，等于静默永久冷却；
+   * - 冷却写失败只吞掉（记忆写入已经成功，不能因为它回滚/报错）；宁可多召回一次。
+   */
+  const markSessionCooldown = async (context: ToolContext, entityIds: readonly string[]): Promise<void> => {
+    const turn = context.turn
+    if (turn === undefined || !Number.isSafeInteger(turn) || turn < 0) return
+    try {
+      await store.markSessionCooldown(context.sessionId, entityIds, turn)
+    } catch {
+      // 召回降噪是尽力而为；工具结果已经落库，这里不把冷却故障升级成业务失败。
+    }
+  }
+
   return {
     context: deps.resolveContext,
     async remember(input: WriteEntityInput, context: ToolContext): Promise<Result<string>> {
@@ -306,6 +327,8 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
           actor: principal.actor.id,
           source: principal.source,
         })
+        // 内容去重/命令重试同样标记：复用原实体也意味着本会话刚“记住”了它。
+        if (result.ok) await markSessionCooldown(context, [result.value.entity.id])
         return result.ok ? ok(formatWrite(result)) : result
       } catch (error) {
         return resultError(error)
@@ -331,6 +354,7 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
           actor: principal.actor.id,
           source: principal.source,
         })
+        if (result.ok) await markSessionCooldown(context, [result.value.entity.id])
         return result.ok ? ok(formatPatch(result)) : result
       } catch (error) {
         return resultError(error)
