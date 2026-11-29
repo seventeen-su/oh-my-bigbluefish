@@ -1,6 +1,6 @@
 {
   "major": 7,
-  "description": "OMB 7.4.1 = 在 7.4.0 基础上把 T1 改成极高精度多切面自动召回，新增记录会话逐会话冷却，并清理审计链、跨项目可见性、T0 taskId 与部署版本漂移等遗留。",
+  "description": "OMB 7.4.2 = 7.4.1 的补丁：把后台任务最终失败/恢复审计也纳入 hash chain，其余为 7.4.1 的精确召回、逐会话冷却与遗留收口。",
   "features": [
     {
       "id": "v7-single-store",
@@ -109,9 +109,11 @@
         "T0 投影看板补 taskId，显式任务过滤真正生效",
         "attrs.userConfirmed/assertedBy 不再产生 user 证据",
         "deploy 校验 profile package/version-manifest 与构建版本一致",
-        "迁移 021 recall_cooldown"
+        "迁移 021 recall_cooldown",
+        "后台 job-final-failure/job-recovered 审计入 hash chain"
       ]
     }
   ],
-  "version": "7.4.1"
+  "version": "7.4.2"
 }
+
