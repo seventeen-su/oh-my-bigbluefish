@@ -15,6 +15,14 @@ export interface V7Config {
   readonly adminDatabaseUrl?: string
   readonly embeddingModelDir?: string
   readonly residentBudget: number
+  /**
+   * 记录会话冷却轮数（y）：刚被 `omb_remember` / `omb_update` 写入的实体在同一会话
+   * 内 y 轮不参与自动召回；其他会话（含子代理会话）不受影响。0 表示关闭。
+   *
+   * 配置字段优先，其次环境变量 `OMB_RECALL_COOLDOWN_TURNS`，默认 3。
+   * 冷却窗口由 021 `omb.recall_cooldown` 的 recorded_turn 计算，没有共享计数器。
+   */
+  readonly recallCooldownTurns: number
   readonly jobs: boolean
   readonly autoMigrate: boolean
   readonly managePostgres: boolean
@@ -37,6 +45,24 @@ export interface ParsedV7Config {
 }
 
 const DEFAULT_DATABASE_URL = 'postgres://omb:omb@127.0.0.1:5432/omb'
+
+/** 记录会话冷却默认轮数；与 021 的窗口语义配套（turn 1 写入 → turn 4 解冻）。 */
+export const DEFAULT_RECALL_COOLDOWN_TURNS = 3
+
+/**
+ * 记录会话冷却轮数的环境变量兜底：`OMB_RECALL_COOLDOWN_TURNS`（0-20）。
+ * 非法值记 problem 并回落到默认 3，不悄悄关闭冷却；配置字段优先于环境变量。
+ */
+function recallCooldownTurnsFromEnv(problems: string[]): number {
+  const raw = process.env.OMB_RECALL_COOLDOWN_TURNS
+  if (raw === undefined || raw.trim().length === 0) return DEFAULT_RECALL_COOLDOWN_TURNS
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0 || value > 20) {
+    problems.push('OMB_RECALL_COOLDOWN_TURNS 必须是 0-20 的整数')
+    return DEFAULT_RECALL_COOLDOWN_TURNS
+  }
+  return value
+}
 
 /** 宿主时区探测：只在组合根做一次，解析失败回落到显式 UTC。 */
 export function detectHostTimeZone(): string {
@@ -113,6 +139,12 @@ export function parseConfig(raw: unknown): ParsedV7Config {
       ...(postgresDataDir !== undefined ? { postgresDataDir } : {}),
       ...(postgresLogPath !== undefined ? { postgresLogPath } : {}),
       residentBudget: numberValue('residentBudget', 600, 100, 2000),
+      recallCooldownTurns: numberValue(
+        'recallCooldownTurns',
+        recallCooldownTurnsFromEnv(problems),
+        0,
+        20,
+      ),
       jobs: boolValue('jobs', true),
       autoMigrate: boolValue('autoMigrate', true),
       managePostgres,

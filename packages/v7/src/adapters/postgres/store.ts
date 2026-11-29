@@ -118,6 +118,18 @@ function taskIdOfAttrs(attrs: Record<string, JsonValue> | null): string | undefi
 }
 
 /**
+ * 冷却轮次必须是可落 `integer` 的非负安全整数。
+ *
+ * 缺失/非法 turn 的降级在调用方（tool-runtime 跳过标记、hooks 跳过过滤），适配器这里
+ * 拒绝而不是把 undefined/NaN 伪造成 0：0 会让冷却窗口永远命中，属于静默永久冷却。
+ */
+function assertCooldownTurn(field: 'turn' | 'turns', value: number): void {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647) {
+    throw new OmbFailure(validationError([{ field, message: '必须是 0–2147483647 的整数' }]))
+  }
+}
+
+/**
  * 精排使用 ts_rank_cd 的查询词上限：与改造前一致（≤8 词保留邻近度，>8 词用线性 ts_rank）。
  * 两阶段只改成本，不改出分口径，否则门控下限（按 ts_rank_cd 量纲标定）会被悄悄改写。
  */
@@ -886,6 +898,64 @@ export class PostgresStore implements Store {
           errors.map(error => error.retryable),
         ],
       )
+    })
+  }
+
+  /**
+   * 记录会话冷却（021）：同会话重复记录只保留一行，用最新 turn 刷新窗口。
+   *
+   * 实现要点：
+   * - 实体 id 先去重再 unnest：同一条语句 upsert 两次同一主键会被 PostgreSQL 拒绝
+   *   （`ON CONFLICT DO UPDATE command cannot affect row a second time`）；
+   * - join omb.entity：并发删除/伪造 id 不会让整批冷却失败；真实写入返回的 id 必然存在；
+   * - turn 必须是安全非负整数（缺失由调用方跳过），拒绝而不是伪造成 0。
+   */
+  async markSessionCooldown(sessionId: string, entityIds: readonly string[], turn: number): Promise<void> {
+    const ids = [...new Set(entityIds.filter(id => id.trim().length > 0))]
+    if (sessionId.trim().length === 0 || ids.length === 0) return
+    assertCooldownTurn('turn', turn)
+    await this.run(async () => {
+      await this.db.query(
+        `insert into omb.recall_cooldown (entity_id, session_id, recorded_turn, recorded_at)
+         select en.id, $2, $3::int, now()
+           from unnest($1::text[]) as ids(entity_id)
+           join omb.entity en on en.id = ids.entity_id
+         on conflict (entity_id, session_id) do update
+           set recorded_turn = excluded.recorded_turn,
+               recorded_at = excluded.recorded_at`,
+        [ids, sessionId, turn],
+      )
+    })
+  }
+
+  /**
+   * 该会话仍在冷却窗内的实体 id：`recorded_turn > turn - turns and recorded_turn <= turn`。
+   *
+   * 上界 `recorded_turn <= turn` 是轮次回退的防御：若宿主在 compaction 重置轮次却漏掉
+   * `clearSessionCooldown`，旧行只会失效（不冷却），不会变成永久冷却。
+   * `turns<=0` 表示关闭冷却，直接返回空数组（不查库）。
+   */
+  async cooldownEntityIds(sessionId: string, turn: number, turns: number): Promise<readonly string[]> {
+    if (sessionId.trim().length === 0 || turns <= 0) return []
+    assertCooldownTurn('turn', turn)
+    assertCooldownTurn('turns', turns)
+    const rows = await this.run(() => this.db.query<{ entity_id: string }>(
+      `select entity_id
+         from omb.recall_cooldown
+        where session_id = $1
+          and recorded_turn > $2::int - $3::int
+          and recorded_turn <= $2::int
+        order by recorded_turn desc, recorded_at desc`,
+      [sessionId, turn, turns],
+    ))
+    return rows.rows.map(row => row.entity_id)
+  }
+
+  /** 清空该会话冷却行（compaction/会话换代后立即解冻）；只影响传入 session。 */
+  async clearSessionCooldown(sessionId: string): Promise<void> {
+    if (sessionId.trim().length === 0) return
+    await this.run(async () => {
+      await this.db.query('delete from omb.recall_cooldown where session_id = $1', [sessionId])
     })
   }
 

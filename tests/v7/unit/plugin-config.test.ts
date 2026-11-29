@@ -40,4 +40,31 @@ describe('v7 plugin config', () => {
     expect(invalid.config.timeZone).toBe(fallback.config.timeZone)
     expect(isValidTimeZone(invalid.config.timeZone)).toBe(true)
   })
+
+  it('给定冷却轮数配置/环境变量当解析配置则保留，非法值回落默认 3', () => {
+    const saved = process.env.OMB_RECALL_COOLDOWN_TURNS
+    delete process.env.OMB_RECALL_COOLDOWN_TURNS
+    try {
+      expect(parseConfig({}).config.recallCooldownTurns).toBe(3)
+      expect(parseConfig({ recallCooldownTurns: 0 }).config.recallCooldownTurns).toBe(0)
+      expect(parseConfig({ recallCooldownTurns: 5 }).config.recallCooldownTurns).toBe(5)
+
+      const invalid = parseConfig({ recallCooldownTurns: 21 })
+      expect(invalid.problems.some(problem => problem.includes('recallCooldownTurns'))).toBe(true)
+      expect(invalid.config.recallCooldownTurns).toBe(3)
+
+      process.env.OMB_RECALL_COOLDOWN_TURNS = '4'
+      expect(parseConfig({}).config.recallCooldownTurns).toBe(4)
+      // 配置字段优先于环境变量。
+      expect(parseConfig({ recallCooldownTurns: 2 }).config.recallCooldownTurns).toBe(2)
+
+      process.env.OMB_RECALL_COOLDOWN_TURNS = 'not-a-number'
+      const badEnv = parseConfig({})
+      expect(badEnv.problems.some(problem => problem.includes('OMB_RECALL_COOLDOWN_TURNS'))).toBe(true)
+      expect(badEnv.config.recallCooldownTurns).toBe(3)
+    } finally {
+      if (saved === undefined) delete process.env.OMB_RECALL_COOLDOWN_TURNS
+      else process.env.OMB_RECALL_COOLDOWN_TURNS = saved
+    }
+  })
 })
