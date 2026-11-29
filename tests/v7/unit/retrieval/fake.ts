@@ -241,6 +241,19 @@ export class FakeStore implements Store {
     return this.expansions
   }
 
+  async chainIdsFor(ids: readonly string[]): Promise<readonly string[]> {
+    const selected = new Set(ids)
+    return [...this.entitiesById.values()]
+      .filter(entity => entity.kind === 'chain'
+        && (selected.has(entity.id) || entity.attributes.some(attribute => (
+          attribute.name === 'group'
+          && attribute.value.kind === 'static'
+          && Array.isArray(attribute.value.value)
+          && attribute.value.value.some(value => typeof value === 'string' && selected.has(value))
+        ))))
+      .map(entity => entity.id)
+  }
+
   async fulltext(spec: TextSearchSpec): Promise<ChannelHit[]> {
     this.calls.fulltext.push(spec)
     await this.delay('fulltext')

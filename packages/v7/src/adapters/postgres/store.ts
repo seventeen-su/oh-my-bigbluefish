@@ -659,6 +659,25 @@ export class PostgresStore implements Store {
     })
   }
 
+  async chainIdsFor(ids: readonly string[], timeoutMs?: number): Promise<readonly string[]> {
+    if (ids.length === 0) return []
+    const rows = await this.queryWithinOptional<{ chain_id: string }>(
+      timeoutMs,
+      `select cm.chain_id
+         from omb.chain_member cm
+         join omb.entity e on e.id = cm.chain_id
+        where cm.member_id = any($1::text[])
+          and e.archived_at is null and e.lifecycle = 'active'
+        union
+       select e.id
+         from unnest($1::text[]) as seed(id)
+         join omb.entity e on e.id = seed.id
+        where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'`,
+      [ids],
+    )
+    return rows.rows.map(row => row.chain_id)
+  }
+
   async summaries(ids: readonly string[], timeoutMs?: number): Promise<EntitySummary[]> {
     if (ids.length === 0) return []
     return this.run(async () => {

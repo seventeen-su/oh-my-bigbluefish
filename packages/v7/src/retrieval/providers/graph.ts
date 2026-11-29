@@ -78,16 +78,35 @@ async function resolveChains(
 ): Promise<ReadonlyMap<string, ChainInfo>> {
   const chainIds: string[] = []
   const membersByChain = new Map<string, Set<string>>()
-  for (const expansion of context.expansions) {
-    const chainId = expansion.chainId
-    if (chainId === undefined) continue
+  const priority = new Map<string, number>()
+  const add = (chainId: string, score: number): void => {
     if (!membersByChain.has(chainId)) {
       chainIds.push(chainId)
       membersByChain.set(chainId, new Set())
+      priority.set(chainId, score)
+    } else {
+      priority.set(chainId, Math.min(priority.get(chainId) ?? score, score))
     }
+  }
+  for (const expansion of context.expansions) {
+    const chainId = expansion.chainId
+    if (chainId === undefined) continue
+    add(chainId, context.seeds.includes(chainId) ? 0 : 1)
     membersByChain.get(chainId)?.add(expansion.entityId)
   }
-  chainIds.sort()
+  // 阶段一的种子可能已经覆盖整条链的全部成员，此时 expand 没有“非种子成员”可返回；
+  // 单独补一次组归属查询，否则命中成员会丢失组标题与同组关系。
+  if (context.store.chainIdsFor !== undefined) {
+    try {
+      for (const chainId of await context.store.chainIdsFor(context.seeds, context.timeoutMs)) {
+        add(chainId, context.seeds.includes(chainId) ? 0 : 1)
+      }
+    } catch (error) {
+      warnings.push(`读取种子思维链组失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  // 直接命中的链实体优先，其次按组 id 稳定排序；组预算截断时先丢低优先组。
+  chainIds.sort((left, right) => (priority.get(left) ?? 1) - (priority.get(right) ?? 1) || left.localeCompare(right))
   const limited = chainIds.slice(0, Math.max(1, plan.budget.chainGroups))
   if (chainIds.length > limited.length) {
     warnings.push(`发现 ${chainIds.length} 个思维链组，只解析前 ${limited.length} 个（maxChainGroups）`)
@@ -147,11 +166,13 @@ export async function runExpansionProviders(
     warnings.push(`图扩展失败（阶段一结果保留）：${expandOutcome.reason ?? '未知错误'}`)
     return { expansions: [], chains: new Map(), warnings, outcomes }
   }
-  if (expandOutcome.expansions.length === 0) {
+  // links 模式没有扩展就没有可做的事；chain/both 仍要解析“全部成员都已是种子”的组元数据。
+  if (expandOutcome.expansions.length === 0 && plan.expand === 'links') {
     return { expansions: [], chains: new Map(), warnings, outcomes }
   }
   const linksOutcome = await runProvider(new LinksProvider(), plan, services, {
     nowMs: options.nowMs,
+    seeds: options.seeds,
     expansions: expandOutcome.expansions,
   })
   outcomes.push(linksOutcome)
