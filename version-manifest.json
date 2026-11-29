@@ -1,6 +1,6 @@
 {
   "major": 7,
-  "description": "OMB 7.4.11 = 写入侧检查点转化率、检查点持久化与审查缺陷收口：noteWrite 内容匹配销账、T1 真实来源、pgvector 低版本降级、realpath 默认校验、测试漂移与死代码清理。",
+  "description": "OMB 7.4.17 = 在 7.4.15 基础上增加两项修复：全种子思维链组元数据、归档状态展示；同时包含 Skill 协议同步、工具幂等与时区复核。",
   "features": [
     {
       "id": "v7-single-store",
@@ -129,8 +129,21 @@
         "onnx 缺权重分支、plugin-lifecycle 连接回收时序、deploy dry-run 干净克隆测试修正",
         "移除 createCommandBus/dynamicSpecsOf/assertInsideRoot 死代码"
       ]
+    },
+    {
+      "id": "skill-contract-sync",
+      "name": "Skill 协议同步、工具幂等与组合根确认",
+      "since": "7.4.15",
+      "subfeatures": [
+        "omb-memory 同步 supersede/retract 生命周期、Evidence 账本与写入幂等",
+        "omb-consolidate 同步 durable timer 周期、Evidence 来源与 utility 采用模型",
+        "omb-state/omb-recall 同步 10 分钟刷新网格与严格自动召回边界",
+        "新增 Skill 漂移测试，锁住生命周期/证据/幂等关键口径",
+        "新增工具入口同一 callId 幂等集成测试：重试不增加实体/审计",
+        "复核 Cordis 组合根 timeZone → createRetrievalConfig 透传"
+      ]
     }
   ],
-  "version": "7.4.11"
+  "version": "7.4.17"
 }
 
