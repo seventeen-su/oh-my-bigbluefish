@@ -20,7 +20,7 @@ user-invocable: false
 - 状态机必填 `title`、`status`、`time`，不要给 `category`。
 - `completed`/`discarded` 写入或更新时自动归档；其它状态需要 `omb_admin action=archive` 手动归档。
 - 归档独立于状态：归档后不出现在普通检索，已有链接/组仍能解析；但不能再 `omb_update`，先 `omb_admin action=unarchive targetId=...`。
-- 可选动态属性 `statusRule`（regex/code 等）由后台 `omb.refresh` 求值：结果必须是上面六态之一，与当前状态不同时按新状态走一次更新（生成历史；完成/丢弃仍自动归档）。后台是固定周期（约 10 分钟）批处理，不是实时；单实体单轮最多刷新 4 个动态属性，`statusRule` 可能排到下一轮。
+- 可选动态属性 `statusRule`（regex/code 等）由后台 `omb.refresh` 求值：结果必须是上面六态之一，与当前状态不同时按新状态走一次更新（生成历史；完成/丢弃仍自动归档）。`omb.refresh` 是 durable timer 的 10 分钟网格，不是全表扫描；写入事件会提前触发一次该实体。单实体单轮最多刷新 4 个动态属性，`statusRule` 可能排到下一轮。
 
 ## 更新
 

@@ -21,9 +21,10 @@ user-invocable: false
 | 链接建议 | `LinkCreated/LinkUnlinked` → `omb.link-suggest` | 2 小时 | — |
 | 遗忘 | 无（语义是低频巡检） | 6 小时 | 偏好/置顶豁免 |
 | 属性名归并 | 无（语义是低频巡检） | 6 小时 | 只对 ASCII 名可比 |
-| 动态刷新 | 写入事件提前一次 | 10 分钟 | 动态值本身按 `stale_after_ms` 过期 |
+| 动态刷新 | 写入事件提前一次 | 10 分钟 | 只刷新有过期动态值的实体；`statusRule` 单实体单轮最多 4 个动态属性 |
 | 向量补齐 | 写入事件 → `omb.embed` | 30 分钟 | 补齐缺失/失败向量 |
 
+`10 分钟`是 `omb.refresh` 的 timer 网格，**不是全表扫描周期**；其他任务的周期见表。
 `omb_status` 的 `consolidationModes=` 会报每个任务当前分类（event/time/fallback）。
 reaction 一律用 `singletonKey` 合并同一实体的事件风暴；任务执行完由调度驱动的执行方 rearm 下一期。
 
@@ -35,7 +36,7 @@ reaction 一律用 `singletonKey` 合并同一实体的事件风暴；任务执�
 2. **内容幂等**：内容指纹 = kind + scope + category + 全部非易失属性（含 title/body/时间属性）。
    完全相同内容复用原实体，**新证据并入原实体证据集**并写 `EvidenceAdded` 事件；
    不同项目/不同时间/不同内容（相似但不等）的事实照常并存。
-   `evidence`/`artifactId`/`promoted*`/`userConfirmed` 等溯源属性不参与指纹。
+   `evidence`/`artifactId`/`promoted*` 等溯源属性不参与指纹；`userConfirmed`/`assertedBy` 也只是普通内容，**不是**用户证据。
 
 ## 线索晋升必须有真实证据
 
@@ -47,6 +48,9 @@ reaction 一律用 `singletonKey` 合并同一实体的事件风暴；任务执�
   同一会话重复写同一内容也只算一份；
 - 晋升条件（满足其一）：系统 verification=verified；高置信 user 证据；≥2 个独立来源。
   有 refuted 结论则一律不晋升；单来源永远不晋升。
+- 采用证据是另一条线：Retrieved/Referenced/Utilized/Validated 只从 T0/T1/T2 的真实
+  receipt `kept` 派生；access_count 或字符串相似度不是采用。重排/遗忘看
+  `utilityConfidence` 与 refutation，不看“看得多”本身。
 
 ### 证据由谁写入
 
@@ -54,10 +58,11 @@ reaction 一律用 `singletonKey` 合并同一实体的事件风暴；任务执�
 |---|---|---|
 | 工具写路径 | `omb_remember` 调用（无文件引用） | session（同会话重复只算一份） |
 | 工具写路径 | 内容引用文件路径 | file（按文件主题去重） |
-| 用户确认 | `origin=user` 或 `userConfirmed=true` | user |
+| 宿主用户来源 | `context.origin=user`（不是 attrs） | user |
 | artifact 抽取 | goal/task/子代理报告落库后 | session（无文件）/ file（有文件） |
 | 系统 | 线索晋升时写结论 | verification（verified/refuted） |
 
+`attrs.userConfirmed=true` / `attrs.assertedBy='user'` 是可伪造输入，**不产生** user 证据；当前 `omb_*` 工具路径没有宿主 `origin=user`，所以模型不能靠 attrs 自证用户确认。
 `omb_update` 目前只带稳定 commandId，不产生新证据；证据只由 remember、artifact 抽取、系统校验写入。
 
 ## 后台会做什么（语义不变的部分）
@@ -84,7 +89,7 @@ reaction 一律用 `singletonKey` 合并同一实体的事件风暴；任务执�
 
 ## 工具
 
-- `omb_admin action=audit [limit]`：列最近审计（`action=evidence` 是内容幂等的证据并入）；
+- `omb_admin action=audit [limit]`：列最近审计；结果里的 `action=evidence` 行是内容幂等的证据并入，不是新的写入；
 - `omb_admin action=rollback auditId=N`：按 inverse 回滚一次；回滚本身也记审计；
 - `omb_admin action=replay outboxId=N|topic=...`：重放 dead outbox 行；
 - `omb_status`：数据库、实体计数、归档数、嵌入、队列、事件运行时与巩固调度分类的实测读数。
