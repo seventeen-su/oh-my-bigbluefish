@@ -1,6 +1,6 @@
 import type { Attribute, Entity, Scope } from '../domain/entity.js'
 import type { DependencyStaleMark } from '../domain/dependency.js'
-import type { DynamicAttributeValue, DynamicSpec } from '../domain/dynamic-spec.js'
+import type { DynamicAttributeValue } from '../domain/dynamic-spec.js'
 import { scopeOf } from '../domain/entity-access.js'
 import type { JsonValue } from '../domain/json.js'
 import { OmbFailure, toOmbError } from '../domain/errors.js'
@@ -206,12 +206,4 @@ export class DynamicService {
       },
     }
   }
-}
-
-export function dynamicSpecsOf(entity: Entity): DynamicSpec[] {
-  const specs: DynamicSpec[] = []
-  for (const attribute of entity.attributes) {
-    if (attribute.value.kind === 'dynamic') specs.push(attribute.value.spec)
-  }
-  return specs
 }

@@ -47,9 +47,17 @@ import type {
   TriggerSearchSpec,
   VectorSearchSpec,
 } from '../../ports/search.js'
+import type {
+  CheckpointConversionRow,
+  CheckpointEventInput,
+  CheckpointForcedRow,
+  CheckpointStats,
+  CheckpointTrend,
+} from '../../ports/checkpoints.js'
 import { duplicateCommandIdOf, systemCommandMeta, type CommandOutcome } from '../../app/commands/index.js'
 import type { ProjectIdentity } from '../../domain/project-identity.js'
 import { iso, PostgresDb } from './db.js'
+import { probePgvector, type PgvectorSupport } from './vector-support.js'
 import {
   markRecallInjectedAudit,
   recordAdoptionReceipt,
@@ -190,6 +198,8 @@ export class PostgresStore implements Store {
   private readonly writer: AttributeWriter
   /** 正则触发匹配统一走 QuickJS 安全服务（ReDoS 防线），本类不直接执行用户正则。 */
   private readonly regex = defaultRegexService
+  /** pgvector 能力只探测一次；失败不缓存，数据库恢复后下一次查询会重试。 */
+  private vectorSupportPromise?: Promise<PgvectorSupport>
 
   constructor(connectionString: string) {
     this.db = new PostgresDb({ connectionString })
@@ -198,6 +208,21 @@ export class PostgresStore implements Store {
 
   async close(): Promise<void> {
     await this.db.close()
+  }
+
+  /**
+   * pgvector 版本能力（`0.8+` 才支持迭代扫描）。
+   *
+   * 失败不缓存：数据库恢复后下一次真实检索会重新探测，避免一次启动抖动把向量通道
+   * 永久钉在 unavailable。`omb_status` 也直接调用本方法，不读缓存快照。
+   */
+  async vectorSupport(refresh = false): Promise<PgvectorSupport> {
+    if (refresh) this.vectorSupportPromise = undefined
+    this.vectorSupportPromise ??= probePgvector(this.db).catch(error => {
+      this.vectorSupportPromise = undefined
+      throw error
+    })
+    return this.vectorSupportPromise
   }
 
   private async run<T>(work: () => Promise<T>): Promise<T> {
@@ -638,6 +663,7 @@ export class PostgresStore implements Store {
     if (ids.length === 0) return []
     return this.run(async () => {
       const rows = await this.queryWithinOptional<ViewRow & {
+        origin: string
         history_count: number
         superseded_by: string | null
         superseded_at: Date | string | null
@@ -646,7 +672,7 @@ export class PostgresStore implements Store {
         valid_to: Date | string | null
       }>(
         timeoutMs,
-        `select v.*, e.superseded_by, e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
+        `select v.*, e.origin, e.superseded_by, e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
                 (select count(*)::int from omb.entity h where h.version_of = v.entity_id) as history_count
          from omb.entity_view v
          join omb.entity e on e.id = v.entity_id
@@ -662,6 +688,7 @@ export class PostgresStore implements Store {
           ...(row.category !== null ? { category: row.category } : {}),
           ...(row.status !== null ? { status: row.status } : {}),
           scope: row.scope === 'global' ? { kind: 'global' as const } : { kind: 'project' as const, projectKey: row.project_key },
+          ...(row.origin.length === 0 ? {} : { origin: row.origin }),
           snippet: row.snippet,
           // 严格召回需要完整 search_text 做切面覆盖；snippet 只覆盖前 240 字。
           ...(row.search_text.length === 0 ? {} : { searchText: row.search_text }),
@@ -1347,12 +1374,24 @@ export class PostgresStore implements Store {
 
   private async searchVector(spec: VectorSearchSpec): Promise<ChannelHit[]> {
     if (spec.embedding.length !== 512) throw new OmbFailure(internal('向量维度必须是 512'))
+    const support = await this.vectorSupport()
+    if (support.version === undefined) {
+      throw new OmbFailure({ code: 'unsupported', message: support.reason ?? 'pgvector 未安装' })
+    }
     const params: unknown[] = [`[${spec.embedding.join(',')}]`]
     const filter = this.scopeClause(spec, params)
     params.push(Math.max(1, Math.min(100, spec.limit)))
     return this.db.transaction(async client => {
-      // pgvector 过滤在 HNSW 扫描之后发生；不开迭代扫描会静默少返回。
-      await client.query("set local hnsw.iterative_scan = 'relaxed_order'")
+      if (support.iterativeScan) {
+        // pgvector 过滤在 HNSW 扫描之后发生；0.8+ 不开迭代扫描会静默少返回。
+        await client.query("set local hnsw.iterative_scan = 'relaxed_order'")
+      } else {
+        // 0.8 以前没有迭代扫描：强制顺序扫描做 exact 检索。慢但结果完整，
+        // 不允许 HNSW 过滤后静默少返回，也不能让 recall 直接坏掉。
+        await client.query('set local enable_indexscan = off')
+        await client.query('set local enable_indexonlyscan = off')
+        await client.query('set local enable_bitmapscan = off')
+      }
       await this.applyStatementTimeout(client, spec.timeoutMs)
       const rows = await client.query<{ entity_id: string; raw: number }>(
         `select v.entity_id, 1 - (e.embedding <=> $1::vector) as raw
@@ -1484,5 +1523,180 @@ export class PostgresStore implements Store {
         || (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0))
       .slice(0, Math.max(1, Math.min(50, spec.limit)))
       .map(([entityId, raw], index) => ({ entityId, rank: index + 1, rawScore: raw, channel: 'trigger' }))
+  }
+
+  // -------------------------------------------------------------------------
+  // 主动记忆检查点：会话状态持久化 + 写入侧转化率事件
+  // -------------------------------------------------------------------------
+
+  /** 读取一个会话的检查点状态；没有行时 undefined（新会话）。 */
+  async loadCheckpointSession(sessionId: string): Promise<unknown | undefined> {
+    const result = await this.db.query<{ state: unknown }>(
+      'select state from omb.checkpoint_session where session_id = $1',
+      [sessionId],
+    )
+    return result.rows[0]?.state
+  }
+
+  /**
+   * 原子保存检查点状态并追加事件。
+   *
+   * 状态先 upsert、事件再 append，二者同一事务：不会出现“检查点已销账但转化事件丢失”。
+   * 事件写入失败会让整个事务回滚，账本下次再重试（宁可少记一次统计，也不伪造转化）。
+   */
+  async saveCheckpointSession(
+    sessionId: string,
+    state: unknown,
+    events: readonly CheckpointEventInput[],
+  ): Promise<void> {
+    await this.db.transaction(async client => {
+      await client.query(
+        `insert into omb.checkpoint_session (session_id, state)
+         values ($1, $2::jsonb)
+         on conflict (session_id) do update
+           set state = excluded.state,
+               revision = omb.checkpoint_session.revision + 1,
+               updated_at = now()`,
+        [sessionId, JSON.stringify(state)],
+      )
+      for (const event of events) {
+        await client.query(
+          `insert into omb.checkpoint_event (
+             checkpoint_key, session_id, item_class, kind, source, event, turn, step, seq,
+             excerpt, excerpt_hash, entity_ids, written_entity_id, match_score
+           ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          [
+            event.checkpointKey,
+            event.sessionId,
+            event.itemClass,
+            event.kind,
+            event.source ?? null,
+            event.event,
+            event.turn ?? null,
+            event.step ?? null,
+            event.seq ?? null,
+            event.excerpt ?? null,
+            event.excerptHash ?? null,
+            event.entityIds ?? [],
+            event.writtenEntityId ?? null,
+            event.matchScore ?? null,
+          ],
+        )
+      }
+    })
+  }
+
+  async clearCheckpointSession(sessionId: string): Promise<void> {
+    await this.db.query('delete from omb.checkpoint_session where session_id = $1', [sessionId])
+  }
+
+  /**
+   * 按类型/来源聚合检查点生命周期。
+   *
+   * 分母是 `detected`（每个检查点只入队一次），分子是 `written_same_turn` +
+   * `written_cross_turn`。`shown` 只说明提醒送达；`fallback` 是未展示就写入；
+   * `expired` 是过期/会话清理时仍未处理。强制检查点另算 handled/expired。
+   */
+  async checkpointStats(options: { readonly days?: number; readonly windowHours?: number } = {}): Promise<CheckpointStats> {
+    const days = Math.max(1, Math.min(365, Math.trunc(options.days ?? 90)))
+    const windowHours = Math.max(1, Math.min(24 * 30, Math.trunc(options.windowHours ?? 24)))
+    const since = `now() - ($1::int * interval '1 day')`
+    const rows = await this.db.query<{
+      item_class: 'signal' | 'forced'
+      kind: string
+      source: string | null
+      detected: number
+      shown: number
+      written_same: number
+      written_cross: number
+      expired: number
+      fallback: number
+    }>(
+      `select item_class, kind, source,
+              count(*) filter (where event = 'detected')::int as detected,
+              count(*) filter (where event = 'shown')::int as shown,
+              count(*) filter (where event = 'written_same_turn')::int as written_same,
+              count(*) filter (where event = 'written_cross_turn')::int as written_cross,
+              count(*) filter (where event = 'expired')::int as expired,
+              count(*) filter (where event = 'fallback')::int as fallback
+         from omb.checkpoint_event
+        where created_at >= ${since}
+        group by item_class, kind, source
+        order by item_class, kind, source nulls first`,
+      [days],
+    )
+    const converted: CheckpointConversionRow[] = rows.rows.map(row => ({
+      itemClass: row.item_class,
+      kind: row.kind,
+      ...(row.source === null ? {} : { source: row.source }),
+      detected: Number(row.detected),
+      shown: Number(row.shown),
+      writtenSameTurn: Number(row.written_same),
+      writtenCrossTurn: Number(row.written_cross),
+      expired: Number(row.expired),
+      fallback: Number(row.fallback),
+    }))
+    const forcedRows = await this.db.query<{ kind: string; handled: number; expired: number }>(
+      `select kind,
+              count(*) filter (where event in ('written_same_turn', 'written_cross_turn'))::int as handled,
+              count(*) filter (where event = 'expired')::int as expired
+         from omb.checkpoint_event
+        where item_class = 'forced' and created_at >= ${since}
+        group by kind
+        order by kind`,
+      [days],
+    )
+    const forced: CheckpointForcedRow[] = forcedRows.rows.map(row => ({
+      kind: row.kind,
+      handled: Number(row.handled),
+      expired: Number(row.expired),
+    }))
+    const trendResult = await this.db.query<{
+      current_detected: number
+      current_written: number
+      previous_detected: number
+      previous_written: number
+    }>(
+      `select
+         count(*) filter (where event = 'detected' and created_at >= now() - ($1::int * interval '1 hour'))::int as current_detected,
+         count(*) filter (where event in ('written_same_turn','written_cross_turn') and created_at >= now() - ($1::int * interval '1 hour'))::int as current_written,
+         count(*) filter (where event = 'detected' and created_at >= now() - ($1::int * interval '1 hour') * 2 and created_at < now() - ($1::int * interval '1 hour'))::int as previous_detected,
+         count(*) filter (where event in ('written_same_turn','written_cross_turn') and created_at >= now() - ($1::int * interval '1 hour') * 2 and created_at < now() - ($1::int * interval '1 hour'))::int as previous_written
+       from omb.checkpoint_event`,
+      [windowHours],
+    )
+    const trendRow = trendResult.rows[0]
+    const rate = (written: number, detected: number): number => detected <= 0 ? 0 : written / detected
+    const trend: CheckpointTrend = {
+      windowHours,
+      currentRate: rate(Number(trendRow?.current_written ?? 0), Number(trendRow?.current_detected ?? 0)),
+      previousRate: rate(Number(trendRow?.previous_written ?? 0), Number(trendRow?.previous_detected ?? 0)),
+      currentDetected: Number(trendRow?.current_detected ?? 0),
+      previousDetected: Number(trendRow?.previous_detected ?? 0),
+    }
+    return { rows: converted, forced, trend }
+  }
+
+  /** 清掉超过保留期的事件；只在 status/启动等低频路径调用，不做固定轮询。 */
+  async pruneCheckpointEvents(days = 90): Promise<number> {
+    const keep = Math.max(1, Math.min(3650, Math.trunc(days)))
+    const result = await this.db.query(
+      `delete from omb.checkpoint_event where created_at < now() - ($1::int * interval '1 day')`,
+      [keep],
+    )
+    return result.rowCount ?? 0
+  }
+
+  /**
+   * 清掉长期没有更新的会话状态；热重载/重启不会无限累积旧 session。
+   * 30 天足够覆盖一个长期项目的会话恢复窗口；真正需要的内容早已由用户写入实体。
+   */
+  async pruneCheckpointSessions(days = 30): Promise<number> {
+    const keep = Math.max(1, Math.min(3650, Math.trunc(days)))
+    const result = await this.db.query(
+      `delete from omb.checkpoint_session where updated_at < now() - ($1::int * interval '1 day')`,
+      [keep],
+    )
+    return result.rowCount ?? 0
   }
 }

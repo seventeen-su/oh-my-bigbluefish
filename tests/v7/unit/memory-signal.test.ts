@@ -5,6 +5,8 @@ import {
   detectDurableSignals,
   isShortConfirmation,
   looksLikeAssistantProposal,
+  matchWrittenSignal,
+  writtenSignalMatches,
 } from '../../../packages/v7/src/domain/memory-signal.js'
 
 describe('主动记忆信号识别', () => {
@@ -149,5 +151,30 @@ describe('短确认与方案上下文', () => {
     expect(detectConfirmationSignal('好', undefined)).toBeUndefined()
     expect(detectConfirmationSignal('好', '当前目录里有两个文件。')).toBeUndefined()
     expect(detectConfirmationSignal('继续', '我的计划是：先改 hooks，再补测试。')).toBeUndefined()
+  })
+})
+
+describe('写入正文与信号摘录的重合判定', () => {
+  it('原文直接包含视为已写', () => {
+    const match = matchWrittenSignal('以后用 pnpm', '结论：以后用 pnpm，测试已通过')
+    expect(match.contains).toBe(true)
+    expect(match.score).toBe(1)
+    expect(writtenSignalMatches('以后用 pnpm', '结论：以后用 pnpm，测试已通过')).toBe(true)
+  })
+
+  it('无关的小写入不匹配', () => {
+    expect(writtenSignalMatches('以后用 pnpm', '今天的天气不错')).toBe(false)
+    expect(writtenSignalMatches('子代理发现 T1 去重窗口过宽', '修复了一个按钮样式')).toBe(false)
+  })
+
+  it('长信号达到 3 个 token/30% 覆盖才算已写', () => {
+    const signal = '根因是 requestHeader 快照早于 pre-step，导致注入上下文过期'
+    expect(writtenSignalMatches(signal, '修复 requestHeader 与 pre-step 的时序，注入上下文已更新')).toBe(true)
+    expect(writtenSignalMatches(signal, '更新了 requestHeader 的注释')).toBe(false)
+  })
+
+  it('空信号/空写入永不匹配，避免无内容销账', () => {
+    expect(writtenSignalMatches('', '任意内容')).toBe(false)
+    expect(writtenSignalMatches('以后用 pnpm', '')).toBe(false)
   })
 })

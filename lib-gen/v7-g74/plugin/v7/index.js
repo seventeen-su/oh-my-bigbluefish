@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.4.2 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.4.11 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -537,6 +537,9 @@ var OnnxEmbedder = class {
     return Array.from(meanPoolNormalize(hidden.data, mask, this.dims));
   }
 };
+
+// packages/v7/src/adapters/dynamic/resolver.ts
+import { realpath as fsRealpath } from "node:fs/promises";
 
 // packages/v7/src/domain/json.ts
 function isPlainObject(value) {
@@ -1754,7 +1757,7 @@ var DefaultDynamicResolver = class {
     this.sandbox = options.sandbox ?? new QuickJsSandbox();
     this.url = options.url;
     this.maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
-    this.realpath = options.realpath;
+    this.realpath = options.realpath ?? fsRealpath;
     this.statFile = options.statFile ?? defaultFileStat;
   }
   async resolve(spec, context) {
@@ -1842,20 +1845,18 @@ var DefaultDynamicResolver = class {
     }
     const resolved = resolveFilePath(root, spec.path);
     let readable = resolved;
-    if (this.realpath !== void 0) {
-      const [realRoot, realFile] = await Promise.all([
-        this.realpath(root).catch((error62) => {
-          throw fail(notFound(`项目根不可读：${root}（${messageOf3(error62)}）`));
-        }),
-        this.realpath(resolved).catch((error62) => {
-          throw fail(notFound(`文件不存在：${spec.path}（${messageOf3(error62)}）`));
-        })
-      ]);
-      if (!isInsideRoot(realRoot, realFile)) {
-        throw fail(invalid(`文件符号链接越过项目根：${spec.path}`));
-      }
-      readable = realFile;
+    const [realRoot, realFile] = await Promise.all([
+      this.realpath(root).catch((error62) => {
+        throw fail(notFound(`项目根不可读：${root}（${messageOf3(error62)}）`));
+      }),
+      this.realpath(resolved).catch((error62) => {
+        throw fail(notFound(`文件不存在：${spec.path}（${messageOf3(error62)}）`));
+      })
+    ]);
+    if (!isInsideRoot(realRoot, realFile)) {
+      throw fail(invalid(`文件符号链接越过项目根：${spec.path}`));
     }
+    readable = realFile;
     const info = await this.statFile(readable).catch((error62) => {
       throw fail(statError(error62, spec.path));
     });
@@ -3379,6 +3380,9 @@ var PostgresDb = class {
   }
   async transaction(work) {
     const client = await this.pool.connect();
+    const consumeClientError = () => {
+    };
+    client.on("error", consumeClientError);
     try {
       await client.query("begin");
       const value = await work(client);
@@ -3389,6 +3393,7 @@ var PostgresDb = class {
       });
       throw error62;
     } finally {
+      client.removeListener("error", consumeClientError);
       client.release();
     }
   }
@@ -3425,6 +3430,37 @@ function asNumber(value) {
 }
 function asString(value) {
   return typeof value === "string" ? value : void 0;
+}
+
+// packages/v7/src/adapters/postgres/vector-support.ts
+var PGVECTOR_MIN_VERSION = "0.8.0";
+function parsePgvectorVersion(raw) {
+  if (raw === void 0) return void 0;
+  const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?/u.exec(raw.trim());
+  if (match === null) return void 0;
+  return [Number(match[1]), Number(match[2] ?? 0), Number(match[3] ?? 0)];
+}
+function supportsIterativeScan(raw) {
+  const parsed = parsePgvectorVersion(raw);
+  if (parsed === void 0) return false;
+  const [major = 0, minor = 0] = parsed;
+  return major > 0 || minor >= 8;
+}
+function describePgvector(version2) {
+  if (version2 === void 0 || version2.trim().length === 0) {
+    return { iterativeScan: false, reason: "pgvector 未安装" };
+  }
+  if (supportsIterativeScan(version2)) return { version: version2, iterativeScan: true };
+  return {
+    version: version2,
+    iterativeScan: false,
+    reason: `pgvector ${version2} < ${PGVECTOR_MIN_VERSION}：hnsw.iterative_scan 不可用，向量通道退化为 exact scan`
+  };
+}
+async function probePgvector(db) {
+  const result = await db.query("select extversion from pg_extension where extname = 'vector'");
+  const raw = result.rows[0]?.["extversion"];
+  return describePgvector(typeof raw === "string" ? raw : void 0);
 }
 
 // packages/v7/src/adapters/postgres/adoption.ts
@@ -8620,12 +8656,28 @@ var PostgresStore = class {
   writer;
   /** 正则触发匹配统一走 QuickJS 安全服务（ReDoS 防线），本类不直接执行用户正则。 */
   regex = defaultRegexService;
+  /** pgvector 能力只探测一次；失败不缓存，数据库恢复后下一次查询会重试。 */
+  vectorSupportPromise;
   constructor(connectionString) {
     this.db = new PostgresDb({ connectionString });
     this.writer = new AttributeWriter(this.db);
   }
   async close() {
     await this.db.close();
+  }
+  /**
+   * pgvector 版本能力（`0.8+` 才支持迭代扫描）。
+   *
+   * 失败不缓存：数据库恢复后下一次真实检索会重新探测，避免一次启动抖动把向量通道
+   * 永久钉在 unavailable。`omb_status` 也直接调用本方法，不读缓存快照。
+   */
+  async vectorSupport(refresh = false) {
+    if (refresh) this.vectorSupportPromise = void 0;
+    this.vectorSupportPromise ??= probePgvector(this.db).catch((error62) => {
+      this.vectorSupportPromise = void 0;
+      throw error62;
+    });
+    return this.vectorSupportPromise;
   }
   async run(work) {
     try {
@@ -8993,7 +9045,7 @@ var PostgresStore = class {
     return this.run(async () => {
       const rows = await this.queryWithinOptional(
         timeoutMs,
-        `select v.*, e.superseded_by, e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
+        `select v.*, e.origin, e.superseded_by, e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
                 (select count(*)::int from omb.entity h where h.version_of = v.entity_id) as history_count
          from omb.entity_view v
          join omb.entity e on e.id = v.entity_id
@@ -9009,6 +9061,7 @@ var PostgresStore = class {
           ...row.category !== null ? { category: row.category } : {},
           ...row.status !== null ? { status: row.status } : {},
           scope: row.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: row.project_key },
+          ...row.origin.length === 0 ? {} : { origin: row.origin },
           snippet: row.snippet,
           // 严格召回需要完整 search_text 做切面覆盖；snippet 只覆盖前 240 字。
           ...row.search_text.length === 0 ? {} : { searchText: row.search_text },
@@ -9576,11 +9629,21 @@ var PostgresStore = class {
   }
   async searchVector(spec) {
     if (spec.embedding.length !== 512) throw new OmbFailure(internal("向量维度必须是 512"));
+    const support = await this.vectorSupport();
+    if (support.version === void 0) {
+      throw new OmbFailure({ code: "unsupported", message: support.reason ?? "pgvector 未安装" });
+    }
     const params = [`[${spec.embedding.join(",")}]`];
     const filter = this.scopeClause(spec, params);
     params.push(Math.max(1, Math.min(100, spec.limit)));
     return this.db.transaction(async (client) => {
-      await client.query("set local hnsw.iterative_scan = 'relaxed_order'");
+      if (support.iterativeScan) {
+        await client.query("set local hnsw.iterative_scan = 'relaxed_order'");
+      } else {
+        await client.query("set local enable_indexscan = off");
+        await client.query("set local enable_indexonlyscan = off");
+        await client.query("set local enable_bitmapscan = off");
+      }
       await this.applyStatementTimeout(client, spec.timeoutMs);
       const rows = await client.query(
         `select v.entity_id, 1 - (e.embedding <=> $1::vector) as raw
@@ -9696,6 +9759,155 @@ var PostgresStore = class {
       }
     }
     return [...scores.entries()].sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0)).slice(0, Math.max(1, Math.min(50, spec.limit))).map(([entityId, raw], index) => ({ entityId, rank: index + 1, rawScore: raw, channel: "trigger" }));
+  }
+  // -------------------------------------------------------------------------
+  // 主动记忆检查点：会话状态持久化 + 写入侧转化率事件
+  // -------------------------------------------------------------------------
+  /** 读取一个会话的检查点状态；没有行时 undefined（新会话）。 */
+  async loadCheckpointSession(sessionId) {
+    const result = await this.db.query(
+      "select state from omb.checkpoint_session where session_id = $1",
+      [sessionId]
+    );
+    return result.rows[0]?.state;
+  }
+  /**
+   * 原子保存检查点状态并追加事件。
+   *
+   * 状态先 upsert、事件再 append，二者同一事务：不会出现“检查点已销账但转化事件丢失”。
+   * 事件写入失败会让整个事务回滚，账本下次再重试（宁可少记一次统计，也不伪造转化）。
+   */
+  async saveCheckpointSession(sessionId, state, events) {
+    await this.db.transaction(async (client) => {
+      await client.query(
+        `insert into omb.checkpoint_session (session_id, state)
+         values ($1, $2::jsonb)
+         on conflict (session_id) do update
+           set state = excluded.state,
+               revision = omb.checkpoint_session.revision + 1,
+               updated_at = now()`,
+        [sessionId, JSON.stringify(state)]
+      );
+      for (const event of events) {
+        await client.query(
+          `insert into omb.checkpoint_event (
+             checkpoint_key, session_id, item_class, kind, source, event, turn, step, seq,
+             excerpt, excerpt_hash, entity_ids, written_entity_id, match_score
+           ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          [
+            event.checkpointKey,
+            event.sessionId,
+            event.itemClass,
+            event.kind,
+            event.source ?? null,
+            event.event,
+            event.turn ?? null,
+            event.step ?? null,
+            event.seq ?? null,
+            event.excerpt ?? null,
+            event.excerptHash ?? null,
+            event.entityIds ?? [],
+            event.writtenEntityId ?? null,
+            event.matchScore ?? null
+          ]
+        );
+      }
+    });
+  }
+  async clearCheckpointSession(sessionId) {
+    await this.db.query("delete from omb.checkpoint_session where session_id = $1", [sessionId]);
+  }
+  /**
+   * 按类型/来源聚合检查点生命周期。
+   *
+   * 分母是 `detected`（每个检查点只入队一次），分子是 `written_same_turn` +
+   * `written_cross_turn`。`shown` 只说明提醒送达；`fallback` 是未展示就写入；
+   * `expired` 是过期/会话清理时仍未处理。强制检查点另算 handled/expired。
+   */
+  async checkpointStats(options = {}) {
+    const days = Math.max(1, Math.min(365, Math.trunc(options.days ?? 90)));
+    const windowHours = Math.max(1, Math.min(24 * 30, Math.trunc(options.windowHours ?? 24)));
+    const since = `now() - ($1::int * interval '1 day')`;
+    const rows = await this.db.query(
+      `select item_class, kind, source,
+              count(*) filter (where event = 'detected')::int as detected,
+              count(*) filter (where event = 'shown')::int as shown,
+              count(*) filter (where event = 'written_same_turn')::int as written_same,
+              count(*) filter (where event = 'written_cross_turn')::int as written_cross,
+              count(*) filter (where event = 'expired')::int as expired,
+              count(*) filter (where event = 'fallback')::int as fallback
+         from omb.checkpoint_event
+        where created_at >= ${since}
+        group by item_class, kind, source
+        order by item_class, kind, source nulls first`,
+      [days]
+    );
+    const converted = rows.rows.map((row) => ({
+      itemClass: row.item_class,
+      kind: row.kind,
+      ...row.source === null ? {} : { source: row.source },
+      detected: Number(row.detected),
+      shown: Number(row.shown),
+      writtenSameTurn: Number(row.written_same),
+      writtenCrossTurn: Number(row.written_cross),
+      expired: Number(row.expired),
+      fallback: Number(row.fallback)
+    }));
+    const forcedRows = await this.db.query(
+      `select kind,
+              count(*) filter (where event in ('written_same_turn', 'written_cross_turn'))::int as handled,
+              count(*) filter (where event = 'expired')::int as expired
+         from omb.checkpoint_event
+        where item_class = 'forced' and created_at >= ${since}
+        group by kind
+        order by kind`,
+      [days]
+    );
+    const forced = forcedRows.rows.map((row) => ({
+      kind: row.kind,
+      handled: Number(row.handled),
+      expired: Number(row.expired)
+    }));
+    const trendResult = await this.db.query(
+      `select
+         count(*) filter (where event = 'detected' and created_at >= now() - ($1::int * interval '1 hour'))::int as current_detected,
+         count(*) filter (where event in ('written_same_turn','written_cross_turn') and created_at >= now() - ($1::int * interval '1 hour'))::int as current_written,
+         count(*) filter (where event = 'detected' and created_at >= now() - ($1::int * interval '1 hour') * 2 and created_at < now() - ($1::int * interval '1 hour'))::int as previous_detected,
+         count(*) filter (where event in ('written_same_turn','written_cross_turn') and created_at >= now() - ($1::int * interval '1 hour') * 2 and created_at < now() - ($1::int * interval '1 hour'))::int as previous_written
+       from omb.checkpoint_event`,
+      [windowHours]
+    );
+    const trendRow = trendResult.rows[0];
+    const rate = (written, detected) => detected <= 0 ? 0 : written / detected;
+    const trend = {
+      windowHours,
+      currentRate: rate(Number(trendRow?.current_written ?? 0), Number(trendRow?.current_detected ?? 0)),
+      previousRate: rate(Number(trendRow?.previous_written ?? 0), Number(trendRow?.previous_detected ?? 0)),
+      currentDetected: Number(trendRow?.current_detected ?? 0),
+      previousDetected: Number(trendRow?.previous_detected ?? 0)
+    };
+    return { rows: converted, forced, trend };
+  }
+  /** 清掉超过保留期的事件；只在 status/启动等低频路径调用，不做固定轮询。 */
+  async pruneCheckpointEvents(days = 90) {
+    const keep = Math.max(1, Math.min(3650, Math.trunc(days)));
+    const result = await this.db.query(
+      `delete from omb.checkpoint_event where created_at < now() - ($1::int * interval '1 day')`,
+      [keep]
+    );
+    return result.rowCount ?? 0;
+  }
+  /**
+   * 清掉长期没有更新的会话状态；热重载/重启不会无限累积旧 session。
+   * 30 天足够覆盖一个长期项目的会话恢复窗口；真正需要的内容早已由用户写入实体。
+   */
+  async pruneCheckpointSessions(days = 30) {
+    const keep = Math.max(1, Math.min(3650, Math.trunc(days)));
+    const result = await this.db.query(
+      `delete from omb.checkpoint_session where updated_at < now() - ($1::int * interval '1 day')`,
+      [keep]
+    );
+    return result.rowCount ?? 0;
   }
 };
 
@@ -35034,6 +35246,7 @@ var RecallEngine = class {
         ...item.summary.category === void 0 ? {} : { category: item.summary.category },
         ...item.summary.status === void 0 ? {} : { status: item.summary.status },
         scope: item.summary.scope,
+        ...item.summary.origin === void 0 ? {} : { origin: item.summary.origin },
         updatedAt: item.summary.updatedAt,
         ...item.summary.eventTime === void 0 ? {} : { eventTime: item.summary.eventTime },
         ...item.summary.taskId === void 0 ? {} : { taskId: item.summary.taskId },
@@ -36197,7 +36410,8 @@ async function migrateDatabase(connectionString, adminConnectionString) {
     }
     await client.query("commit");
     await client.query("select pg_advisory_unlock(hashtext($1))", ["omb-v7-migrations"]);
-    return { applied: pending, total: files.length };
+    const vector = await probePgvector(client);
+    return { applied: pending, total: files.length, vector };
   } catch (error62) {
     await client.query("rollback").catch(() => {
     });
@@ -37585,7 +37799,16 @@ function createBoot(deps) {
       await deps.lifecycle?.ensureStarted();
       assertOpen();
       if (config2.autoMigrate && !migrated) {
-        await migrateDatabase(config2.databaseUrl, config2.adminDatabaseUrl);
+        const report = await migrateDatabase(config2.databaseUrl, config2.adminDatabaseUrl);
+        if (report.vector?.iterativeScan === false) {
+          logger.warn(`pgvector 降级：${report.vector.reason ?? "未知原因"}`);
+        }
+        void Promise.all([
+          store.pruneCheckpointEvents(90),
+          store.pruneCheckpointSessions(30)
+        ]).catch((error62) => {
+          logger.warn("清理过期检查点状态失败", { reason: messageOf8(error62) });
+        });
         migrated = true;
       }
       assertOpen();
@@ -41021,6 +41244,9 @@ async function buildEventRecallText(engine, context, query, scenario, budgetToke
     id: entry.hit.entityId,
     text: entry.text,
     source: "memory",
+    // T1 是自动注入：必须按实体真实写入者（user/job/tool/model）分类；
+    // 漏传 origin 会让所有命中都按 model=0.80，job(0.6)/tool(0.4) 被高估。
+    ...entry.hit.origin === void 0 ? {} : { origin: entry.hit.origin },
     entityIds: [entry.hit.entityId],
     refs: [entry.hit.entityId],
     scope: entry.hit.scope
@@ -41785,6 +42011,32 @@ function detectConfirmationSignal(userText, lastAssistantText) {
     text: `${confirmation}（确认上一条助手方案：${proposal}）`
   };
 }
+function matchWrittenSignal(signalText, writtenText) {
+  const signal = compact2(signalText).replace(/…$/u, "");
+  const written = compact2(writtenText);
+  if (signal.length === 0 || written.length === 0) {
+    return { score: 0, matched: 0, required: 1, contains: false };
+  }
+  const normalizedSignal = normalizeText(signal);
+  const normalizedWritten = normalizeText(written);
+  const contains = normalizedSignal.length >= 2 && normalizedWritten.includes(normalizedSignal);
+  if (contains) {
+    return { score: 1, matched: 1, required: 1, contains: true };
+  }
+  const signalTokens = [...new Set(tokenize(signal, 128).filter((token) => token.length >= 2))];
+  if (signalTokens.length === 0) {
+    return { score: 0, matched: 0, required: 1, contains: false };
+  }
+  const writtenTokens = new Set(tokenize(written, 2048));
+  const matched = signalTokens.reduce((count, token) => count + (writtenTokens.has(token) ? 1 : 0), 0);
+  const required2 = signalTokens.length <= 4 ? Math.min(2, signalTokens.length) : Math.max(3, Math.ceil(signalTokens.length * 0.3));
+  const score = matched / signalTokens.length;
+  return { score, matched, required: required2, contains: false };
+}
+function writtenSignalMatches(signalText, writtenText) {
+  const match = matchWrittenSignal(signalText, writtenText);
+  return match.contains || match.matched >= match.required && match.score >= (match.required <= 2 ? 0.5 : 0.3);
+}
 
 // plugin/v7/memory-check.ts
 var SESSION_LIMIT = 256;
@@ -41796,6 +42048,9 @@ var FORCED_LIMIT = 4;
 var SEEN_ASSISTANT_LIMIT = 128;
 var SEEN_SETTLEMENT_LIMIT = 64;
 var LAST_ASSISTANT_LIMIT = 2e3;
+var COMPACTION_SUBSTANTIVE_CHARS = 120;
+var HYDRATE_WAIT_MS = 300;
+var PENDING_EVENT_LIMIT = 512;
 function compact3(input2) {
   return input2.replace(/\s+/g, " ").trim();
 }
@@ -41830,14 +42085,49 @@ function subagentDetail(input2) {
   return text2;
 }
 function signalKey(signal) {
-  return `${signal.kind}:${hash2(compact3(signal.text))}`;
+  return `${signal.kind}:${hash2(compact3(signal.text).replace(/…$/u, ""))}`;
+}
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function numberOrUndefined(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : void 0;
+}
+function stringOrUndefined(value) {
+  return typeof value === "string" && value.length > 0 ? value : void 0;
+}
+function sameTurn(itemTurn, writeTurn) {
+  return itemTurn !== void 0 && writeTurn !== void 0 && itemTurn === writeTurn;
+}
+function isDurableKind(value) {
+  return typeof value === "string" && value in DURABLE_SIGNAL_LABELS;
+}
+function isSource(value) {
+  return value === "user" || value === "assistant" || value === "task" || value === "subagent";
 }
 var MemoryCheckpointLedger = class {
   sessions = /* @__PURE__ */ new Map();
+  journal;
+  reportError;
+  loadPromises = /* @__PURE__ */ new Map();
+  loaded = /* @__PURE__ */ new Set();
+  savePromises = /* @__PURE__ */ new Map();
+  dirty = /* @__PURE__ */ new Set();
+  pendingEvents = /* @__PURE__ */ new Map();
+  /** clear 期间禁止新的保存链；过期事件由 clear 的最终保存统一处理。 */
+  clearing = /* @__PURE__ */ new Set();
+  /** dispose 后立即拒绝新的展示/销账；落库由后台 disposeAsync 完成。 */
+  disposed = false;
+  constructor(options = {}) {
+    this.journal = options.journal;
+    this.reportError = options.onError ?? (() => {
+    });
+  }
   /** 观察一条**真实用户**消息；同一 turn 的同一文本只处理一次。 */
   observeUserMessage(sessionId, text2, position = {}) {
     const trimmed = text2.trim();
     if (trimmed.length === 0) return;
+    this.hydrateLater(sessionId);
     const state = this.stateOf(sessionId);
     const digest = hash2(trimmed);
     if (state.lastUserHash === digest && state.lastUserTurn === position.turn) return;
@@ -41849,6 +42139,7 @@ var MemoryCheckpointLedger = class {
     if (signals.length === 0) return;
     this.pushSignals(state, signals, position);
     state.shown = void 0;
+    this.scheduleSave(sessionId);
   }
   /**
    * 观察助手自己产出的文本（真实 `assistant/message` 事件，或宿主并入 pre-step 的消息）。
@@ -41858,13 +42149,17 @@ var MemoryCheckpointLedger = class {
   observeAssistantMessage(sessionId, text2, position = {}) {
     const trimmed = text2.trim();
     if (trimmed.length === 0) return;
+    this.hydrateLater(sessionId);
     const state = this.stateOf(sessionId);
     const digest = hash2(compact3(trimmed));
     if (state.assistantHash === digest) return;
     state.assistantHash = digest;
     state.lastAssistantText = compact3(trimmed).slice(0, LAST_ASSISTANT_LIMIT);
     const signals = detectAssistantSignals(trimmed, PENDING_LIMIT);
-    if (signals.length === 0) return;
+    if (signals.length === 0) {
+      this.scheduleSave(sessionId);
+      return;
+    }
     const fresh = [];
     for (const signal of signals) {
       const key = signalKey(signal);
@@ -41873,28 +42168,44 @@ var MemoryCheckpointLedger = class {
       fresh.push(signal);
     }
     while (state.seenAssistant.length > SEEN_ASSISTANT_LIMIT) state.seenAssistant.shift();
-    if (fresh.length === 0) return;
+    if (fresh.length === 0) {
+      this.scheduleSave(sessionId);
+      return;
+    }
     this.pushSignals(state, fresh, position);
+    this.scheduleSave(sessionId);
   }
   /**
    * 压缩事件：DSH 没有“压缩前”插件钩子，最早只能观察到 `compaction/start`
    * （它在摘要之前落库）。这里只登记一条强检查点，保留到下一次 pre-step 再展示，
    * 绝不伪造不存在的 pre-compaction hook。
    */
-  observeCompaction(sessionId, kind, compactionId) {
+  observeCompaction(sessionId, kind, compactionId, position = {}) {
+    this.hydrateLater(sessionId);
     const state = this.stateOf(sessionId);
     const key = compactionId === void 0 || compactionId.length === 0 ? "compaction" : `compaction:${compactionId}`;
     const existing = state.forced.find((item) => item.key === key);
     const text2 = `宿主压缩了上下文（${kind}）。清窗口前先落库：未写结论、错误/回归、版本/commit/GitHub 链接、未决问题。`;
     if (existing !== void 0) {
       existing.text = text2;
+      this.scheduleSave(sessionId);
       return;
     }
-    this.pushForced(state, { key, reason: "compaction", text: text2, renders: 0 });
+    this.pushForced(state, {
+      key,
+      reason: "compaction",
+      source: "system",
+      text: text2,
+      ...position.turn === void 0 ? {} : { turn: position.turn },
+      ...position.step === void 0 ? {} : { step: position.step },
+      ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
+      renders: 0
+    });
   }
   /** 任务完成：除了切任务边界，还要提醒写“本阶段结论、证据、未决问题”。 */
   observeTaskCompleted(sessionId, observation, position = {}) {
     if (observation.taskId.trim().length === 0) return;
+    this.hydrateLater(sessionId);
     const state = this.stateOf(sessionId);
     state.seq += 1;
     const detail = excerpt2(observation.text);
@@ -41903,7 +42214,9 @@ var MemoryCheckpointLedger = class {
     this.pushForced(state, {
       key: `task:${observation.taskId}:${state.seq}`,
       reason: "task-completed",
+      source: "task",
       text: text2,
+      matchText: `${observation.taskId} ${detail}`,
       ...position.turn === void 0 ? {} : { turn: position.turn },
       ...position.step === void 0 ? {} : { step: position.step },
       ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
@@ -41921,6 +42234,7 @@ var MemoryCheckpointLedger = class {
     const who = observation.childSessionId === void 0 ? "子代理" : `子代理 ${observation.childSessionId}`;
     const detail = excerpt2(subagentDetail(text2));
     const key = `subagent:${observation.childSessionId ?? "unknown"}:${hash2(detail)}`;
+    this.hydrateLater(sessionId);
     const state = this.stateOf(sessionId);
     if (state.seenSettlements.includes(key)) return;
     state.seenSettlements.push(key);
@@ -41934,89 +42248,313 @@ var MemoryCheckpointLedger = class {
     this.pushForced(state, {
       key: `subagent:${state.seq}`,
       reason: "subagent-settled",
+      source: "subagent",
       text: body,
+      matchText: `${observation.childSessionId ?? ""} ${detail}`,
       ...position.turn === void 0 ? {} : { turn: position.turn },
       ...position.step === void 0 ? {} : { step: position.step },
       ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
       renders: 0
     });
   }
-  /** 一次成功的 omb_remember/omb_update 销掉当前轮及更早的未记录信号与强制检查点。 */
-  noteWrite(sessionId, position = {}) {
+  /**
+   * 同步销账入口（兼容旧调用方/单测）。
+   *
+   * 没有 `write.text` 时**只更新 lastWriteTurn，不销账**：从“有一次成功写入”本身
+   * 无法证明它处理了哪条检查点，直接清空会让无关小写入吞掉未处理的提醒。
+   */
+  noteWrite(sessionId, position = {}, write) {
+    if (this.disposed) {
+      return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 };
+    }
+    this.hydrateLater(sessionId);
     const state = this.sessions.get(sessionId);
-    if (state === void 0) return;
-    const writeTurn = position.turn ?? state.lastUserTurn;
-    state.lastWriteTurn = writeTurn;
-    const kept = writeTurn === void 0 ? [] : state.pending.filter((item) => item.turn !== void 0 && item.turn > writeTurn);
-    state.pending.splice(0, state.pending.length, ...kept);
-    state.forced.splice(0, state.forced.length);
-    state.shown = void 0;
+    if (state === void 0) {
+      return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 };
+    }
+    return this.applyWrite(state, position, write);
+  }
+  /** 生产入口：先恢复该会话的持久化检查点，再按写入正文选择性销账。 */
+  async noteWriteAsync(sessionId, position = {}, write) {
+    if (this.disposed) {
+      return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 };
+    }
+    await this.hydrateWithin(sessionId);
+    const state = this.sessions.get(sessionId);
+    if (state === void 0) {
+      return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 };
+    }
+    return this.applyWrite(state, position, write);
   }
   /**
    * 生成本次 pre-step 的检查点文本；空串表示不显示，并应覆盖写空以清掉旧文本。
    *
    * 显示策略：首次/信号变化/跨轮立即显示；同一轮最多两次，第二次至少隔 12 步。
    * 强制检查点（压缩/任务完成/子代理结算）首次立即显示，最多再显示一次。
+   *
+   * 同步版本不等待持久化恢复；生产 pre-step 用 `renderAsync`。
    */
   render(sessionId, position = {}) {
-    const state = this.sessions.get(sessionId);
-    if (state === void 0) return "";
-    const turn = position.turn;
-    if (turn !== void 0) {
-      const kept = state.pending.filter((item) => item.expiresTurn === void 0 || turn < item.expiresTurn);
-      state.pending.splice(0, state.pending.length, ...kept);
-      const forced = state.forced.filter((item) => item.expiresTurn === void 0 || turn < item.expiresTurn);
-      state.forced.splice(0, state.forced.length, ...forced);
-    }
-    const pendingText = state.pending.length === 0 ? "" : this.pendingText(state, position);
-    const forcedText = this.forcedText(state, position);
-    if (pendingText.length === 0 && forcedText.length === 0) {
-      if (state.pending.length === 0) state.shown = void 0;
-      return "";
-    }
-    return [pendingText, forcedText].filter((part) => part.length > 0).join("\n\n");
+    return this.disposed ? "" : this.renderNow(sessionId, position);
+  }
+  /** 生产入口：先恢复该会话的持久化检查点，再生成文本。 */
+  async renderAsync(sessionId, position = {}) {
+    if (this.disposed) return "";
+    await this.hydrateWithin(sessionId);
+    return this.disposed ? "" : this.renderNow(sessionId, position);
   }
   /** 当前未记录信号数；`omb_status`/诊断可读。 */
   pendingCount(sessionId) {
-    return this.sessions.get(sessionId)?.pending.length ?? 0;
+    return this.disposed ? 0 : this.sessions.get(sessionId)?.pending.length ?? 0;
   }
   /** 当前未销账的强制检查点数（压缩/任务完成/子代理结算）；测试与诊断可读。 */
   forcedCount(sessionId) {
-    return this.sessions.get(sessionId)?.forced.length ?? 0;
+    return this.disposed ? 0 : this.sessions.get(sessionId)?.forced.length ?? 0;
   }
-  clear(sessionId) {
+  /** 清掉一个 session 的全部会话态；待办/强制项按“过期未处理”记事件。 */
+  clear(sessionId, expire = true) {
+    const state = this.sessions.get(sessionId);
+    if (state !== void 0 && expire) {
+      this.clearing.add(sessionId);
+      for (const item of state.pending) this.emitExpired(state, item, "signal");
+      for (const item of state.forced) this.emitExpired(state, item, "forced");
+    }
+    const previous = this.savePromises.get(sessionId);
     this.sessions.delete(sessionId);
+    this.loaded.delete(sessionId);
+    this.loadPromises.delete(sessionId);
+    this.dirty.delete(sessionId);
+    if (this.journal === void 0) {
+      this.pendingEvents.delete(sessionId);
+      this.clearing.delete(sessionId);
+      return;
+    }
+    const key = `${sessionId}\0clear`;
+    const task = (previous ?? Promise.resolve()).catch(() => void 0).then(async () => {
+      const events = this.pendingEvents.get(sessionId) ?? [];
+      this.pendingEvents.delete(sessionId);
+      await this.journal?.save(sessionId, this.emptySnapshot(), events);
+      await this.journal?.clear?.(sessionId);
+    }).catch((error62) => this.reportError("清空检查点状态失败", error62)).finally(() => this.clearing.delete(sessionId));
+    this.savePromises.set(key, task);
+    void task.finally(() => this.savePromises.delete(key));
+  }
+  /** 等待该会话的持久化恢复完成（供测试/诊断显式同步，不是轮询）。 */
+  async ready(sessionId) {
+    await this.ensureHydrated(sessionId);
+  }
+  /** 等待所有已排队的状态/事件写入落库。 */
+  async flush() {
+    for (let round = 0; round < 3; round += 1) {
+      const loads = [...this.loadPromises.values()];
+      if (loads.length > 0) await Promise.all(loads.map((promise2) => promise2.catch(() => void 0)));
+      for (const sessionId of this.sessions.keys()) this.scheduleSave(sessionId);
+      const saves = [...this.savePromises.values()];
+      if (saves.length === 0) return;
+      await Promise.all(saves.map((promise2) => promise2.catch(() => void 0)));
+      if (this.savePromises.size === 0 && this.dirty.size === 0) return;
+    }
   }
   dispose() {
-    this.sessions.clear();
+    this.disposed = true;
+    void this.disposeAsync();
   }
-  /** 入队一批信号：按 kind+文本去重，限制总量，并刷新展示状态。 */
+  /** 卸载时等待写入完成；调用方必须在 `store.close()` 之前 await。 */
+  async disposeAsync() {
+    await this.flush();
+    this.sessions.clear();
+    this.loaded.clear();
+    this.loadPromises.clear();
+    this.savePromises.clear();
+    this.dirty.clear();
+    this.pendingEvents.clear();
+  }
+  /** 入队一批信号：按 key 去重，限制总量，并刷新展示状态。 */
   pushSignals(state, signals, position) {
     for (const signal of signals) {
-      if (state.pending.some((item) => item.text === signal.text && item.kind === signal.kind)) continue;
+      const key = signalKey(signal);
+      if (state.pending.some((item2) => item2.key === key)) continue;
       state.seq += 1;
-      state.pending.push({
+      const eventKey = `${key}:${state.seq}`;
+      const item = {
         ...signal,
+        key,
+        eventKey,
+        source: signal.source ?? "user",
         ...position.turn === void 0 ? {} : { turn: position.turn },
         ...position.step === void 0 ? {} : { step: position.step },
         ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
-        seq: state.seq
+        seq: state.seq,
+        renders: 0
+      };
+      state.pending.push(item);
+      this.emit(state, {
+        checkpointKey: eventKey,
+        itemClass: "signal",
+        kind: signal.kind,
+        source: item.source,
+        event: "detected",
+        ...position.turn === void 0 ? {} : { turn: position.turn },
+        ...position.step === void 0 ? {} : { step: position.step },
+        seq: state.seq,
+        excerpt: excerpt2(signal.text),
+        excerptHash: hash2(compact3(signal.text))
       });
     }
-    while (state.pending.length > PENDING_LIMIT) state.pending.shift();
+    while (state.pending.length > PENDING_LIMIT) {
+      const dropped = state.pending.shift();
+      if (dropped !== void 0) this.emitExpired(state, dropped, "signal");
+    }
   }
   pushForced(state, entry) {
     const existing = state.forced.find((item) => item.key === entry.key);
     if (existing !== void 0) return;
     state.forced.push(entry);
-    while (state.forced.length > FORCED_LIMIT) state.forced.shift();
+    this.emit(state, {
+      checkpointKey: entry.key,
+      itemClass: "forced",
+      kind: entry.reason,
+      source: entry.source,
+      event: "detected",
+      ...entry.turn === void 0 ? {} : { turn: entry.turn },
+      ...entry.step === void 0 ? {} : { step: entry.step },
+      excerpt: excerpt2(entry.matchText ?? entry.text),
+      excerptHash: hash2(compact3(entry.matchText ?? entry.text))
+    });
+    while (state.forced.length > FORCED_LIMIT) {
+      const dropped = state.forced.shift();
+      if (dropped !== void 0) this.emitExpired(state, dropped, "forced");
+    }
+    this.scheduleSave(state.sessionId);
+  }
+  applyWrite(state, position, write) {
+    const writeTurn = position.turn ?? state.lastUserTurn;
+    state.lastWriteTurn = writeTurn;
+    const writeText = write?.text.trim() ?? "";
+    if (writeText.length === 0) {
+      return {
+        matchedSignals: 0,
+        matchedForced: 0,
+        remainingSignals: state.pending.length,
+        remainingForced: state.forced.length
+      };
+    }
+    const writtenEntityId = write?.entityIds?.[0];
+    let matchedSignals = 0;
+    const keptSignals = [];
+    for (const item of state.pending) {
+      const match = matchWrittenSignal(item.text, writeText);
+      if (!writtenSignalMatches(item.text, writeText)) {
+        keptSignals.push(item);
+        continue;
+      }
+      matchedSignals += 1;
+      this.emitWrite(state, item, "signal", writeTurn, writtenEntityId, match.score);
+    }
+    state.pending.splice(0, state.pending.length, ...keptSignals);
+    let matchedForced = 0;
+    const keptForced = [];
+    for (const item of state.forced) {
+      const match = this.matchForced(item, writeText);
+      if (!match.matched) {
+        keptForced.push(item);
+        continue;
+      }
+      matchedForced += 1;
+      this.emitWrite(state, item, "forced", writeTurn, writtenEntityId, match.score);
+    }
+    state.forced.splice(0, state.forced.length, ...keptForced);
+    if (matchedSignals > 0 || matchedForced > 0) state.shown = void 0;
+    this.scheduleSave(state.sessionId);
+    return {
+      matchedSignals,
+      matchedForced,
+      remainingSignals: state.pending.length,
+      remainingForced: state.forced.length
+    };
+  }
+  emitWrite(state, item, itemClass, writeTurn, writtenEntityId, score) {
+    const same = sameTurn(item.turn, writeTurn);
+    const base = {
+      checkpointKey: itemClass === "signal" ? item.eventKey : item.key,
+      itemClass,
+      kind: itemClass === "signal" ? item.kind : item.reason,
+      source: item.source,
+      ...writeTurn === void 0 ? {} : { turn: writeTurn },
+      excerpt: excerpt2("matchText" in item ? item.matchText ?? item.text : item.text),
+      excerptHash: hash2(compact3(item.text)),
+      ...writtenEntityId === void 0 ? {} : { writtenEntityId },
+      matchScore: score
+    };
+    this.emit(state, {
+      ...base,
+      event: same ? "written_same_turn" : "written_cross_turn"
+    });
+    if (item.renders === 0) this.emit(state, { ...base, event: "fallback" });
+  }
+  matchForced(item, writeText) {
+    if (item.reason === "compaction") {
+      if (compact3(writeText).length < COMPACTION_SUBSTANTIVE_CHARS) return { matched: false, score: 0 };
+      const categories = /(结论|证据|测试|命令|文件|未决|根因|commit|版本|链接|错误|失败|修复|发布|tag)/iu;
+      return categories.test(writeText) ? { matched: true, score: 1 } : { matched: false, score: 0 };
+    }
+    const target = item.matchText ?? item.text;
+    const match = matchWrittenSignal(target, writeText);
+    return { matched: writtenSignalMatches(target, writeText), score: match.score };
+  }
+  emitExpired(state, item, itemClass) {
+    this.emit(state, {
+      checkpointKey: itemClass === "signal" ? item.eventKey : item.key,
+      itemClass,
+      kind: itemClass === "signal" ? item.kind : item.reason,
+      source: item.source,
+      event: "expired",
+      ...item.turn === void 0 ? {} : { turn: item.turn },
+      ...item.step === void 0 ? {} : { step: item.step },
+      excerpt: excerpt2("matchText" in item ? item.matchText ?? item.text : item.text),
+      excerptHash: hash2(compact3(item.text))
+    });
+  }
+  renderNow(sessionId, position) {
+    const state = this.sessions.get(sessionId);
+    if (state === void 0) return "";
+    const turn = position.turn;
+    if (turn !== void 0) {
+      const keptPending = [];
+      for (const item of state.pending) {
+        if (item.expiresTurn !== void 0 && turn >= item.expiresTurn) {
+          this.emitExpired(state, item, "signal");
+        } else {
+          keptPending.push(item);
+        }
+      }
+      state.pending.splice(0, state.pending.length, ...keptPending);
+      const keptForced = [];
+      for (const item of state.forced) {
+        if (item.expiresTurn !== void 0 && turn >= item.expiresTurn) {
+          this.emitExpired(state, item, "forced");
+        } else {
+          keptForced.push(item);
+        }
+      }
+      state.forced.splice(0, state.forced.length, ...keptForced);
+    }
+    const pendingText = state.pending.length === 0 ? "" : this.pendingText(state, position);
+    const forcedText = this.forcedText(state, position);
+    if (pendingText.length === 0 && forcedText.length === 0) {
+      if (state.pending.length === 0) state.shown = void 0;
+      this.scheduleSave(sessionId);
+      return "";
+    }
+    this.scheduleSave(sessionId);
+    return [pendingText, forcedText].filter((part) => part.length > 0).join("\n\n");
   }
   /** 首次立即显示；之后最多再显示一次（同轮隔 12 步或跨轮），避免长任务每步刷屏。 */
   shouldRenderForced(entry, position) {
     if (entry.renders === 0) return true;
     if (entry.renders >= 2) return false;
-    const sameTurn = entry.lastRenderTurn !== void 0 && position.turn !== void 0 && entry.lastRenderTurn === position.turn;
-    if (!sameTurn) return true;
+    const sameTurnValue = entry.lastRenderTurn !== void 0 && position.turn !== void 0 && entry.lastRenderTurn === position.turn;
+    if (!sameTurnValue) return true;
     if (entry.lastRenderStep === void 0 || position.step === void 0) return false;
     return position.step - entry.lastRenderStep >= SAME_TURN_REPEAT_STEPS;
   }
@@ -42027,6 +42565,17 @@ var MemoryCheckpointLedger = class {
       entry.renders += 1;
       entry.lastRenderTurn = position.turn;
       entry.lastRenderStep = position.step;
+      this.emit(state, {
+        checkpointKey: entry.key,
+        itemClass: "forced",
+        kind: entry.reason,
+        source: entry.source,
+        event: "shown",
+        ...position.turn === void 0 ? {} : { turn: position.turn },
+        ...position.step === void 0 ? {} : { step: position.step },
+        excerpt: excerpt2(entry.text),
+        excerptHash: hash2(compact3(entry.text))
+      });
       lines.push(`[OMB 记忆检查点｜${forcedLabel(entry.reason)}]`, entry.text);
     }
     if (lines.length === 0) return "";
@@ -42039,21 +42588,35 @@ var MemoryCheckpointLedger = class {
   pendingText(state, position) {
     const missed = state.pending.some((item) => item.turn !== void 0 && position.turn !== void 0 && item.turn < position.turn);
     const stale = state.pending.some((item) => item.step !== void 0 && position.step !== void 0 && position.step - item.step >= SAME_TURN_REPEAT_STEPS);
-    const signature = state.pending.map((item) => `${item.kind}:${item.text}`).join("\0");
+    const signature = state.pending.map((item) => item.key).join("\0");
     const shown = state.shown;
-    const sameTurn = shown !== void 0 && shown.turn === position.turn;
-    if (shown !== void 0 && shown.signature === signature && sameTurn) {
+    const sameTurnValue = shown !== void 0 && shown.turn === position.turn;
+    if (shown !== void 0 && shown.signature === signature && sameTurnValue) {
       if (shown.count >= MAX_SAME_TURN_SHOWN) return "";
       if (shown.step === void 0 || position.step === void 0) return "";
       if (position.step - shown.step < SAME_TURN_REPEAT_STEPS) return "";
     }
-    const count = shown !== void 0 && shown.signature === signature && sameTurn ? shown.count + 1 : 1;
+    const count = shown !== void 0 && shown.signature === signature && sameTurnValue ? shown.count + 1 : 1;
     state.shown = {
       signature,
       count,
       ...position.turn === void 0 ? {} : { turn: position.turn },
       ...position.step === void 0 ? {} : { step: position.step }
     };
+    for (const item of state.pending) {
+      item.renders += 1;
+      this.emit(state, {
+        checkpointKey: item.eventKey,
+        itemClass: "signal",
+        kind: item.kind,
+        source: item.source,
+        event: "shown",
+        ...position.turn === void 0 ? {} : { turn: position.turn },
+        ...position.step === void 0 ? {} : { step: position.step },
+        excerpt: excerpt2(item.text),
+        excerptHash: hash2(compact3(item.text))
+      });
+    }
     return this.textOf(state, missed, stale);
   }
   textOf(state, missed, stale) {
@@ -42071,6 +42634,7 @@ var MemoryCheckpointLedger = class {
     const existing = this.sessions.get(sessionId);
     if (existing !== void 0) return existing;
     const state = {
+      sessionId,
       pending: [],
       seq: 0,
       seenAssistant: [],
@@ -42082,8 +42646,197 @@ var MemoryCheckpointLedger = class {
       const oldest = this.sessions.keys().next().value;
       if (oldest === void 0) break;
       this.sessions.delete(oldest);
+      this.loaded.delete(oldest);
     }
     return state;
+  }
+  /**
+   * 等待恢复但设上限：数据库连接慢/不可达时，pre-step 不能等满 5s 连接超时。
+   * 超时后按当前本地状态渲染；后台的 ensureHydrated 仍会完成并合并/保存。
+   */
+  async hydrateWithin(sessionId, timeoutMs = HYDRATE_WAIT_MS) {
+    if (this.journal === void 0 || this.loaded.has(sessionId)) return;
+    let timer;
+    const timeout = new Promise((resolve3) => {
+      timer = setTimeout(resolve3, Math.max(1, timeoutMs));
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([this.ensureHydrated(sessionId), timeout]);
+    } finally {
+      if (timer !== void 0) clearTimeout(timer);
+    }
+  }
+  hydrateLater(sessionId) {
+    if (this.journal === void 0) {
+      this.loaded.add(sessionId);
+      return;
+    }
+    void this.ensureHydrated(sessionId);
+  }
+  async ensureHydrated(sessionId) {
+    if (this.journal === void 0 || this.loaded.has(sessionId)) return;
+    const existing = this.loadPromises.get(sessionId);
+    if (existing !== void 0) {
+      await existing;
+      return;
+    }
+    const local = this.stateOf(sessionId);
+    const promise2 = (async () => {
+      try {
+        const raw = await this.journal?.load(sessionId);
+        if (this.sessions.get(sessionId) !== local) return;
+        const persisted = this.parsePersisted(raw);
+        if (persisted !== void 0) this.merge(local, persisted);
+        this.loaded.add(sessionId);
+        this.scheduleSave(sessionId);
+      } catch (error62) {
+        this.loaded.add(sessionId);
+        this.reportError("恢复检查点状态失败", error62);
+      }
+    })();
+    this.loadPromises.set(sessionId, promise2);
+    try {
+      await promise2;
+    } finally {
+      this.loadPromises.delete(sessionId);
+    }
+  }
+  parsePersisted(raw) {
+    if (!isRecord3(raw)) return void 0;
+    return raw;
+  }
+  merge(local, saved) {
+    const pendingByKey = /* @__PURE__ */ new Map();
+    for (const raw of saved.pending ?? []) {
+      const item = this.pendingOf(raw);
+      if (item !== void 0) pendingByKey.set(item.key, item);
+    }
+    for (const item of local.pending) pendingByKey.set(item.key, item);
+    local.pending.splice(0, local.pending.length, ...[...pendingByKey.values()].sort((left, right) => left.seq - right.seq).slice(-PENDING_LIMIT));
+    const forcedByKey = /* @__PURE__ */ new Map();
+    for (const raw of saved.forced ?? []) {
+      const item = this.forcedOf(raw);
+      if (item !== void 0) forcedByKey.set(item.key, item);
+    }
+    for (const item of local.forced) forcedByKey.set(item.key, item);
+    local.forced.splice(0, local.forced.length, ...[...forcedByKey.values()].sort((left, right) => (left.turn ?? 0) - (right.turn ?? 0)).slice(-FORCED_LIMIT));
+    local.seq = Math.max(local.seq, typeof saved.seq === "number" ? saved.seq : 0);
+    local.lastUserHash ??= stringOrUndefined(saved.lastUserHash);
+    local.lastUserTurn ??= numberOrUndefined(saved.lastUserTurn);
+    local.lastWriteTurn ??= numberOrUndefined(saved.lastWriteTurn);
+    local.lastAssistantText ??= stringOrUndefined(saved.lastAssistantText);
+    local.assistantHash ??= stringOrUndefined(saved.assistantHash);
+    if (local.shown === void 0) local.shown = this.shownOf(saved.shown);
+    for (const value of saved.seenAssistant ?? []) {
+      if (typeof value === "string" && !local.seenAssistant.includes(value)) local.seenAssistant.push(value);
+    }
+    while (local.seenAssistant.length > SEEN_ASSISTANT_LIMIT) local.seenAssistant.shift();
+    for (const value of saved.seenSettlements ?? []) {
+      if (typeof value === "string" && !local.seenSettlements.includes(value)) local.seenSettlements.push(value);
+    }
+    while (local.seenSettlements.length > SEEN_SETTLEMENT_LIMIT) local.seenSettlements.shift();
+  }
+  pendingOf(raw) {
+    if (!isRecord3(raw) || !isDurableKind(raw.kind) || typeof raw.text !== "string") return void 0;
+    const key = stringOrUndefined(raw.key) ?? signalKey({ kind: raw.kind, text: raw.text, strength: "strong" });
+    return {
+      kind: raw.kind,
+      text: raw.text.slice(0, MAX_EXCERPT + 1),
+      strength: raw.strength === "weak" ? "weak" : "strong",
+      source: isSource(raw.source) ? raw.source : "user",
+      key,
+      eventKey: stringOrUndefined(raw.eventKey) ?? key,
+      ...numberOrUndefined(raw.turn) === void 0 ? {} : { turn: numberOrUndefined(raw.turn) },
+      ...numberOrUndefined(raw.step) === void 0 ? {} : { step: numberOrUndefined(raw.step) },
+      ...numberOrUndefined(raw.expiresTurn) === void 0 ? {} : { expiresTurn: numberOrUndefined(raw.expiresTurn) },
+      seq: numberOrUndefined(raw.seq) ?? 0,
+      renders: typeof raw.renders === "number" ? Math.max(0, Math.trunc(raw.renders)) : 0
+    };
+  }
+  forcedOf(raw) {
+    if (!isRecord3(raw) || typeof raw.key !== "string" || typeof raw.text !== "string") return void 0;
+    const reason = raw.reason;
+    if (reason !== "compaction" && reason !== "task-completed" && reason !== "subagent-settled") return void 0;
+    return {
+      key: raw.key,
+      reason,
+      source: isSource(raw.source) ? raw.source : reason === "compaction" ? "system" : "task",
+      text: raw.text,
+      ...stringOrUndefined(raw.matchText) === void 0 ? {} : { matchText: stringOrUndefined(raw.matchText) },
+      ...numberOrUndefined(raw.turn) === void 0 ? {} : { turn: numberOrUndefined(raw.turn) },
+      ...numberOrUndefined(raw.step) === void 0 ? {} : { step: numberOrUndefined(raw.step) },
+      ...numberOrUndefined(raw.expiresTurn) === void 0 ? {} : { expiresTurn: numberOrUndefined(raw.expiresTurn) },
+      renders: typeof raw.renders === "number" ? Math.max(0, Math.trunc(raw.renders)) : 0,
+      ...numberOrUndefined(raw.lastRenderTurn) === void 0 ? {} : { lastRenderTurn: numberOrUndefined(raw.lastRenderTurn) },
+      ...numberOrUndefined(raw.lastRenderStep) === void 0 ? {} : { lastRenderStep: numberOrUndefined(raw.lastRenderStep) }
+    };
+  }
+  shownOf(raw) {
+    if (!isRecord3(raw) || typeof raw.signature !== "string" || typeof raw.count !== "number") return void 0;
+    return {
+      signature: raw.signature,
+      count: Math.max(0, Math.trunc(raw.count)),
+      ...numberOrUndefined(raw.turn) === void 0 ? {} : { turn: numberOrUndefined(raw.turn) },
+      ...numberOrUndefined(raw.step) === void 0 ? {} : { step: numberOrUndefined(raw.step) }
+    };
+  }
+  snapshot(sessionId) {
+    const state = this.sessions.get(sessionId);
+    if (state === void 0) return this.emptySnapshot();
+    return {
+      version: 1,
+      pending: state.pending,
+      forced: state.forced,
+      seq: state.seq,
+      ...state.lastUserHash === void 0 ? {} : { lastUserHash: state.lastUserHash },
+      ...state.lastUserTurn === void 0 ? {} : { lastUserTurn: state.lastUserTurn },
+      ...state.lastWriteTurn === void 0 ? {} : { lastWriteTurn: state.lastWriteTurn },
+      ...state.shown === void 0 ? {} : { shown: state.shown },
+      ...state.lastAssistantText === void 0 ? {} : { lastAssistantText: state.lastAssistantText },
+      ...state.assistantHash === void 0 ? {} : { assistantHash: state.assistantHash },
+      seenAssistant: state.seenAssistant,
+      seenSettlements: state.seenSettlements
+    };
+  }
+  emptySnapshot() {
+    return { version: 1, pending: [], forced: [], seq: 0, seenAssistant: [], seenSettlements: [] };
+  }
+  emit(state, event) {
+    if (this.journal === void 0) return;
+    const list = this.pendingEvents.get(state.sessionId) ?? [];
+    list.push({ ...event, sessionId: state.sessionId });
+    if (list.length > PENDING_EVENT_LIMIT) list.splice(0, list.length - PENDING_EVENT_LIMIT);
+    this.pendingEvents.set(state.sessionId, list);
+    this.scheduleSave(state.sessionId);
+  }
+  scheduleSave(sessionId) {
+    if (this.journal === void 0 || !this.loaded.has(sessionId)) return;
+    if (this.clearing.has(sessionId)) return;
+    if (!this.sessions.has(sessionId)) return;
+    this.dirty.add(sessionId);
+    if (this.savePromises.has(sessionId)) return;
+    const run2 = (async () => {
+      while (this.dirty.has(sessionId)) {
+        this.dirty.delete(sessionId);
+        const state = this.snapshot(sessionId);
+        const events = this.pendingEvents.get(sessionId) ?? [];
+        const batch = events.slice();
+        try {
+          await this.journal?.save(sessionId, state, batch);
+        } catch (error62) {
+          this.dirty.add(sessionId);
+          this.reportError("保存检查点状态失败", error62);
+          break;
+        }
+        const remaining = this.pendingEvents.get(sessionId) ?? [];
+        this.pendingEvents.set(sessionId, remaining.slice(batch.length));
+      }
+    })();
+    const tracked = run2.finally(() => {
+      this.savePromises.delete(sessionId);
+    });
+    this.savePromises.set(sessionId, tracked);
   }
 };
 
@@ -42121,7 +42874,10 @@ function createT1Session(deps) {
   const residentCache = /* @__PURE__ */ new Map();
   const lastT1 = /* @__PURE__ */ new Map();
   const contentWindow = new T1ContentWindow();
-  const memory = new MemoryCheckpointLedger();
+  const memory = new MemoryCheckpointLedger({
+    ...deps.checkpointJournal === void 0 ? {} : { journal: deps.checkpointJournal },
+    onError: (message, error62) => logger.warn(message, messageOf8(error62))
+  });
   let sequence = 0;
   const recentReferences = /* @__PURE__ */ new Map();
   const pendingToolCalls = /* @__PURE__ */ new Map();
@@ -42552,11 +43308,13 @@ function createT1Session(deps) {
     flushEvidence,
     observeUserMessage: (sessionId, text2, position) => memory.observeUserMessage(sessionId, text2, position ?? {}),
     observeAssistantMessage: (sessionId, text2, position) => memory.observeAssistantMessage(sessionId, text2, position ?? {}),
-    observeCompaction: (sessionId, kind, compactionId) => memory.observeCompaction(sessionId, kind, compactionId),
+    observeCompaction: (sessionId, kind, compactionId, position) => memory.observeCompaction(sessionId, kind, compactionId, position ?? {}),
     observeTaskCompleted: (sessionId, observation, position) => memory.observeTaskCompleted(sessionId, observation, position ?? {}),
     observeSubagentSettled: (sessionId, observation, position) => memory.observeSubagentSettled(sessionId, observation, position ?? {}),
-    renderMemoryCheckpoint: (sessionId, position) => memory.render(sessionId, position ?? {}),
-    noteMemoryWrite: (sessionId, position) => memory.noteWrite(sessionId, position ?? {}),
+    renderMemoryCheckpoint: (sessionId, position) => memory.renderAsync(sessionId, position ?? {}),
+    noteMemoryWrite: (sessionId, position, write) => memory.noteWriteAsync(sessionId, position ?? {}, write),
+    flushMemoryCheckpoints: () => memory.flush(),
+    flush: () => memory.flush(),
     memoryPendingCount: (sessionId) => memory.pendingCount(sessionId),
     clear,
     dispose
@@ -42655,18 +43413,20 @@ function createHostHooks(deps) {
   };
   const observeEvent = (sessionId, type, data) => {
     const dataRecord = asRecord(data);
+    const current = session.currentStep.get(sessionId);
+    const eventTurn = typeof dataRecord?.["turn"] === "number" ? dataRecord["turn"] : current?.turn;
+    const eventStep = typeof dataRecord?.["step"] === "number" ? dataRecord["step"] : current?.step;
+    const eventPosition = positionOf(eventTurn, eventStep);
     if (type === "assistant/message") {
       const message = asRecord(dataRecord?.["message"]);
       const text2 = contentText(message?.["content"] ?? dataRecord?.["content"]);
-      const turn = typeof dataRecord?.["turn"] === "number" ? dataRecord["turn"] : void 0;
-      const step = typeof dataRecord?.["step"] === "number" ? dataRecord["step"] : void 0;
       if (text2.trim().length > 0) {
-        session.observeAssistantMessage(sessionId, text2, positionOf(turn, step));
+        session.observeAssistantMessage(sessionId, text2, eventPosition);
       }
     }
     if (type === "user/message") {
       const settlement = subagentSettlementOfEvent(data);
-      if (settlement !== void 0) session.observeSubagentSettled(sessionId, settlement);
+      if (settlement !== void 0) session.observeSubagentSettled(sessionId, settlement, eventPosition);
     }
     const evidence = evidenceFromSessionEvent(type, data);
     for (const item of evidence) {
@@ -42678,7 +43438,7 @@ function createHostHooks(deps) {
             taskId: item.taskId,
             text: item.text,
             ...item.eventType === void 0 ? {} : { eventType: item.eventType }
-          });
+          }, eventPosition);
         }
       }
     }
@@ -42688,7 +43448,8 @@ function createHostHooks(deps) {
       session.observeCompaction(
         sessionId,
         type,
-        typeof dataRecord?.["compactionId"] === "string" ? dataRecord["compactionId"] : void 0
+        typeof dataRecord?.["compactionId"] === "string" ? dataRecord["compactionId"] : void 0,
+        eventPosition
       );
       session.residentCache.delete(sessionId);
       session.immediateT1.delete(sessionId);
@@ -42779,9 +43540,17 @@ function createHostHooks(deps) {
         const writtenSessionId = sessionFromExec(exec)?.sessionId;
         if (writtenSessionId !== void 0) {
           const position2 = session.currentStep.get(writtenSessionId);
-          session.noteMemoryWrite(writtenSessionId, position2 ?? {});
-          const turn = position2?.turn;
           const ids = [...toolResultText(result).matchAll(/\b(?:mem|st|chn|grp)_[0-9a-f-]{36}\b/g)].map((match) => match[0]);
+          const writtenText = [
+            eventText(execRecord?.["arguments"]),
+            toolResultText(result)
+          ].filter((part) => part.trim().length > 0).join("\n");
+          await session.noteMemoryWrite(
+            writtenSessionId,
+            position2 ?? {},
+            { text: writtenText, ...ids.length === 0 ? {} : { entityIds: [...new Set(ids)] } }
+          );
+          const turn = position2?.turn;
           if (turn !== void 0 && ids.length > 0 && store.markSessionCooldown !== void 0) {
             try {
               await store.markSessionCooldown(writtenSessionId, [...new Set(ids)], turn);
@@ -42907,7 +43676,7 @@ function createHostHooks(deps) {
     for (const settlement of subagentSettlementsOf(record2["messages"])) {
       session.observeSubagentSettled(sessionId, settlement, { turn, step });
     }
-    checkpointSink.write(sessionId, session.renderMemoryCheckpoint(sessionId, { turn, step }));
+    checkpointSink.write(sessionId, await session.renderMemoryCheckpoint(sessionId, { turn, step }));
     const triggered = session.pendingT1.get(sessionId);
     if (triggered !== void 0) {
       session.pendingT1.delete(sessionId);
@@ -43171,6 +43940,8 @@ async function disposeOnce(options) {
       name: "drain",
       budgetMs: budgets?.drainMs ?? TEARDOWN_PHASE_BUDGET_MS.drain,
       steps: [
+        // 检查点状态在 store.close 之前落库；它与业务写入共用 store，不能留到 store 阶段。
+        { name: "session.flush", run: () => options.session.flush?.() ?? Promise.resolve() },
         { name: "eventRuntime.stop", run: () => options.eventRuntime.stop() },
         { name: "projection.stop", run: () => options.projection.stop() },
         { name: "queue.stop", run: () => options.queue.stop() },
@@ -43269,6 +44040,47 @@ function formatPreviousTeardownLines() {
     ...last.failed.length === 0 ? [] : [`previousTeardownFailed=${last.failed.map((item) => `${item.name}:${oneLine2(item.reason)}`).join("; ")}`]
   ];
 }
+function percent(value) {
+  return `${(value * 100).toFixed(1)}%`;
+}
+async function formatCheckpointLines(store) {
+  let stats;
+  try {
+    stats = await store.checkpointStats();
+  } catch (error62) {
+    return ["checkpoint=unknown", `checkpointReason=${oneLine2(messageOf8(error62))}`];
+  }
+  const lines = [];
+  let fallback = 0;
+  for (const row of stats.rows) {
+    const written = row.writtenSameTurn + row.writtenCrossTurn;
+    const rate = row.detected <= 0 ? 0 : written / row.detected;
+    fallback += row.fallback;
+    lines.push(
+      `checkpointKind=${row.kind} source=${row.source ?? "unknown"} class=${row.itemClass} detected=${row.detected} shown=${row.shown} writtenSameTurn=${row.writtenSameTurn} writtenCrossTurn=${row.writtenCrossTurn} expired=${row.expired} fallback=${row.fallback} conversion=${percent(rate)}`
+    );
+  }
+  for (const row of stats.forced) {
+    lines.push(`checkpointForced=${row.kind} handled=${row.handled} expired=${row.expired}`);
+  }
+  lines.push(`checkpointFallback=${fallback}`);
+  lines.push(
+    `checkpointTrend=${stats.trend.windowHours}h current=${percent(stats.trend.currentRate)}(${stats.trend.currentDetected} detected) previous=${percent(stats.trend.previousRate)}(${stats.trend.previousDetected} detected)`
+  );
+  return lines;
+}
+async function formatPgvectorLines(store) {
+  try {
+    const support = await store.vectorSupport(true);
+    return [
+      `pgvector=${support.version ?? "missing"}`,
+      `vectorMode=${support.iterativeScan ? "iterative" : support.version === void 0 ? "disabled" : "exact"}`,
+      ...support.reason === void 0 ? [] : [`vectorReason=${oneLine2(support.reason)}`]
+    ];
+  } catch (error62) {
+    return ["pgvector=unknown", `vectorReason=${oneLine2(messageOf8(error62))}`];
+  }
+}
 async function createStatusTool(deps) {
   const { config: config2, supervisor, store, embedder, queue, startup } = deps;
   const surfaceLines = supervisor.statusLines();
@@ -43295,6 +44107,10 @@ async function createStatusTool(deps) {
       `reason=${messageOf8(error62)}`,
       "projection=unknown",
       "projectionReason=db-down",
+      "checkpoint=unknown",
+      "checkpointReason=db-down",
+      "pgvector=unknown",
+      "vectorReason=db-down",
       ...runtimeUnknownLines(config2.jobs, "db-down"),
       // 数据库不可达时 LISTEN 也必然断开/在退避：连接读数正是这时候最该如实报出来。
       ...deps.listenStatusLines(),
@@ -43327,6 +44143,8 @@ async function createStatusTool(deps) {
       `archived=${archived.rows[0]?.count ?? "0"}`,
       `embedding=${embeddingAvailable ? embedder.model : "unavailable"}`,
       ...embeddingReason === void 0 ? [] : [`embeddingReason=${embeddingReason}`],
+      ...await formatPgvectorLines(store),
+      ...await formatCheckpointLines(store),
       `meta=${meta3.rows.map((row) => `${row.key}:${JSON.stringify(row.value)}`).join(",") || "none"}`,
       ...describeJobHealth({
         enabled: config2.jobs,
@@ -43878,7 +44696,12 @@ function apply(ctx, rawConfig) {
     // 日历日时区是显式配置：缺省取宿主时区（组合根解析一次），检索模块自己不读本地时区。
     config: createRetrievalConfig({ timezone: config2.timeZone })
   });
-  const session = createT1Session({ store, logger });
+  const checkpointJournal = {
+    load: (sessionId) => store.loadCheckpointSession(sessionId),
+    save: (sessionId, state, events) => store.saveCheckpointSession(sessionId, state, events),
+    clear: (sessionId) => store.clearCheckpointSession(sessionId)
+  };
+  const session = createT1Session({ store, logger, checkpointJournal });
   const recallService = new RecallService(engine, dynamicService, (injection) => session.rememberPendingRecall(injection));
   const maintenance = new PostgresMaintenance(store.db);
   const timerStore = new PostgresTimerStore(store.db);

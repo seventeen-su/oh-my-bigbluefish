@@ -18,6 +18,7 @@ import type { Supervisor } from './supervisor.js'
 import { lastTeardown } from './teardown.js'
 import { messageOf } from './messages.js'
 import { runtimeUnknownLines } from './event-runtime.js'
+import type { CheckpointStats } from '../../packages/v7/src/ports/checkpoints.js'
 
 export interface StatusDeps {
   readonly config: V7Config
@@ -92,6 +93,65 @@ export function formatPreviousTeardownLines(): string[] {
   ]
 }
 
+function percent(value: number): string {
+  return `${(value * 100).toFixed(1)}%`
+}
+
+/**
+ * 检查点转化率读数：按 item_class/kind/source 分行，不把不同来源混成一个平均数。
+ * 事件查询失败时显式 unknown，不伪报 0。
+ */
+export async function formatCheckpointLines(
+  store: Pick<PostgresStore, 'checkpointStats'>,
+): Promise<string[]> {
+  let stats: CheckpointStats
+  try {
+    stats = await store.checkpointStats()
+  } catch (error) {
+    return ['checkpoint=unknown', `checkpointReason=${oneLine(messageOf(error))}`]
+  }
+  const lines: string[] = []
+  let fallback = 0
+  for (const row of stats.rows) {
+    const written = row.writtenSameTurn + row.writtenCrossTurn
+    const rate = row.detected <= 0 ? 0 : written / row.detected
+    fallback += row.fallback
+    lines.push(
+      `checkpointKind=${row.kind} source=${row.source ?? 'unknown'} class=${row.itemClass}`
+        + ` detected=${row.detected} shown=${row.shown} writtenSameTurn=${row.writtenSameTurn}`
+        + ` writtenCrossTurn=${row.writtenCrossTurn} expired=${row.expired} fallback=${row.fallback}`
+        + ` conversion=${percent(rate)}`,
+    )
+  }
+  for (const row of stats.forced) {
+    lines.push(`checkpointForced=${row.kind} handled=${row.handled} expired=${row.expired}`)
+  }
+  lines.push(`checkpointFallback=${fallback}`)
+  lines.push(
+    `checkpointTrend=${stats.trend.windowHours}h current=${percent(stats.trend.currentRate)}`
+      + `(${stats.trend.currentDetected} detected) previous=${percent(stats.trend.previousRate)}`
+      + `(${stats.trend.previousDetected} detected)`,
+  )
+  return lines
+}
+
+/** pgvector 能力读数：低版本必须看得出当前是 exact scan 还是不可用。 */
+export async function formatPgvectorLines(
+  store: Pick<PostgresStore, 'vectorSupport'>,
+): Promise<string[]> {
+  try {
+    // status 是诊断入口：每次重新探测，扩展升级后不用重启进程才能看到新版本。
+    const support = await store.vectorSupport(true)
+    return [
+      `pgvector=${support.version ?? 'missing'}`,
+      `vectorMode=${support.iterativeScan ? 'iterative' : support.version === undefined ? 'disabled' : 'exact'}`,
+      ...(support.reason === undefined ? [] : [`vectorReason=${oneLine(support.reason)}`]),
+    ]
+  } catch (error) {
+    return ['pgvector=unknown', `vectorReason=${oneLine(messageOf(error))}`]
+  }
+}
+
 export async function createStatusTool(deps: StatusDeps): Promise<Result<string>> {
   const { config, supervisor, store, embedder, queue, startup } = deps
   // 宿主面读数：每次状态调用做一次真实自检（tools.get），不轮询、不缓存成 7/7。
@@ -131,6 +191,10 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
       `reason=${messageOf(error)}`,
       'projection=unknown',
       'projectionReason=db-down',
+      'checkpoint=unknown',
+      'checkpointReason=db-down',
+      'pgvector=unknown',
+      'vectorReason=db-down',
       ...runtimeUnknownLines(config.jobs, 'db-down'),
       // 数据库不可达时 LISTEN 也必然断开/在退避：连接读数正是这时候最该如实报出来。
       ...deps.listenStatusLines(),
@@ -163,6 +227,8 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
       `archived=${archived.rows[0]?.count ?? '0'}`,
       `embedding=${embeddingAvailable ? embedder.model : 'unavailable'}`,
       ...(embeddingReason === undefined ? [] : [`embeddingReason=${embeddingReason}`]),
+      ...(await formatPgvectorLines(store)),
+      ...(await formatCheckpointLines(store)),
       `meta=${meta.rows.map(row => `${row.key}:${JSON.stringify(row.value)}`).join(',') || 'none'}`,
       ...describeJobHealth({
         enabled: config.jobs,

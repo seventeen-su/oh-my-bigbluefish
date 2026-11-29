@@ -1,3 +1,5 @@
+import { normalizeText, tokenize } from './text.js'
+
 /**
  * 主动记忆的“可写信号”识别：只做保守的正则/结构判断，不调用 LLM。
  *
@@ -279,4 +281,53 @@ export function detectConfirmationSignal(
     source: 'user',
     text: `${confirmation}（确认上一条助手方案：${proposal}）`,
   }
+}
+
+/** 一次“检查点是否真的写进长期库”的机械重合判定。 */
+export interface WrittenSignalMatch {
+  /** 0..1；信号 token 被写入文本覆盖的比例。 */
+  readonly score: number
+  readonly matched: number
+  readonly required: number
+  /** 信号原文（去掉检查点省略号）直接出现在写入文本里。 */
+  readonly contains: boolean
+}
+
+/**
+ * 判断一次成功写入是否处理了某条检查点。
+ *
+ * 这不是语义相似度：只做 NFKC/大小写归一后，用与写入侧相同的 CJK bigram + 英文词
+ * tokenizer 求覆盖。短信号（≤4 个 token）要求至少 2 个 token 或原文包含；长信号要求
+ * 至少 3 个且覆盖 ≥30%。这样“无关的小写入”不能清掉子代理/阶段结论检查点，而真正
+ * 写了同一条结论的正文能稳定命中。宁可漏销账（下一次检查点继续提醒），也不虚高转化率。
+ */
+export function matchWrittenSignal(signalText: string, writtenText: string): WrittenSignalMatch {
+  const signal = compact(signalText).replace(/…$/u, '')
+  const written = compact(writtenText)
+  if (signal.length === 0 || written.length === 0) {
+    return { score: 0, matched: 0, required: 1, contains: false }
+  }
+  const normalizedSignal = normalizeText(signal)
+  const normalizedWritten = normalizeText(written)
+  const contains = normalizedSignal.length >= 2 && normalizedWritten.includes(normalizedSignal)
+  if (contains) {
+    return { score: 1, matched: 1, required: 1, contains: true }
+  }
+  const signalTokens = [...new Set(tokenize(signal, 128).filter(token => token.length >= 2))]
+  if (signalTokens.length === 0) {
+    return { score: 0, matched: 0, required: 1, contains: false }
+  }
+  const writtenTokens = new Set(tokenize(written, 2048))
+  const matched = signalTokens.reduce((count, token) => count + (writtenTokens.has(token) ? 1 : 0), 0)
+  const required = signalTokens.length <= 4
+    ? Math.min(2, signalTokens.length)
+    : Math.max(3, Math.ceil(signalTokens.length * 0.3))
+  const score = matched / signalTokens.length
+  return { score, matched, required, contains: false }
+}
+
+/** 一次写入是否足以销掉该信号：直接包含，或达到短/长信号的覆盖门槛。 */
+export function writtenSignalMatches(signalText: string, writtenText: string): boolean {
+  const match = matchWrittenSignal(signalText, writtenText)
+  return match.contains || (match.matched >= match.required && match.score >= (match.required <= 2 ? 0.5 : 0.3))
 }

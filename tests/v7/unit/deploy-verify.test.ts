@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -53,7 +53,22 @@ function writeJson(dir: string, name: string, value: unknown): void {
   writeFileSync(join(dir, name), `${JSON.stringify(value, null, 2)}\n`, 'utf8')
 }
 
-function packageJson(version = '7.4.2', pointer = './lib-gen/v7-g70/plugin/v7/index.js'): Record<string, unknown> {
+/** 从仓库真源读取，避免每次版本 bump 都手改测试常量。 */
+const SOURCE_PACKAGE = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as {
+  version: string
+  exports: Record<string, string>
+}
+const SOURCE_MANIFEST = JSON.parse(readFileSync(join(REPO_ROOT, 'version-manifest.json'), 'utf8')) as {
+  version: string
+}
+const SOURCE_POINTER = SOURCE_PACKAGE.exports['./v7'] ?? ''
+const EXPECTED: ExpectedBuild = {
+  version: SOURCE_MANIFEST.version,
+  pointer: SOURCE_POINTER,
+  generation: /v7-g(\d+)/.exec(SOURCE_POINTER)?.[1] ?? 'unknown',
+}
+
+function packageJson(version = EXPECTED.version, pointer = EXPECTED.pointer): Record<string, unknown> {
   return {
     name: 'oh-my-bigbluefish',
     version,
@@ -65,14 +80,8 @@ function packageJson(version = '7.4.2', pointer = './lib-gen/v7-g70/plugin/v7/in
   }
 }
 
-function versionManifest(version = '7.4.2'): Record<string, unknown> {
+function versionManifest(version = EXPECTED.version): Record<string, unknown> {
   return { major: 7, version, description: 'test' }
-}
-
-const EXPECTED: ExpectedBuild = {
-  version: '7.4.2',
-  pointer: './lib-gen/v7-g70/plugin/v7/index.js',
-  generation: '70',
 }
 
 afterEach(() => {
@@ -90,10 +99,10 @@ describe('部署后版本守卫 expectedBuildOf', () => {
   it('版本漂移或缺少 exports["./v7"] 时直接失败，不产生一次错误部署', () => {
     expect(() => verify.expectedBuildOf({
       packageJson: packageJson('7.3.0'),
-      versionManifest: versionManifest('7.4.2'),
+      versionManifest: versionManifest(),
     })).toThrow(/版本漂移/u)
     expect(() => verify.expectedBuildOf({
-      packageJson: { name: 'oh-my-bigbluefish', version: '7.4.2', exports: {} },
+      packageJson: { name: 'oh-my-bigbluefish', version: EXPECTED.version, exports: {} },
       versionManifest: versionManifest(),
     })).toThrow(/exports\["\.\/v7"\]/u)
   })
@@ -127,8 +136,8 @@ describe('部署后版本守卫 verifyDeployedArtifacts', () => {
       'profile package.json exports["./v7"]',
       'deployed bundle',
     ])
-    expect(result.issues[0]).toMatchObject({ expected: '7.4.2', actual: '7.3.0' })
-    expect(verify.describeDeployIssues(result.issues)).toContain('期望 7.4.2，实际 7.3.0')
+    expect(result.issues[0]).toMatchObject({ expected: EXPECTED.version, actual: '7.3.0' })
+    expect(verify.describeDeployIssues(result.issues)).toContain(`期望 ${EXPECTED.version}，实际 7.3.0`)
     expect(verify.describeDeployIssues(result.issues)).toContain('重新 pnpm v7:build')
   })
 
@@ -144,8 +153,9 @@ describe('部署后版本守卫目录校验（临时目录，不写 profile）',
     const deployedDir = tempDir()
     writeJson(deployedDir, 'package.json', packageJson())
     writeJson(deployedDir, 'version-manifest.json', versionManifest())
-    mkdirSync(join(deployedDir, 'lib-gen', 'v7-g70', 'plugin', 'v7'), { recursive: true })
-    writeFileSync(join(deployedDir, 'lib-gen', 'v7-g70', 'plugin', 'v7', 'index.js'), 'export const apply = () => {}\n')
+    const bundlePath = join(deployedDir, EXPECTED.pointer.replace(/^\.\//, ''))
+    mkdirSync(dirname(bundlePath), { recursive: true })
+    writeFileSync(bundlePath, 'export const apply = () => {}\n')
 
     expect(verify.verifyDeployedDirectory({ deployedDir, expected: EXPECTED })).toMatchObject({ ok: true, issues: [] })
 
@@ -156,7 +166,7 @@ describe('部署后版本守卫目录校验（临时目录，不写 profile）',
     expect(after.issues).toEqual([
       expect.objectContaining({
         field: 'profile version-manifest.json version',
-        expected: '7.4.2',
+        expected: EXPECTED.version,
         actual: '7.3.0',
       }),
     ])
@@ -165,10 +175,18 @@ describe('部署后版本守卫目录校验（临时目录，不写 profile）',
   it('v7-deploy.mjs dry-run 读取临时 profile 但不写盘，输出构建版本并做源版本校验', () => {
     const profileDir = tempDir()
     writeJson(profileDir, 'package.json', { name: 'dsh-profile-test', private: true })
+    // 干净克隆可能没有 lib-gen：给脚本一个临时构建根，只放这次 dry-run 需要的
+    // package.json/version-manifest/bundle，测试不再依赖仓库当前是否构建过。
+    const buildRoot = tempDir()
+    writeJson(buildRoot, 'package.json', packageJson())
+    writeJson(buildRoot, 'version-manifest.json', versionManifest())
+    const bundlePath = join(buildRoot, EXPECTED.pointer.replace(/^\.\//, ''))
+    mkdirSync(dirname(bundlePath), { recursive: true })
+    writeFileSync(bundlePath, 'export const apply = () => {}\n')
 
     const result = spawnSync(process.execPath, ['scripts/v7-deploy.mjs'], {
       cwd: REPO_ROOT,
-      env: { ...process.env, OMB_PROFILE_DIR: profileDir },
+      env: { ...process.env, OMB_PROFILE_DIR: profileDir, OMB_DEPLOY_ROOT: buildRoot },
       encoding: 'utf8',
       timeout: 60_000,
       shell: false,

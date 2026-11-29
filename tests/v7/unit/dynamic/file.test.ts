@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -29,7 +29,9 @@ function context(overrides: { root?: string; signal?: AbortSignal } = {}): FakeC
 }
 
 beforeAll(async () => {
-  ROOT = await mkdtemp(path.join(os.tmpdir(), 'omb-v7-file-'))
+  // Windows 的 os.tmpdir() 可能是 8.3 短路径；默认 fs.realpath 会返回长路径。
+  // 先把 ROOT 归一成 realpath，保证 FakeContext 的文件映射键与解析结果一致。
+  ROOT = await realpath(await mkdtemp(path.join(os.tmpdir(), 'omb-v7-file-')))
   await put('a.txt', 'plain')
   await put('notes/a.txt', 'hello\nworld')
   await put('data.json', '{"a":{"b":[10,20]}}')

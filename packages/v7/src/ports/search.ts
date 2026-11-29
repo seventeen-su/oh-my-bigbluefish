@@ -73,6 +73,11 @@ export interface EntitySummary {
   readonly snippet: string
   readonly archived: boolean
   readonly isCurrent: boolean
+  /**
+   * 实体写入者来源（`omb.entity.origin`）：`user`/`assistant`/`model`/`job:*`/`tool:*`。
+   * T1 注入用它做信任分类；缺失时按 model 处理，绝不能把 job/tool 内容显示成 0.80。
+   */
+  readonly origin?: string
   /** 内容真值状态；`active` 之外的条目只能在历史检索里出现，必须带生命周期标记。 */
   readonly lifecycle: EntityLifecycle
   /** 被取代的时间与取代者（历史条目标记用）。 */

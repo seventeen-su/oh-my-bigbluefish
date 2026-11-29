@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
+  formatCheckpointLines,
   formatManagedDbLines,
+  formatPgvectorLines,
   formatPreviousTeardownLines,
 } from '../../../plugin/v7/status.js'
+import type { PostgresStore } from '../../../packages/v7/src/adapters/postgres/store.js'
 import type { ManagedPostgresStatus } from '../../../packages/v7/src/adapters/postgres/managed.js'
 import { createDisposer, resetTeardownLedger, type DisposerOptions } from '../../../plugin/v7/teardown.js'
 import type { Logger } from '../../../packages/v7/src/ports/jobs.js'
@@ -86,6 +89,54 @@ function disposeOptions(overrides: Partial<DisposerOptions> = {}): DisposerOptio
   }
 }
 
+describe('omb_status 的检查点转化率与 pgvector 读数', () => {
+  it('按 kind/source 输出转化率、forced handled/expired 与趋势', async () => {
+    const store = {
+      checkpointStats: async () => ({
+        rows: [{
+          itemClass: 'signal' as const,
+          kind: 'preference',
+          source: 'user',
+          detected: 4,
+          shown: 3,
+          writtenSameTurn: 1,
+          writtenCrossTurn: 1,
+          expired: 2,
+          fallback: 1,
+        }],
+        forced: [{ kind: 'compaction', handled: 2, expired: 1 }],
+        trend: { windowHours: 24, currentRate: 0.5, previousRate: 0.25, currentDetected: 4, previousDetected: 4 },
+      }),
+    } as unknown as Pick<PostgresStore, 'checkpointStats'>
+    const lines = await formatCheckpointLines(store)
+    expect(lines).toContain(
+      'checkpointKind=preference source=user class=signal detected=4 shown=3 writtenSameTurn=1'
+        + ' writtenCrossTurn=1 expired=2 fallback=1 conversion=50.0%',
+    )
+    expect(lines).toContain('checkpointForced=compaction handled=2 expired=1')
+    expect(lines).toContain('checkpointTrend=24h current=50.0%(4 detected) previous=25.0%(4 detected)')
+  })
+
+  it('查询失败时显式 unknown，不伪报 0', async () => {
+    const store = {
+      checkpointStats: async () => { throw new Error('relation missing') },
+    } as unknown as Pick<PostgresStore, 'checkpointStats'>
+    await expect(formatCheckpointLines(store)).resolves.toEqual([
+      'checkpoint=unknown',
+      'checkpointReason=relation missing',
+    ])
+  })
+
+  it('pgvector 0.6 显示 exact，缺失显示 disabled，查询失败显示 unknown', async () => {
+    const exact = { vectorSupport: async () => ({ version: '0.6.0', iterativeScan: false, reason: 'too old' }) } as unknown as Pick<PostgresStore, 'vectorSupport'>
+    expect(await formatPgvectorLines(exact)).toEqual(['pgvector=0.6.0', 'vectorMode=exact', 'vectorReason=too old'])
+    const missing = { vectorSupport: async () => ({ iterativeScan: false, reason: 'missing' }) } as unknown as Pick<PostgresStore, 'vectorSupport'>
+    expect(await formatPgvectorLines(missing)).toEqual(['pgvector=missing', 'vectorMode=disabled', 'vectorReason=missing'])
+    const broken = { vectorSupport: async () => { throw new Error('probe boom') } } as unknown as Pick<PostgresStore, 'vectorSupport'>
+    expect(await formatPgvectorLines(broken)).toEqual(['pgvector=unknown', 'vectorReason=probe boom'])
+  })
+})
+
 describe('omb_status 的上一代 teardown 读数', () => {
   it('给定从未卸载当格式化则报 none', () => {
     expect(formatPreviousTeardownLines()).toEqual(['previousTeardown=none'])
@@ -96,7 +147,7 @@ describe('omb_status 的上一代 teardown 读数', () => {
     const lines = formatPreviousTeardownLines()
     expect(lines).toContain('previousTeardown=ok')
     expect(lines).toContain('previousTeardownManagedDb=stopped')
-    expect(lines).toContain('previousTeardownSteps=completed:6 timedOut:0 failed:0')
+    expect(lines).toContain('previousTeardownSteps=completed:7 timedOut:0 failed:0')
     expect(lines.some(line => line.startsWith('previousTeardownFailed='))).toBe(false)
   })
 

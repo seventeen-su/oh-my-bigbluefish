@@ -12,7 +12,8 @@ Oh-My-bigbluefish 是运行在 DSH 中的记忆增强插件。它将记忆、状
 - 将零散记忆组织为思维链和关联组。
 - 在后台完成抽取、去重、冲突检测、线索转事实、链接建议和遗忘。
 - 提供 7 个工具和 4 篇技能说明，覆盖记忆、召回、状态和后台巩固。
-- 每轮通过常驻记忆协议和“未记录信号”检查点提醒模型主动写入；写完即销账，不靠模型自觉。
+- 每轮通过常驻记忆协议和“未记录信号”检查点提醒模型主动写入；写入正文与信号摘录匹配才销账，避免无关小写入吞掉提醒。
+- 检查点状态持久化，重启/热重载后继续；`omb_status` 按信号类型和来源显示检测→展示→写入转化率，以及压缩/任务/子代理检查点的 handled/expired。
 
 ## 设计与架构
 
@@ -69,6 +70,8 @@ T0 注入长期偏好、当前状态和库索引。T1 在用户消息、工具�
 
 安装包包含运行产物、数据库迁移和嵌入模型。安装过程不需要构建步骤、下载脚本或手动复制文件。首次启动时，插件会自动创建数据库结构。自动迁移会用插件自己的连接执行 DDL；生产环境建议改为用管理角色执行一次 `pnpm v7:db:setup`，并在配置中关闭 `autoMigrate`。
 
+数据库要求：PostgreSQL 17（测试基线）以及 `vector`、`pg_trgm` 扩展。`pgvector >= 0.8` 时向量通道使用 `hnsw.iterative_scan`；0.6/0.7 会退化为 exact scan（结果完整但更慢），`omb_status` 会显示 `vectorMode=exact` 与原因；未安装时显示 `pgvector=missing` 并禁用向量通道。
+
 ## 配置
 
 默认连接 `postgres://omb:omb@127.0.0.1:5432/omb` 只是本机 loopback 开发默认，不是生产安全配置：口令公开、没有 TLS，且 `v7:db:setup` 会让连接串里的角色成为 schema/表 owner。生产或共享环境必须覆盖 `databaseUrl` 与口令，并按 [docs/SECURITY.md](docs/SECURITY.md#数据库连接) 收紧监听、认证、TLS 和角色权限。在插件配置中修改 `databaseUrl` 可以连接其他数据库。
@@ -78,6 +81,7 @@ T0 注入长期偏好、当前状态和库索引。T1 在用户消息、工具�
 - `autoMigrate`：启动时自动升级数据库结构。
 - `jobs`：启用后台巩固任务。
 - `embeddingModel`：嵌入模型目录，默认使用包内模型。
+- `recallCooldownTurns`：记录会话内刚写入实体的自动召回冷却轮数，默认 3；`0` 关闭。
 - `urlAllowlist`：允许动态 URL 读取的域名列表，默认关闭。
 
 ## 使用
@@ -96,7 +100,12 @@ DSH 会加载 4 篇技能说明：`omb-memory`、`omb-recall`、`omb-state`、`o
 
 ## 维护
 
-运行状态通过 `omb_status` 查看。
+运行状态通过 `omb_status` 查看。检查点相关读数包括：
+
+- `checkpointKind=<kind> source=<source> class=<signal|forced> ... conversion=<百分比>`：按类型/来源的检测、展示、同轮/跨轮写入、过期、未展示即写入（fallback）。
+- `checkpointForced=<reason> handled=<n> expired=<n>`：压缩、任务完成、子代理结算分别统计。
+- `checkpointTrend=24h ...`：当前窗口与前一窗口的总体转化率。
+- `pgvector=<版本>`、`vectorMode=<iterative|exact|disabled>`：向量能力与降级状态。
 
 数据库备份：
 

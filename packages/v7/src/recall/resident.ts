@@ -1021,6 +1021,9 @@ export async function buildEventRecallText(
     id: entry.hit.entityId,
     text: entry.text,
     source: 'memory',
+    // T1 是自动注入：必须按实体真实写入者（user/job/tool/model）分类；
+    // 漏传 origin 会让所有命中都按 model=0.80，job(0.6)/tool(0.4) 被高估。
+    ...(entry.hit.origin === undefined ? {} : { origin: entry.hit.origin }),
     entityIds: [entry.hit.entityId],
     refs: [entry.hit.entityId],
     scope: entry.hit.scope,

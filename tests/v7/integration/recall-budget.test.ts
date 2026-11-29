@@ -5,7 +5,7 @@ import type { WriteEntityInput } from '../../../packages/v7/src/domain/entity.js
 import type { Clock } from '../../../packages/v7/src/ports/clock.js'
 import type { Embedder } from '../../../packages/v7/src/ports/embedding.js'
 import { RecallEngine } from '../../../packages/v7/src/retrieval/engine.js'
-import { derived, normalized, prepareDatabase, resetDatabase, store } from './helpers.js'
+import { derived, normalized, prepareDatabase, resetDatabase, store, TEST_DATABASE_URL } from './helpers.js'
 
 const FIXED_NOW = '2026-11-29T00:00:00.000Z'
 const clock: Clock = { now: () => new Date(FIXED_NOW), iso: () => FIXED_NOW }
@@ -64,13 +64,15 @@ describe('召回总 deadline（真实 PostgreSQL，慢后处理不越过总预�
   let db: PostgresStore
 
   beforeAll(async () => {
-    await migrateDatabase(process.env.OMB_TEST_DATABASE_URL ?? 'postgres://omb:omb@127.0.0.1:5432/omb_v7_test_740_recall')
+    // 必须与 store()/prepareDatabase() 用同一个库；之前这里回退到另一个库，
+    // beforeEach 清的不是实际写入的库，导致其它测试文件的数据污染召回事件断言。
+    await migrateDatabase(TEST_DATABASE_URL)
     await prepareDatabase()
     db = store()
   })
 
   beforeEach(async () => {
-    await truncateAll(process.env.OMB_TEST_DATABASE_URL ?? 'postgres://omb:omb@127.0.0.1:5432/omb_v7_test_740_recall')
+    await truncateAll(TEST_DATABASE_URL)
   })
 
   afterAll(async () => {

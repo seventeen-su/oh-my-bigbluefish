@@ -1,6 +1,6 @@
 # OMB 当前架构
 
-本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.2。
+本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.11。
 
 ## 目标与边界
 
@@ -100,7 +100,9 @@ Retrieved -> Referenced -> Utilized -> Validated
 
 主动记忆不只看用户消息：助手根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点。compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命周期事件（另有 `compaction/summary-error` 仅用于摘要失败恢复），最早能在 `compaction/start` 入队，下一次 pre-step 才展示，因此无法保证“压缩前一定已落库”；检查点文案明确要求先写结论。子代理没有 omb_* 工具，父会话负责代写；但 DSH 只有 `delivery=parent` 才产生 `subagent-settled` 通知，`delivery=caller`（workflow/team 等调用方）只把结果返回给调用方，OMB 父会话不会自动收到结算检查点，必须由调用方把结论带回并显式写入。
 
-强制检查点（压缩/任务完成/子代理结算）的销账范围是**任一成功 `omb_remember`/`omb_update` 清空该会话全部 forced 项**，不校验刚写入的内容是否对应该提醒；未展示的项也会被清掉。这是当前的已知限制：提醒是“推进信号”，不是可验证承诺；不要把它当成“已写结论”的证明。
+成功 `omb_remember`/`omb_update` 不再清空整个会话：销账要求写入正文（工具参数+返回实体文本）与信号摘录通过 `matchWrittenSignal` 的 token 覆盖门槛。短信号（≤4 个 token）至少命中 2 个或原文包含；长信号至少命中 3 个且覆盖 ≥30%。无关小写入、没有内容证据的写入都不销账。压缩检查点没有具体正文，只有 ≥60 字且带结论/证据类词的写入才可能覆盖它；任务完成和子代理结算必须命中 taskId 或实际 detail。
+
+检查点状态（待办/强制项/去重集合）按 session 持久化到 `omb.checkpoint_session`，进程重启或热重载后先恢复再展示。每次检测/展示/同轮写入/跨轮写入/过期/未展示即写入（自动兜底）追加到 `omb.checkpoint_event`，与状态保存在同一事务。`omb_status` 按类型/来源输出转化率，forced 类单独输出 handled/expired；事件默认保留 90 天，启动时清理。提醒仍是“推进信号”，但转化率只由真实匹配的写入产生，不再从“任意一次成功写入”推断。
 
 同一次 `(entity, session, task)` 的重复召回只算一个使用机会；采用置信度做小样本平滑。单纯召回或 `access_count` 不提高显著度。遗忘看使用证据，不看字符串相似度。
 
@@ -115,7 +117,7 @@ Evidence 账本独立记录来源类型、来源 ID、内容哈希、置信度�
 - 审计 actor/source 由宿主上下文派生，不能由工具参数伪造；项目是修改边界：跨项目修改/回滚拒绝，读取/引用/链接允许；全局实体按共享语义可跨项目修改。
 - `omb_admin audit` 默认只展示目标全在 global/当前项目的行；当前会话自己发起的跨项目引用（如 A↔B link）也可见，但只返回本租户侧 target、省略 `inverse` 并标 `targetsRedacted`。另一项目发起的行 actor 不同，不会展示，避免泄露对方 actor/内容。
 - 工具参数里的 `userConfirmed`/`assertedBy` 是不可信内容：只有服务端派生的 `origin=user` 才产生 user 证据；这两个属性不能单独触发线索晋升。
-- 审计哈希链是 tamper-evident，不是不可篡改；没有外部锚点时无法发现链尾删除。`outbox-replay` 审计已加入链；后台最终失败/恢复审计仍是独立运维行，不参与链。
+- 审计哈希链是 tamper-evident，不是不可篡改；没有外部锚点时无法发现链尾删除。`outbox-replay` 审计与后台最终失败/恢复审计都已加入链。
 
 ## 构建与发布
 
@@ -131,7 +133,7 @@ pnpm v7:build
 
 `pnpm v7:deploy --apply` 在复制完成后再读 profile 内的 `package.json`、`version-manifest.json` 与 `exports["./v7"]`，必须与本次构建的版本/代际一致且 bundle 存在，否则命令失败并列出期望值与实际值；不能只靠 smoke import（旧 bundle 也能 import 成功）。dry-run 仍会校验构建源自身的 package/version-manifest 一致性。
 
-数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–021。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。
+数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–022。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。pgvector 0.8 是 `hnsw.iterative_scan` 的下限；低版本不阻断启动，向量通道改为 exact scan，`omb_status` 显示 `vectorMode=exact`。
 
 运维审计（outbox replay、后台 job-final-failure/job-recovered）与业务写入共用同一 hash chain：最终失败/恢复也在 `audit_log` 的 prev_hash→hash 链内，不再有裸 INSERT。
 

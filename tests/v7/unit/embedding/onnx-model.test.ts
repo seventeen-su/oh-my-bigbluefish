@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { OmbFailure } from '../../../../packages/v7/src/domain/errors.js'
 import { OnnxEmbedder, resolveModelDir } from '../../../../packages/v7/src/adapters/embedding/onnx.js'
@@ -19,12 +22,34 @@ function cosine(a: readonly number[], b: readonly number[]): number {
 }
 
 /**
- * 本机模型探测：`models/` 在 .gitignore 里（24MB 权重不入库），所以这里必须按"有则真测、
- * 无则真测不可用路径"分支，而不是 skip——两条分支都断言真实行为，没有一边是空转。
+ * BGE 权重随包分发（models/ 被 package.json files 包含，不依赖下载脚本）。
+ * 缺权重分支不能靠“仓库里恰好没有权重”才执行：用显式 modelDir 指向不存在的目录，
+ * 每次运行都真测 unavailable 路径；有真实权重时再补一条真实前向。
  */
-const resolution = resolveModelDir({ moduleUrl: import.meta.url })
+const missingDir = join(tmpdir(), `omb-no-model-${process.pid}-${Date.now()}`)
+const missingResolution = resolveModelDir({ modelDir: missingDir })
+const realResolution = resolveModelDir({ moduleUrl: import.meta.url })
 
-if (resolution.ok) {
+describe('OnnxEmbedder（模型缺失）', () => {
+  it('给定模型目录不存在当探测则 available=false 且 embed 抛 unsupported，原因可复现', async () => {
+    const embedder = new OnnxEmbedder({ modelDir: missingDir })
+    await expect(embedder.available()).resolves.toBe(false)
+    const reason = embedder.unavailableReason()
+    expect(reason).toMatch(/未找到模型|权重目录不存在|缺少/)
+    const failure = await embedder.embed(['x']).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(OmbFailure)
+    if (failure instanceof OmbFailure) {
+      expect(failure.error.code).toBe('unsupported')
+      expect(String((failure.error.details as { reason?: string }).reason)).toMatch(/模型|权重目录不存在/)
+    }
+    // 同一显式 modelDir 下解析器与嵌入器的原因必须一致；不能拿测试文件位置与
+    // 嵌入器自身位置各算一次候选列表再比较，否则缺权重时必然路径不同。
+    if (missingResolution.ok) throw new Error('显式缺失目录不应解析成功')
+    expect(missingResolution.reason).toBe(reason)
+  })
+})
+
+if (realResolution.ok) {
   describe('OnnxEmbedder（本机 BGE-small-zh-v1.5 权重）', () => {
     it('给定真实模型当嵌入则产出 512 维单位向量，且同文本与批组合无关', async () => {
       const embedder = new OnnxEmbedder()
@@ -60,20 +85,15 @@ if (resolution.ok) {
       expect(embedder.unavailableReason()).toMatch(/已关闭/)
     })
   })
-} else {
-  describe('OnnxEmbedder（本机缺少 BGE 权重）', () => {
-    it('给定模型缺失当探测则 available=false 且 embed 抛 unsupported，并给出可复现原因', async () => {
-      const embedder = new OnnxEmbedder()
-      await expect(embedder.available()).resolves.toBe(false)
-      const reason = embedder.unavailableReason()
-      expect(reason).toMatch(/未找到模型|权重目录不存在|缺少/)
-      const failure = await embedder.embed(['x']).catch((error: unknown) => error)
-      expect(failure).toBeInstanceOf(OmbFailure)
-      if (failure instanceof OmbFailure) {
-        expect(failure.error.code).toBe('unsupported')
-        expect(String((failure.error.details as { reason?: string }).reason)).toContain('模型')
-      }
-      expect(resolution.reason).toBe(reason)
-    })
-  })
 }
+
+/** 权重与 files 清单一致性：24MB 权重确实随包分发，不是只存在于本机。 */
+describe('BGE 权重分发声明', () => {
+  it('package.json files 包含 models/，且忽略规则没有误删它', () => {
+    const root = new URL('../../../../', import.meta.url)
+    const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8')) as { files?: string[] }
+    expect(pkg.files).toContain('models')
+    const ignored = readFileSync(new URL('.gitignore', root), 'utf8')
+    expect(ignored).not.toMatch(/^models\/?$/m)
+  })
+})

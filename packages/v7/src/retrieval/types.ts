@@ -153,6 +153,8 @@ export interface RecallHit {
   readonly category?: Category
   readonly status?: StateStatus
   readonly scope: Scope
+  /** 实体写入者来源；T1 用它计算信任，不再一律按 model=0.80。 */
+  readonly origin?: string
   readonly updatedAt: string
   /** 实体事件时间（状态机等）；T0 任务筛选用它判断“最近状态”，缺省用 updatedAt。 */
   readonly eventTime?: string

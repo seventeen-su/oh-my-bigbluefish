@@ -17,6 +17,7 @@
  */
 import type { PostgresStore } from '../../packages/v7/src/adapters/postgres/store.js'
 import type { Logger } from '../../packages/v7/src/ports/jobs.js'
+import type { CheckpointJournal } from '../../packages/v7/src/ports/checkpoints.js'
 import type {
   AdoptionReceiptHitInput,
   AdoptionReceiptInput,
@@ -47,8 +48,10 @@ import { T1ContentWindow, type StepPosition } from './t1.js'
 import {
   MemoryCheckpointLedger,
   type MemoryPosition,
+  type NoteWriteResult,
   type SubagentSettlementObservation,
   type TaskCompletionObservation,
+  type WrittenMemory,
 } from './memory-check.js'
 
 const SESSION_STATE_LIMIT = 256
@@ -202,7 +205,7 @@ export interface T1Session {
   /** 观察助手消息：根因/阶段完成/项目错误与遗漏/版本/commit/链接/未决问题等 strong 结论入队。 */
   observeAssistantMessage(sessionId: string, text: string, position?: MemoryPosition): void
   /** 压缩事件：登记一条保留到下一次 pre-step 的强检查点（DSH 没有 pre-compaction 钩子）。 */
-  observeCompaction(sessionId: string, kind: string, compactionId?: string): void
+  observeCompaction(sessionId: string, kind: string, compactionId?: string, position?: MemoryPosition): void
   /** 任务完成（真实 team/task 或 goal/change）：登记“本阶段结论、证据、未决问题”检查点。 */
   observeTaskCompleted(sessionId: string, observation: TaskCompletionObservation, position?: MemoryPosition): void
   /** 子代理结算：提醒父会话代写子代理发现（子代理会话没有 omb_* 工具）。 */
@@ -212,9 +215,13 @@ export interface T1Session {
     position?: MemoryPosition,
   ): void
   /** 本次 pre-step 要显示的检查点文本；空串表示不显示并应覆盖写空。 */
-  renderMemoryCheckpoint(sessionId: string, position?: MemoryPosition): string
-  /** 成功的 omb_remember/omb_update 销账。 */
-  noteMemoryWrite(sessionId: string, position?: MemoryPosition): void
+  renderMemoryCheckpoint(sessionId: string, position?: MemoryPosition): Promise<string>
+  /** 成功的 omb_remember/omb_update 按写入内容选择性销账。 */
+  noteMemoryWrite(sessionId: string, position?: MemoryPosition, write?: WrittenMemory): Promise<NoteWriteResult>
+  /** 卸载/热重载前把检查点状态与事件写库；必须在 store.close 之前 await。 */
+  flushMemoryCheckpoints(): Promise<void>
+  /** teardown 的统一命名入口；等价于 flushMemoryCheckpoints。 */
+  flush(): Promise<void>
   /** 当前未记录信号数；`omb_status`/测试可读。 */
   memoryPendingCount(sessionId: string): number
   /** 清掉一个 session 的全部会话态（不清 system prompt，那是 hooks 的职责）。 */
@@ -223,7 +230,11 @@ export interface T1Session {
   dispose(): void
 }
 
-export function createT1Session(deps: { readonly store: PostgresStore; readonly logger: Logger }): T1Session {
+export function createT1Session(deps: {
+  readonly store: PostgresStore
+  readonly logger: Logger
+  readonly checkpointJournal?: CheckpointJournal
+}): T1Session {
   const { store, logger } = deps
   const pendingRecall = new Map<string, PendingInjection[]>()
   const pendingT1 = new Map<string, { readonly scenario: RecallScenario; readonly query: string }>()
@@ -234,7 +245,10 @@ export function createT1Session(deps: { readonly store: PostgresStore; readonly 
   const residentCache = new Map<string, { readonly turn: number | undefined; readonly text: string }>()
   const lastT1 = new Map<string, string>()
   const contentWindow = new T1ContentWindow()
-  const memory = new MemoryCheckpointLedger()
+  const memory = new MemoryCheckpointLedger({
+    ...(deps.checkpointJournal === undefined ? {} : { journal: deps.checkpointJournal }),
+    onError: (message, error) => logger.warn(message, messageOf(error)),
+  })
 
   /** 引用/注入的全局单调序号：同一实体被多次注入/引用时，验证用最新一次。 */
   let sequence = 0
@@ -770,13 +784,16 @@ export function createT1Session(deps: { readonly store: PostgresStore; readonly 
     observeUserMessage: (sessionId, text, position) => memory.observeUserMessage(sessionId, text, position ?? {}),
     observeAssistantMessage: (sessionId, text, position) =>
       memory.observeAssistantMessage(sessionId, text, position ?? {}),
-    observeCompaction: (sessionId, kind, compactionId) => memory.observeCompaction(sessionId, kind, compactionId),
+    observeCompaction: (sessionId, kind, compactionId, position) =>
+      memory.observeCompaction(sessionId, kind, compactionId, position ?? {}),
     observeTaskCompleted: (sessionId, observation, position) =>
       memory.observeTaskCompleted(sessionId, observation, position ?? {}),
     observeSubagentSettled: (sessionId, observation, position) =>
       memory.observeSubagentSettled(sessionId, observation, position ?? {}),
-    renderMemoryCheckpoint: (sessionId, position) => memory.render(sessionId, position ?? {}),
-    noteMemoryWrite: (sessionId, position) => memory.noteWrite(sessionId, position ?? {}),
+    renderMemoryCheckpoint: (sessionId, position) => memory.renderAsync(sessionId, position ?? {}),
+    noteMemoryWrite: (sessionId, position, write) => memory.noteWriteAsync(sessionId, position ?? {}, write),
+    flushMemoryCheckpoints: () => memory.flush(),
+    flush: () => memory.flush(),
     memoryPendingCount: sessionId => memory.pendingCount(sessionId),
     clear,
     dispose,

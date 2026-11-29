@@ -20,7 +20,9 @@ import { describeDenied, ensureDeployAllowed } from './lib/deploy-guard.mjs'
 import { describeDeployIssues, expectedBuildOf, verifyDeployedDirectory } from './lib/deploy-verify.mjs'
 import { pruneStaleSkills } from './lib/skill-cleanup.mjs'
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// 测试/演练可指向一个临时构建根：脚本自身的 lib 仍从真实仓库加载，
+// 只有 package.json/version-manifest/lib-gen 等“构建源”改从 OMB_DEPLOY_ROOT 读取。
+const ROOT = resolve(process.env.OMB_DEPLOY_ROOT ?? join(dirname(fileURLToPath(import.meta.url)), '..'))
 const PROFILE = process.env.OMB_PROFILE_DIR ?? join(homedir(), '.dsh', 'profiles', 'web')
 const TARGET = join(PROFILE, 'node_modules', 'oh-my-bigbluefish')
 const APPLY = process.argv.includes('--apply')
