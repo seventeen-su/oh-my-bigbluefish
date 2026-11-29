@@ -137,6 +137,28 @@ describe('线索晋升必须有真实证据（Evidence 账本）', () => {
     expect(attributeValue((await db.get(written.entity.id))!, 'category')).toBe('clue')
   })
 
+  it('模型在 attrs 自称 userConfirmed/assertedBy 不产生 user 证据，也不能单独晋升', async () => {
+    const attrs = {
+      title: '伪造用户确认的结论',
+      body: '模型参数声称用户已经确认，但没有宿主来源。',
+      userConfirmed: true,
+      assertedBy: 'user',
+    }
+    const written = await writeClue(
+      attrs,
+      'forged-confirm',
+      evidenceForWrite(clue(attrs), { sessionId: 'session-forged', tool: 'omb_remember', now: NOW }),
+    )
+    const evidence = await evidenceRows(written.entity.id)
+    // 只有 session 证据：attrs 里的自证不进入 evidence 账本。
+    expect(evidence.map(row => row.source_type)).toEqual(['session'])
+    expect(evidence.some(row => row.source_type === 'user')).toBe(false)
+
+    const result = await handleCluePromoteFor(deps, written.entity.id)
+    expect(result.promoted).toBe(0)
+    expect(attributeValue((await db.get(written.entity.id))!, 'category')).toBe('clue')
+  })
+
   it('用户确认证据（高置信 user）单独可以晋升', async () => {
     const written = await writeClue({
       title: '端口约定',

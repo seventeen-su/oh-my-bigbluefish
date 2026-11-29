@@ -507,10 +507,11 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
           ])
           if (rows.length === 0) return ok(`暂无审计记录（越权拒绝累计 ${deniedCount} 条）`)
           return ok([
-            `审计记录 ${rows.length} 条（越权拒绝累计 ${deniedCount} 条；只展示当前项目/global 目标）`,
+            `审计记录 ${rows.length} 条（越权拒绝累计 ${deniedCount} 条；展示当前项目/global 目标，以及本会话发起的跨项目引用审计，外项目 id 已脱敏）`,
             ...rows.map(row => (
               `${row.id} ${row.action} by=${row.actor} kind=${row.actorKind ?? 'unknown'} source=${row.source ?? 'unknown'}` +
-              ` at=${row.createdAt} rolled=${row.rolledBackAt ?? 'no'}`
+              ` at=${row.createdAt} rolled=${row.rolledBackAt ?? 'no'}` +
+              ` targets=[${row.targetIds.join(',') || 'none'}]${row.targetsRedacted ? ' (外项目目标已脱敏)' : ''}`
             )),
           ].join('\n'))
         }

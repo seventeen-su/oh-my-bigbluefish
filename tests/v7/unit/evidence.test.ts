@@ -144,16 +144,30 @@ describe('证据生产者（system/tool/file/session）', () => {
     expect(new Set([...first, ...second].map(item => item.sourceId)).size).toBe(2)
   })
 
-  it('没有文件时按会话写 session 证据；用户确认额外写 user 证据（同 subjectKey）', () => {
+  it('没有文件时按会话写 session 证据；只有服务端 origin 才能额外写 user 证据', () => {
     const evidence = evidenceForWrite(clue({ title: '可能的原因是缓存', body: '观察到重复请求' }), {
       sessionId: 'session:a',
       tool: 'omb_remember',
       now: NOW,
     })
     expect(evidence.map(item => item.sourceType)).toEqual(['session'])
-    const confirmed = evidenceForWrite(clue({ title: '可能的原因是缓存', body: '观察到重复请求', userConfirmed: true }), {
+    // attrs 来自模型参数，是可伪造输入：userConfirmed/assertedBy 不能产生 user 证据。
+    const forged = evidenceForWrite(clue({
+      title: '可能的原因是缓存',
+      body: '观察到重复请求',
+      userConfirmed: true,
+      assertedBy: 'user',
+    }), {
       sessionId: 'session:a',
       tool: 'omb_remember',
+      now: NOW,
+    })
+    expect(forged.map(item => item.sourceType)).toEqual(['session'])
+    // 服务端派生的 origin=user 才可信（当前 omb_* 工具路径不提供，保留给宿主/后台）。
+    const confirmed = evidenceForWrite(clue({ title: '可能的原因是缓存', body: '观察到重复请求' }), {
+      sessionId: 'session:a',
+      tool: 'omb_remember',
+      origin: 'user:manual-confirm',
       now: NOW,
     })
     expect(confirmed.map(item => item.sourceType)).toEqual(['session', 'user'])

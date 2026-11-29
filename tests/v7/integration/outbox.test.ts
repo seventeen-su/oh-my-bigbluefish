@@ -12,6 +12,11 @@ import {
   PostgresOutboxNotifier,
   PostgresOutboxStore,
 } from '../../../packages/v7/src/adapters/postgres/outbox.js'
+import {
+  auditChainHash,
+  insertAudit as insertAuditRow,
+  type AuditChainEntry,
+} from '../../../packages/v7/src/adapters/postgres/writer-audit.js'
 
 /** 独立测试库：不读写 omb_v7_test / 生产库，迁移 008 的 outbox 表由本套件自己建。 */
 const DATABASE_URL = process.env.OMB_OUTBOX_TEST_DATABASE_URL
@@ -107,6 +112,97 @@ async function replayAudits(): Promise<ReplayAuditRow[]> {
     "select actor, action, target_ids, after from omb.audit_log where action = 'outbox-replay' order by id",
   )
   return result.rows
+}
+
+interface ChainRow extends QueryResultRow {
+  id: string
+  actor: string
+  action: string
+  target_ids: string[]
+  before: unknown
+  after: unknown
+  inverse: unknown
+  job_id: string | null
+  command_id: string | null
+  stream_id: string | null
+  stream_version: string | null
+  event_type: string | null
+  revision: string | null
+  correlation_id: string | null
+  causation_id: string | null
+  actor_kind: string | null
+  prev_hash: string | null
+  hash: string | null
+}
+
+async function chainRows(): Promise<ChainRow[]> {
+  const result = await db.query<ChainRow>(
+    `select id::text as id, actor, action, target_ids, before, after, inverse, job_id,
+            command_id, stream_id, stream_version::text, event_type, revision::text,
+            correlation_id, causation_id, actor_kind, prev_hash, hash
+       from omb.audit_log order by id asc`,
+  )
+  return result.rows
+}
+
+function entryOf(row: ChainRow): AuditChainEntry {
+  return {
+    actor: row.actor,
+    action: row.action,
+    targetIds: row.target_ids,
+    jobId: row.job_id,
+    commandId: row.command_id,
+    streamId: row.stream_id,
+    streamVersion: row.stream_version === null ? null : Number(row.stream_version),
+    eventType: row.event_type,
+    revision: row.revision === null ? null : Number(row.revision),
+    correlationId: row.correlation_id,
+    causationId: row.causation_id,
+    actorKind: row.actor_kind,
+    ...(row.before === null ? {} : { before: row.before as AuditChainEntry['before'] }),
+    ...(row.after === null ? {} : { after: row.after as AuditChainEntry['after'] }),
+    ...(row.inverse === null ? {} : { inverse: row.inverse as AuditChainEntry['inverse'] }),
+  }
+}
+
+/**
+ * 验证 hash chain：只跳过历史/测试里的裸审计行（hash is null），有 hash 的行必须首尾相接。
+ * replay 审计现在也参与链，因此这里能证明它确实被链接而不是裸 INSERT。
+ */
+function verifyHashChain(rows: readonly ChainRow[]): string | undefined {
+  let previous: string | null = null
+  for (const row of rows) {
+    if (row.hash === null) continue
+    if (row.prev_hash !== previous) return `prev-hash:${row.id}`
+    if (auditChainHash(previous, entryOf(row)) !== row.hash) return `hash:${row.id}`
+    previous = row.hash
+  }
+  return undefined
+}
+
+async function installReplayAuditBlocker(): Promise<void> {
+  await db.query('drop trigger if exists test_block_replay_audit on omb.audit_log')
+  await db.query('drop function if exists omb.test_block_replay_audit()')
+  await db.query(`
+    create or replace function omb.test_block_replay_audit() returns trigger
+    language plpgsql as $$
+    begin
+      raise exception 'test-block-replay-audit';
+    end
+    $$
+  `)
+  await db.query(`
+    create trigger test_block_replay_audit
+    before insert on omb.audit_log
+    for each row
+    when (new.action = 'outbox-replay')
+    execute function omb.test_block_replay_audit()
+  `)
+}
+
+async function removeReplayAuditBlocker(): Promise<void> {
+  await db.query('drop trigger if exists test_block_replay_audit on omb.audit_log')
+  await db.query('drop function if exists omb.test_block_replay_audit()')
 }
 
 function relayOf(
@@ -491,6 +587,13 @@ describe('outbox PostgreSQL 适配器', () => {
   })
 
   it('给定 reaction 重试耗尽进入 dead 当按 id replay 则回到 pending、attempts 归零并留审计', async () => {
+    // 先放一条真实链式审计作为链头：replay 审计必须接在它后面，而不是另起一条裸链。
+    const seedAuditId = await db.transaction(async client =>
+      insertAuditRow(client, { actor: 'test', action: 'outbox-test-chained' }))
+    expect(Number.isSafeInteger(seedAuditId)).toBe(true)
+    const seedHash = (await chainRows()).find(row => row.action === 'outbox-test-chained')?.hash
+    expect(seedHash).toMatch(/^[0-9a-f]{64}$/)
+
     const appended = await appendEvent('flaky')
     const registry = new ReactionRegistry()
     registry.register('flaky', {
@@ -534,6 +637,14 @@ describe('outbox PostgreSQL 适配器', () => {
       target_ids: [String(appended.id)],
     })
     expect(audits[0]?.after).toMatchObject({ reason: '人工重放' })
+
+    // 重放审计不是裸 INSERT：它必须落在 hash chain 上，actor_kind 由 actor 派生。
+    const chain = await chainRows()
+    expect(verifyHashChain(chain)).toBeUndefined()
+    const replayAudit = chain.find(row => row.action === 'outbox-replay')
+    expect(replayAudit?.hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(replayAudit?.prev_hash).toBe(seedHash)
+    expect(replayAudit?.actor_kind).toBe('model')
 
     const reclaimed = await store.claim({ limit: 5, leaseMs: 5_000 })
     expect(reclaimed.map(event => event.id)).toEqual([appended.id])
@@ -587,5 +698,33 @@ describe('outbox PostgreSQL 适配器', () => {
     expect(left.replayed.length + right.replayed.length).toBe(1)
     expect(await replayAudits()).toHaveLength(1)
     expect(await onlyRow()).toMatchObject({ status: 'pending', attempts: 0 })
+  })
+
+  it('给定审计写入失败当 replay 则整笔事务回滚：dead 行不变且没有半截审计', async () => {
+    const appended = await appendEvent('blocked')
+    await markDead(appended.id, 'still-dead', 3)
+
+    // 在 audit_log 上临时制造写入失败：证明 replay 的 UPDATE 与 insertAudit 同一事务。
+    await installReplayAuditBlocker()
+    try {
+      await expect(store.replayDead({ id: appended.id, limit: 10, actor: 'model' })).rejects.toThrow(
+        /test-block-replay-audit/,
+      )
+    } finally {
+      await removeReplayAuditBlocker()
+    }
+
+    expect(await replayAudits()).toHaveLength(0)
+    expect((await rows()).find(row => row.id === appended.id)).toMatchObject({
+      status: 'dead',
+      attempts: 3,
+      last_error: 'still-dead',
+    })
+    expect(verifyHashChain(await chainRows())).toBeUndefined()
+
+    // 阻断移除后同一行仍能正常重放，说明失败事务没有留下 CAS 半状态。
+    const replayed = await store.replayDead({ id: appended.id, limit: 10, actor: 'model', reason: '恢复后重放' })
+    expect(replayed.replayed).toHaveLength(1)
+    expect(verifyHashChain(await chainRows())).toBeUndefined()
   })
 })

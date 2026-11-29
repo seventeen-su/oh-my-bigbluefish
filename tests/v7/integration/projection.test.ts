@@ -377,6 +377,46 @@ describe('投影 worker / boards（真实 PostgreSQL）', () => {
     expect(await dbTask(a.id, 'state_board')).toMatchObject({ status: 'done', revision: '3' })
   })
 
+  it('给定状态属性带 taskId/goalId 当读状态看板则行携带任务键（读模型与写模型回退一致）', async () => {
+    const project: Scope = { kind: 'project', projectKey: 'D:/proj/task-board' }
+    const a = await create({
+      ...stateInput('任务 A 状态', 'in_progress', 'D:/proj/task-board'),
+      attrs: { taskId: 'task-a' },
+    })
+    const b = await create({
+      ...stateInput('目标 B 状态', 'blocked', 'D:/proj/task-board'),
+      attrs: { goalId: 'goal-b' },
+    })
+    const worker = workerOf()
+    for (const created of [a, b]) {
+      if (!created.result.ok) throw new Error('不可达')
+      await tasks.enqueue({
+        entityId: created.id,
+        projection: 'state_board',
+        revision: created.result.value.projectionToken.revision,
+      })
+    }
+    await worker.tick()
+
+    const api = readApiOf()
+    const pair = await api.readResidentBoards({ projectKey: 'D:/proj/task-board' })
+    expect(pair.state.find(item => item.entityId === a.id)?.taskId).toBe('task-a')
+    expect(pair.state.find(item => item.entityId === b.id)?.taskId).toBe('goal-b')
+    await api.close()
+
+    // 回退写模型必须与读模型给出同一任务键；否则 read-your-writes/超时回退会丢任务过滤。
+    const derived = await boards.deriveFromWriteModel({ kind: 'state', scope: project, limit: 20 })
+    expect(derived.find(item => item.entityId === a.id)?.taskId).toBe('task-a')
+    expect(derived.find(item => item.entityId === b.id)?.taskId).toBe('goal-b')
+
+    // 原始 state_board 表没有 task_id 列：证明任务键来自 entity_view 属性，不是迁移改动。
+    const columns = await db.query<{ column_name: string }>(
+      `select column_name from information_schema.columns
+        where table_schema = 'omb' and table_name = 'state_board' order by ordinal_position`,
+    )
+    expect(columns.rows.map(row => row.column_name)).not.toContain('task_id')
+  })
+
   it('给定崩溃遗留的 claimed 任务当租约到期则新 worker 重领并完成（启动恢复）', async () => {
     const { id } = await createPreference()
     await tasks.enqueue({ entityId: id, projection: 'preference_board', revision: 1 })

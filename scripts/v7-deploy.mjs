@@ -17,6 +17,7 @@ import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { describeDenied, ensureDeployAllowed } from './lib/deploy-guard.mjs'
+import { describeDeployIssues, expectedBuildOf, verifyDeployedDirectory } from './lib/deploy-verify.mjs'
 import { pruneStaleSkills } from './lib/skill-cleanup.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -159,7 +160,16 @@ async function main() {
     log(`DSH 未在 ${guard.host}:${guard.port} 监听，允许写 profile。`)
   }
   const build = currentBuild()
-  log(`${APPLY ? 'APPLY' : 'DRY-RUN'} generation=${build.generation} target=${TARGET}`)
+  // 构建源自身必须版本一致（package.json ↔ version-manifest.json），否则复制到 profile
+  // 的版本真源会互相矛盾；在 dry-run 也检查，避免只读演练发现不了漂移。
+  const expected = expectedBuildOf({
+    packageJson: readJson(join(ROOT, 'package.json')),
+    versionManifest: readJson(join(ROOT, 'version-manifest.json')),
+  })
+  if (expected.pointer !== build.pointer) {
+    throw new Error(`构建指针漂移：package.json exports["./v7"]=${build.pointer} ≠ 校验读取的 ${expected.pointer}`)
+  }
+  log(`${APPLY ? 'APPLY' : 'DRY-RUN'} generation=${build.generation} version=${expected.version} target=${TARGET}`)
   ensureProfileDeps()
 
   const genDir = join(ROOT, 'lib-gen', `v7-g${build.generation}`)
@@ -190,10 +200,21 @@ async function main() {
   pruneOldGenerations(build.generation)
 
   if (APPLY) {
+    // 复制完成后再读 profile 里的 package.json/version-manifest.json，确认落盘的是本次构建；
+    // 不能只靠 smoke import（旧 bundle 也能 import 成功）。
+    const verification = verifyDeployedDirectory({ expected, deployedDir: TARGET })
+    if (!verification.ok) {
+      throw new Error(
+        `部署后版本校验失败（${expected.version} / ${expected.pointer}）：\n`
+        + `${describeDeployIssues(verification.issues)}\n`
+        + '提示：确认构建产物与 profile 目录属于同一份仓库；重新 pnpm v7:build 后 --apply，不要手改 profile。',
+      )
+    }
+    log(`部署后版本校验通过：${expected.version} / ${expected.pointer}`)
     smoke(build)
     log('完成。DSH 仍需重启才能加载新插件行（会结束当前会话，请在需要时手动重启）。')
   } else {
-    log('dry-run 完成；加 --apply 才会写 profile。')
+    log('dry-run 完成；加 --apply 才会写 profile 并做部署后版本校验。')
   }
 }
 

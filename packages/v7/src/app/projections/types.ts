@@ -116,6 +116,14 @@ export interface BoardItem {
   readonly status?: StateStatus
   readonly projectKey?: string
   readonly eventTime?: string
+  /**
+   * 状态机的任务收敛键（`attrs.taskId`，其次 `attrs.goalId`）。
+   *
+   * 读模型表 `state_board` 没有该列（008 迁移已发布，不能改），由读查询从
+   * `entity_view.attrs` 取；写模型回退路径从 `attribute` 现读。缺失时 T0 退化为
+   * “最近活跃状态窗口”，不伪造任务键。
+   */
+  readonly taskId?: string
   readonly revision: number
   readonly updatedAt: string
 }

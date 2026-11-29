@@ -9,7 +9,9 @@ import type { JsonValue } from '../domain/json.js'
  * - 工具写入（omb_remember）：内容里出现文件路径时只写 file 证据（同一文件的多个 session
  *   引用会落到同一 subjectKey，不算多份独立验证）；否则写 session 证据，
  *   subjectKey 是 session:<id>，同一会话重复写入只算一份；
- * - 用户确认（origin=user 或 userConfirmed=true）：额外写 user 证据（高置信、同 subjectKey）；
+ * - 用户确认只信**服务端派生的** `context.origin`（宿主用户来源）；工具参数里的
+ *   `attrs.userConfirmed` / `attrs.assertedBy` 是不可信输入，最多作为内容存下来，
+ *   绝不产生 user 证据、也不参与线索晋升；
  * - artifact 抽取：没有文件时写 session 证据（session/artifact 身份），有文件时只写 file 证据；
  * - 系统校验：verification 证据由晋升判断自己写（verified/refuted），不在这里产生。
  *
@@ -69,9 +71,16 @@ export function evidenceTextOf(input: WriteEntityInput): string {
   return parts.join('\n')
 }
 
-function userAsserted(input: WriteEntityInput, context: EvidenceProducerContext): boolean {
-  if (context.origin !== undefined && /^user(?:[:/]|$)/i.test(context.origin)) return true
-  return input.attrs?.['userConfirmed'] === true || input.attrs?.['assertedBy'] === 'user'
+/**
+ * 用户确认只信服务端派生的来源。
+ *
+ * `WriteEntityInput.attrs` 来自模型参数，是可伪造输入：`userConfirmed: true` 或
+ * `assertedBy: 'user'` 不能作为授权/高置信证据。真正来自用户的确认必须由宿主侧
+ * （`context.origin`）注入；当前 7.4.x 的 omb_* 工具路径不提供该来源，因此模型无法
+ * 凭 attrs 自证用户确认。这两个属性仍可作为普通内容保存，但不参与证据/晋升。
+ */
+function userAsserted(context: EvidenceProducerContext): boolean {
+  return context.origin !== undefined && /^user(?:[:/]|$)/i.test(context.origin)
 }
 
 /**
@@ -115,7 +124,7 @@ export function evidenceForWrite(input: WriteEntityInput, context: EvidenceProdu
     confidence: 0.6,
     detail: tool,
   }]
-  if (userAsserted(input, context)) {
+  if (userAsserted(context)) {
     evidence.push({
       sourceType: 'user',
       sourceId: `session:${sessionId}`,

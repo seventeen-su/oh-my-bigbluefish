@@ -239,7 +239,7 @@ describe('压缩/任务完成/子代理结算强制检查点', () => {
     expect(text).toContain('未决问题')
   })
 
-  it('omb_remember 成功后强制检查点与待记录信号一起销账', () => {
+  it('omb_remember 成功后强制检查点与待记录信号一起销账（含未渲染项；已知限制：不校验写入内容）', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeCompaction('s1', 'compaction/start', 'cmp-1')
     ledger.observeUserMessage('s1', '以后用 pnpm', { turn: 1, step: 1 })

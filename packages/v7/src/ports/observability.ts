@@ -174,6 +174,11 @@ export interface AuditRecord {
   readonly actor: string
   readonly action: string
   readonly targetIds: readonly string[]
+  /**
+   * true 表示审计有目标落在当前租户之外，返回的 `targetIds` 只保留本租户/global 部分，
+   * `inverse` 也已省略。可见性规则见 `listAuditWithinTenant`。
+   */
+  readonly targetsRedacted?: boolean
   readonly inverse?: JsonValue
   readonly createdAt: string
   readonly rolledBackAt?: string

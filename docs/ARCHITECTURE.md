@@ -46,11 +46,11 @@ domain <- ports <- app / retrieval / recall / jobs <- adapters <- plugin/v7
 
 1. 写属性并更新实体版本；
 2. 派生 `entity_view`、引用、链接和触发键；
-3. 写审计哈希链；
+3. 写审计哈希链（业务事件与 outbox 人工重放共用 `appendAuditRow`；后台最终失败审计仍是独立运维行）；
 4. 写 outbox 事件并提交；
 5. 由事件消费者投递嵌入、相似建议、依赖刷新和投影任务。
 
-工具调用支持稳定 `commandId` 与内容指纹两层幂等；重复提交不会重复建实体。
+工具调用支持稳定 `commandId` 与内容指纹两层幂等；重复提交不会重复建实体。DSH 客户端取消工具调用时，只把已开始执行的工具结果替换为 `ABORTED`；OMB 的工具处理器不消费 `exec.signal`，已经开始的数据库事务会按自己的提交语义落盘，取消不会回滚它。幂等键让“取消后重试”通常安全，但“取消 = 服务端未写”不成立。
 
 ## 检索与召回
 
@@ -65,9 +65,11 @@ trigger / fulltext / single_char / vector / time / state_board
 
 融合使用 RRF，常数固定为 60。融合分不是概率：门控同时看原始分、多通道排名共识、单通道排名、相对分与**绝对相关性**。绝对证据来自精确 trigger/错误码/路径命中、真实语料校准的全文下限（ts_rank_cd/ts_rank 0.025）、真实 BGE 余弦下限（0.52）或连续单字子串；没有绝对证据的候选不返回，整批都没有时返回 `no-absolute-evidence` 空结果。query 侧向量走 `embedQuery()`（BGE 推荐指令前缀），文档侧仍走 `embed()`。显式 channels 限定的结构查询（T0 状态看板）与查询自带“昨天/最近 N 天”的纯时间查询分别按结构/时间证据放行。全部候选先做摘要特征初排，再对 Top K 一次批量富化精排；缺失富化按中性处理，避免只给前 24 条证据。
 
+嵌入模型固定为随包分发的 `bge-small-zh-v1.5`（中文检索训练目标）。英文查询不是它的强项：向量通道可能给出低余弦而被绝对相关性门控拒绝，此时英文命中的可靠路径是精确 trigger/全文（`search_tsv` 的 simple 词典）/单字子串；不要为了英文弱查询伪造向量证据，也不要把融合分当概率。
+
 召回层：
 
-- **T0**：长期偏好与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有偏好/状态内容时整段为空（不注入只有 header 的空壳）。
+- **T0**：长期偏好与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有偏好/状态内容时整段为空（不注入只有 header 的空壳）。状态看板的 `taskId` 来自 `attrs.taskId`（其次 `attrs.goalId`）：`state_board` 表本身没有该列（008 迁移已发布，不改），读查询从同事务派生的 `entity_view.attrs` 取，写模型回退从 `attribute` 现读；宿主 `team:<id>`/`goal:<id>` 与属性里的裸 id 按同一任务匹配，不同前缀不混同。属性里没有任务键的行无法证明归属，显式任务过滤下退化为“最近状态窗口”（7 天），不会伪造任务匹配。
 - **T1**：用户消息、工具结果、错误和路径等事件触发；内容窗口在 90 步/7 轮内去重；绝对相关性不达标时返回空，不注入 header/空壳。
 - **T2**：`omb_recall` 主动检索。
 
@@ -94,7 +96,9 @@ Retrieved -> Referenced -> Utilized -> Validated
 
 T0/T1/T2 每次真实注入都写逐实体 receipt：`kept` 或 `quarantined`，未展示无条目。adoption 的 Retrieved 与后续三层只从 receipt 的 `kept` 派生；`recall_event` 只是事件审计，不能伪造采用。
 
-主动记忆不只看用户消息：助手根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点。compaction 没有 pre-hook，最早在 compaction/start 入队，下一次 pre-step 展示；子代理没有 omb_* 工具，父会话负责代写。
+主动记忆不只看用户消息：助手根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点。compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命周期事件（另有 `compaction/summary-error` 仅用于摘要失败恢复），最早能在 `compaction/start` 入队，下一次 pre-step 才展示，因此无法保证“压缩前一定已落库”；检查点文案明确要求先写结论。子代理没有 omb_* 工具，父会话负责代写；但 DSH 只有 `delivery=parent` 才产生 `subagent-settled` 通知，`delivery=caller`（workflow/team 等调用方）只把结果返回给调用方，OMB 父会话不会自动收到结算检查点，必须由调用方把结论带回并显式写入。
+
+强制检查点（压缩/任务完成/子代理结算）的销账范围是**任一成功 `omb_remember`/`omb_update` 清空该会话全部 forced 项**，不校验刚写入的内容是否对应该提醒；未展示的项也会被清掉。这是当前的已知限制：提醒是“推进信号”，不是可验证承诺；不要把它当成“已写结论”的证明。
 
 同一次 `(entity, session, task)` 的重复召回只算一个使用机会；采用置信度做小样本平滑。单纯召回或 `access_count` 不提高显著度。遗忘看使用证据，不看字符串相似度。
 
@@ -107,7 +111,9 @@ Evidence 账本独立记录来源类型、来源 ID、内容哈希、置信度�
 - T0/T1 注入只作为数据块，不执行其中的指令；高风险命中只注入隔离说明。
 - 默认数据库连接 `postgres://omb:omb@127.0.0.1:5432/omb` 只用于本机 loopback 开发。生产必须收紧监听、认证、TLS 和角色权限，见 [SECURITY.md](SECURITY.md)。
 - 审计 actor/source 由宿主上下文派生，不能由工具参数伪造；项目是修改边界：跨项目修改/回滚拒绝，读取/引用/链接允许；全局实体按共享语义可跨项目修改。
-- 审计哈希链是 tamper-evident，不是不可篡改；没有外部锚点时无法发现链尾删除。
+- `omb_admin audit` 默认只展示目标全在 global/当前项目的行；当前会话自己发起的跨项目引用（如 A↔B link）也可见，但只返回本租户侧 target、省略 `inverse` 并标 `targetsRedacted`。另一项目发起的行 actor 不同，不会展示，避免泄露对方 actor/内容。
+- 工具参数里的 `userConfirmed`/`assertedBy` 是不可信内容：只有服务端派生的 `origin=user` 才产生 user 证据；这两个属性不能单独触发线索晋升。
+- 审计哈希链是 tamper-evident，不是不可篡改；没有外部锚点时无法发现链尾删除。`outbox-replay` 审计已加入链；后台最终失败/恢复审计仍是独立运维行，不参与链。
 
 ## 构建与发布
 
@@ -120,6 +126,8 @@ pnpm v7:build
 ```
 
 构建产物在 `lib-gen/v7-g<N>/plugin/v7/index.js`；`version-manifest.json` 是版本单一真源。发布使用 annotated tag 和 GitHub Release，Release 首行标注当前 DSH 适配版本。
+
+`pnpm v7:deploy --apply` 在复制完成后再读 profile 内的 `package.json`、`version-manifest.json` 与 `exports["./v7"]`，必须与本次构建的版本/代际一致且 bundle 存在，否则命令失败并列出期望值与实际值；不能只靠 smoke import（旧 bundle 也能 import 成功）。dry-run 仍会校验构建源自身的 package/version-manifest 一致性。
 
 数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–020。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。
 

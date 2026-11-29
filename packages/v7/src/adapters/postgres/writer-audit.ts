@@ -13,7 +13,7 @@ import { OmbFailure, forbidden, internal } from '../../domain/errors.js'
 import type { AuditEntry, AuditRecord } from '../../ports/observability.js'
 import type { CommandMeta, DomainEvent, DomainEventType } from '../../app/commands/index.js'
 import { iso } from './db.js'
-import { notifyOutbox } from './outbox.js'
+import { notifyOutbox } from './outbox-notify.js'
 import { canonicalJson } from './writer-support.js'
 
 /**
@@ -380,6 +380,7 @@ interface AuditListRow {
   readonly actor: string
   readonly action: string
   readonly target_ids: string[]
+  readonly targets_redacted: boolean
   readonly inverse: JsonValue | null
   readonly created_at: Date | string
   readonly rolled_back_at: Date | string | null
@@ -390,11 +391,17 @@ interface AuditListRow {
 }
 
 /**
- * 按租户列出审计：只有当审计的**全部** target 都是 global 或当前项目时可见。
+ * 按租户列出审计。
  *
- * 越权拒绝行（action='denied'）的目标可能在项目外，用 `after.tenantProjectKey`
- * 证明它是本租户的拒绝记录；返回时清空 target_ids，避免把外项目 id 带进工具输出。
- * 目标无法解析/为空的行默认不展示（不猜归属）。
+ * 可见性分三类（fail-closed：目标作用域查不到就不展示）：
+ * 1. 全部 target 都是 global 或当前项目：完整展示；
+ * 2. 越权拒绝行（action='denied'）：用 `after.tenantProjectKey` 证明它是本租户的拒绝
+ *    记录；返回时清空 target_ids，避免把外项目 id 带进工具输出；
+ * 3. 当前会话自己发起的跨项目引用（如 A 链接 B）：至少一个 target 在本租户时才可见，
+ *    且只返回本租户/global 的 target id，省略 `inverse` 并标 `targetsRedacted`。
+ *
+ * 第 3 类要求 `actor` 等于当前派生 actor：B 项目发起的 B↔A 审计 actor 不同，A 看不到，
+ * 因此不会泄露其他项目的 actor/内容。多会话同项目但 actor 不同的跨项目行也保守隐藏。
  */
 export async function listAuditWithinTenant(
   db: AuditQueryable,
@@ -403,21 +410,37 @@ export async function listAuditWithinTenant(
   const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)))
   const aliases = options.tenant?.aliases ?? []
   const result = await db.query<AuditListRow>(
-    `select a.id::text as id, a.actor, a.action, a.target_ids, a.inverse, a.created_at,
-            a.rolled_back_at, a.actor_kind, a.source, a.expected_revision, a.current_revision
+    `select a.id::text as id, a.actor, a.action,
+            case when a.action = $3 then '{}'::text[] else visible.ids end as target_ids,
+            (a.action <> $3 and visible.hidden_count > 0) as targets_redacted,
+            a.inverse, a.created_at, a.rolled_back_at, a.actor_kind, a.source,
+            a.expected_revision, a.current_revision
        from omb.audit_log a
+       cross join lateral (
+         select
+           coalesce(
+             array_agg(t.entity_id order by t.ordinality) filter (where v.entity_id is not null),
+             '{}'::text[]
+           ) as ids,
+           count(*) filter (where v.entity_id is null)::int as hidden_count
+           from unnest(a.target_ids) with ordinality as t(entity_id, ordinality)
+           left join omb.entity_view v
+             on v.entity_id = t.entity_id
+            and (v.scope = 'global' or v.project_key = any($2::text[]))
+       ) visible
       where (
         a.action = $3
         and coalesce(a.after->>'tenantProjectKey', '') = any($2::text[])
       ) or (
         a.action <> $3
         and (
-          coalesce((
-            select bool_and(v.scope = 'global' or v.project_key = any($2::text[]))
-              from unnest(a.target_ids) as target(entity_id)
-              left join omb.entity_view v on v.entity_id = target.entity_id
-          ), false)
+          (cardinality(a.target_ids) > 0 and visible.hidden_count = 0)
           or (cardinality(a.target_ids) = 0 and a.actor = $4)
+          or (
+            a.actor = $4
+            and visible.hidden_count > 0
+            and cardinality(a.target_ids) > visible.hidden_count
+          )
         )
       )
       order by a.id desc
@@ -428,8 +451,10 @@ export async function listAuditWithinTenant(
     id: Number(row.id),
     actor: row.actor,
     action: row.action,
-    targetIds: row.action === AUDIT_DENIED_ACTION ? [] : row.target_ids,
-    ...(row.inverse === null ? {} : { inverse: row.inverse }),
+    targetIds: row.target_ids,
+    ...(row.targets_redacted ? { targetsRedacted: true } : {}),
+    // 脱敏行不返回 inverse：它可能引用外项目实体/内容；本租户侧目标仍可见。
+    ...(row.inverse === null || row.targets_redacted ? {} : { inverse: row.inverse }),
     createdAt: iso(row.created_at) as string,
     ...(iso(row.rolled_back_at) !== undefined ? { rolledBackAt: iso(row.rolled_back_at) as string } : {}),
     ...(row.actor_kind === null ? {} : { actorKind: row.actor_kind }),

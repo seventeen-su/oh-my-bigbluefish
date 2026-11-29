@@ -271,6 +271,81 @@ describe('T0 读投影看板', () => {
     expect(lagCalls).toBe(0)
   })
 
+  it('给定读模型行带 taskId 当显式任务为 team 前缀则只注入同任务状态，裸 id 兼容', async () => {
+    const boards = new FakeBoards({
+      preference: [],
+      state: [
+        {
+          entityId: 'st_task_a', title: '任务 A 状态', status: 'in_progress',
+          projectKey: '/workspace', taskId: 'task-a', revision: 2, updatedAt: nowIso(),
+        },
+        {
+          entityId: 'st_task_b', title: '任务 B 状态', status: 'in_progress',
+          projectKey: '/workspace', taskId: 'task-b', revision: 2, updatedAt: nowIso(),
+        },
+        {
+          // 不同前缀是不同任务：team:a 不能误命中 goal:a。
+          entityId: 'st_goal_same', title: '同名目标状态', status: 'in_progress',
+          projectKey: '/workspace', taskId: 'goal:task-a', revision: 2, updatedAt: nowIso(),
+        },
+      ],
+    })
+
+    const built = await buildResident(
+      engineProbe(undefined).engine,
+      contextOf(),
+      600,
+      undefined,
+      undefined,
+      undefined,
+      { reader: readApiOf(boards) },
+      { taskId: 'team:task-a' },
+    )
+
+    expect(built.stateHits.map(hit => hit.id)).toEqual(['st_task_a'])
+    expect(built.text).toContain('st_task_a')
+    expect(built.text).not.toContain('st_task_b')
+    expect(built.text).not.toContain('st_goal_same')
+  })
+
+  it('给定读模型行缺 taskId 当显式任务存在则降级最近窗口，不伪造任务匹配', async () => {
+    const boards = new FakeBoards({
+      preference: [],
+      state: [
+        {
+          entityId: 'st_task_a', title: '任务 A 状态', status: 'in_progress',
+          projectKey: '/workspace', taskId: 'task-a', revision: 2, updatedAt: nowIso(),
+        },
+        {
+          entityId: 'st_legacy_recent', title: '无任务键的近期状态', status: 'in_progress',
+          projectKey: '/workspace', revision: 2, updatedAt: nowIso(),
+        },
+        {
+          entityId: 'st_legacy_ancient', title: '无任务键的旧状态', status: 'in_progress',
+          projectKey: '/workspace', revision: 2, updatedAt: '2025-10-01T00:00:00.000Z',
+        },
+      ],
+    })
+
+    const built = await buildResident(
+      engineProbe(undefined).engine,
+      contextOf(),
+      600,
+      undefined,
+      undefined,
+      undefined,
+      { reader: readApiOf(boards) },
+      { taskId: 'team:task-a' },
+    )
+
+    // 有任务键时同任务严格保留；缺任务键无法证明归属，按文档化的“最近状态窗口”降级：
+    // 近期行保留，超出 7 天的旧状态排除——不会把任意无键行说成当前任务。
+    expect(built.stateHits.map(hit => hit.id)).toEqual(
+      expect.arrayContaining(['st_task_a', 'st_legacy_recent']),
+    )
+    expect(built.stateHits.map(hit => hit.id)).not.toContain('st_legacy_ancient')
+  })
+
   it('给定只有偏好看板有行当构建常驻文本则仍用读模型（状态为空不触发回退）', async () => {
     const boards = new FakeBoards({ preference: [boardPreference()], state: [] })
     const engine = engineProbe(undefined)
