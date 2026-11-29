@@ -1,6 +1,6 @@
 {
   "major": 7,
-  "description": "OMB 7.4.0 = 在 7.2.4 的真实 workflow 与逐实体 receipt 基础上，给召回加绝对相关性、聚焦查询与总 deadline，扩展主动记忆触发，并把项目边界纠正为“禁止跨项目修改、允许读取/链接”。",
+  "description": "OMB 7.4.1 = 在 7.4.0 基础上把 T1 改成极高精度多切面自动召回，新增记录会话逐会话冷却，并清理审计链、跨项目可见性、T0 taskId 与部署版本漂移等遗留。",
   "features": [
     {
       "id": "v7-single-store",
@@ -90,7 +90,28 @@
         "维护者主动记录协议",
         "全局共享可修改；项目修改拒绝；读取/链接允许"
       ]
+    },
+    {
+      "id": "precision-cooldown-residual",
+      "name": "精确多切面召回、逐会话冷却与遗留收口",
+      "since": "7.4.1",
+      "subfeatures": [
+        "T1 严格多切面召回：切面少必须全中，5 切面至少 3 中",
+        "项目名/项目路径剔除，不能单独作为相关性证据",
+        "锚点（路径/错误码/版本/commit/ID/引号）或两个内容切面才放行",
+        "允许多条同时通过，不再只召回 top1；无强证据返回 insufficient-aspect-coverage",
+        "计划 schema v4 与 strict 块；v3 计划拒绝重放",
+        "记录会话 y=3 轮冷却；其他会话/子代理按 sessionId 独立",
+        "compaction 清该会话冷却；T0/T1 都在装配前过滤",
+        "searchText 完整文本参与切面覆盖，不再只看 snippet",
+        "outbox replay 审计进入 hash chain（同事务 insertAudit）",
+        "跨项目 link 审计只显示本租户侧并脱敏外项目目标",
+        "T0 投影看板补 taskId，显式任务过滤真正生效",
+        "attrs.userConfirmed/assertedBy 不再产生 user 证据",
+        "deploy 校验 profile package/version-manifest 与构建版本一致",
+        "迁移 021 recall_cooldown"
+      ]
     }
   ],
-  "version": "7.4.0"
+  "version": "7.4.1"
 }

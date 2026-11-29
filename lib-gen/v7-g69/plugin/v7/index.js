@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.4.0 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.4.1 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -6059,11 +6059,14 @@ select entity_id, title, summary, salience::real as salience, revision::bigint a
  limit $2
 `;
 var STATE_BOARD_READ_SQL = `
-select entity_id, title, status, project_key, event_time, revision::bigint as revision, updated_at
-  from omb.state_board
- where ${sameProjectClause("project_key", "$1")}
- order by (case status when 'in_progress' then 0 when 'blocked' then 1 else 2 end),
-          event_time desc nulls last, entity_id asc
+select sb.entity_id, sb.title, sb.status, sb.project_key, sb.event_time,
+       coalesce(nullif(v.attrs->>'taskId', ''), nullif(v.attrs->>'goalId', '')) as task_id,
+       sb.revision::bigint as revision, sb.updated_at
+  from omb.state_board sb
+  left join omb.entity_view v on v.entity_id = sb.entity_id
+ where ${sameProjectClause("sb.project_key", "$1")}
+ order by (case sb.status when 'in_progress' then 0 when 'blocked' then 1 else 2 end),
+          sb.event_time desc nulls last, sb.entity_id asc
  limit $2
 `;
 var BOARD_FRESHNESS_SQL = `
@@ -6091,6 +6094,7 @@ select e.id as entity_id,
        null::text as status,
        null::text as project_key,
        null::timestamptz as event_time,
+       null::text as task_id,
        e.revision::bigint as revision,
        e.updated_at as updated_at
   from omb.entity e
@@ -6134,6 +6138,12 @@ select e.id as entity_id,
            then (tm.value #>> '{}')::timestamptz
          else null
        end as event_time,
+       -- 任务收敛键与 store.summaries 一致：taskId 优先，其次 goalId；空串视为缺失。
+       case
+         when jsonb_typeof(tk.value) = 'string' and (tk.value #>> '{}') <> '' then tk.value #>> '{}'
+         when jsonb_typeof(gk.value) = 'string' and (gk.value #>> '{}') <> '' then gk.value #>> '{}'
+         else null
+       end as task_id,
        e.revision::bigint as revision,
        e.updated_at as updated_at
   from omb.entity e
@@ -6157,6 +6167,16 @@ select e.id as entity_id,
      where a.entity_id = e.id and a.name = 'time'
      order by a.ordinal limit 1
   ) tm on true
+  left join lateral (
+    select a.value from omb.attribute a
+     where a.entity_id = e.id and a.name = 'taskId'
+     order by a.ordinal limit 1
+  ) tk on true
+  left join lateral (
+    select a.value from omb.attribute a
+     where a.entity_id = e.id and a.name = 'goalId'
+     order by a.ordinal limit 1
+  ) gk on true
  where e.kind = 'state'
    and e.archived_at is null and e.is_current and e.lifecycle = 'active'
    and sc.value->>'kind' = 'project'
@@ -6207,9 +6227,12 @@ select entity_id, title, summary, salience::real as salience, revision::bigint a
  where entity_id = $1
 `;
 var STATE_BOARD_ROW_SQL = `
-select entity_id, title, status, project_key, event_time, revision::bigint as revision, updated_at
-  from omb.state_board
- where entity_id = $1
+select sb.entity_id, sb.title, sb.status, sb.project_key, sb.event_time,
+       coalesce(nullif(v.attrs->>'taskId', ''), nullif(v.attrs->>'goalId', '')) as task_id,
+       sb.revision::bigint as revision, sb.updated_at
+  from omb.state_board sb
+  left join omb.entity_view v on v.entity_id = sb.entity_id
+ where sb.entity_id = $1
 `;
 var SOURCE_UPDATED_AT_SQL = `
 select greatest(e.updated_at, coalesce(max(a.updated_at), e.updated_at)) as source_updated_at
@@ -6482,12 +6505,14 @@ var PostgresBoardReader = class {
   stateItem(row) {
     const status = typeof row.status === "string" ? row.status : void 0;
     const eventTime = iso(row.event_time);
+    const taskId = typeof row.task_id === "string" && row.task_id.trim().length > 0 ? row.task_id.trim() : void 0;
     return {
       entityId: row.entity_id,
       ...row.title === null || row.title === void 0 ? {} : { title: row.title },
       ...status === void 0 ? {} : { status },
       ...row.project_key === null || row.project_key === void 0 ? {} : { projectKey: row.project_key },
       ...eventTime === void 0 ? {} : { eventTime },
+      ...taskId === void 0 ? {} : { taskId },
       revision: Number(row.revision),
       updatedAt: iso(row.updated_at)
     };
@@ -6562,321 +6587,13 @@ function clampInt(value, min, max) {
 // packages/v7/src/adapters/postgres/writer-audit.ts
 import { createHash } from "node:crypto";
 
-// packages/v7/src/adapters/postgres/outbox.ts
+// packages/v7/src/adapters/postgres/outbox-notify.ts
 var OUTBOX_NOTIFY_CHANNEL = "omb_outbox";
-var MAX_ERROR_LENGTH2 = 4e3;
-var MAX_LAG_MS = 864e5;
-var MAX_DEAD_SUMMARY_LIMIT = 50;
-var MAX_REPLAY_LIMIT = 500;
-var OUTBOX_CLAIM_SQL = `
-with due as (
-  select id
-  from omb.outbox
-  where status in ('pending', 'claimed')
-    and available_at <= now()
-  order by available_at, id
-  for update skip locked
-  limit $1
-)
-update omb.outbox target
-set status = 'claimed',
-    claimed_at = now(),
-    available_at = now() + ($2::int * interval '1 millisecond')
-from due
-where target.id = due.id
-returning target.id, target.event_id, target.topic, target.payload,
-          target.attempts, target.created_at, target.available_at
-`;
-var APPEND_SQL = `
-insert into omb.outbox (event_id, topic, payload, available_at)
-values ($1, $2, $3::jsonb, coalesce($4::timestamptz, now()))
-on conflict (event_id) do nothing
-returning id
-`;
-var COMPLETE_SQL = `
-update omb.outbox
-set status = 'done', claimed_at = null, last_error = null
-where id = $1 and status = 'claimed' and attempts = $2
-`;
-var FAIL_SQL = `
-update omb.outbox
-set attempts = attempts + 1,
-    status = $2,
-    available_at = coalesce($3::timestamptz, available_at),
-    claimed_at = null,
-    last_error = $4
-where id = $1 and status = 'claimed' and attempts = $5
-`;
-var RELEASE_SQL = `
-update omb.outbox
-set status = 'pending', claimed_at = null, available_at = now()
-where id = $1 and status = 'claimed' and attempts = $2
-`;
-var STATS_SQL = `
-select
-  count(*) filter (where status = 'pending')::int as pending,
-  count(*) filter (where status = 'claimed')::int as claimed,
-  coalesce(
-    (extract(
-      epoch from (now() - min(created_at) filter (
-        where status = 'pending' or available_at <= now()
-      ))
-    ) * 1000)::bigint,
-    0
-  ) as oldest_age_ms
-from omb.outbox
-where status in ('pending', 'claimed')
-`;
-var STALE_PENDING_SQL = `
-select count(*)::int as count
-from omb.outbox
-where status = 'pending'
-  and available_at <= now()
-  and created_at <= now() - ($1::int * interval '1 millisecond')
-`;
-var DEAD_SUMMARY_SQL = `
-select (count(*) over ())::int as total,
-       id, event_id, topic, attempts, last_error, created_at
-from omb.outbox
-where status = 'dead'
-order by id
-limit $1
-`;
-var REPLAY_DEAD_SQL = `
-with target as (
-  select id, attempts, last_error
-  from omb.outbox
-  where status = 'dead'
-    and ($1::bigint is null or id = $1)
-    and ($2::text is null or topic = $2)
-  order by id
-  limit $3
-  for update skip locked
-), replayed as (
-  update omb.outbox target_row
-  set status = 'pending',
-      attempts = 0,
-      available_at = now(),
-      claimed_at = null
-  from target
-  where target_row.id = target.id
-    and target_row.status = 'dead'
-    and target_row.attempts = target.attempts
-  returning target_row.id, target_row.event_id, target_row.topic, target_row.created_at,
-            target.attempts as previous_attempts, target.last_error as previous_error
-)
-select id, event_id, topic, previous_attempts, previous_error, created_at
-from replayed
-order by id
-`;
-var REPLAY_REMAINING_SQL = `
-select count(*)::int as count
-from omb.outbox
-where status = 'dead'
-  and ($1::bigint is null or id = $1)
-  and ($2::text is null or topic = $2)
-`;
-var REPLAY_AUDIT_SQL = `
-insert into omb.audit_log (actor, action, target_ids, after)
-values ($1, 'outbox-replay', $2::text[], $3::jsonb)
-`;
-var PostgresOutboxStore = class {
-  constructor(db) {
-    this.db = db;
-  }
-  async append(input2, tx) {
-    const executor = executorFor2(tx, this.db);
-    const inserted = await executor.query(APPEND_SQL, [
-      input2.eventId,
-      input2.topic,
-      JSON.stringify(input2.payload),
-      input2.availableAt === void 0 ? null : input2.availableAt.toISOString()
-    ]);
-    const insertedRow = inserted.rows[0];
-    if (insertedRow !== void 0) {
-      const id = Number(insertedRow.id);
-      await notifyOutbox(executor, input2.eventId);
-      return { id, inserted: true };
-    }
-    const existing = await executor.query("select id from omb.outbox where event_id = $1", [input2.eventId]);
-    const existingRow = existing.rows[0];
-    if (existingRow === void 0) {
-      throw new Error(`outbox append 未插入也未找到已存在行：event_id=${input2.eventId}`);
-    }
-    return { id: Number(existingRow.id), inserted: false };
-  }
-  async claim(options) {
-    const rows = await this.db.query(OUTBOX_CLAIM_SQL, [
-      clampInt2(options.limit, 1, 500),
-      clampInt2(options.leaseMs, 1, 36e5)
-    ]);
-    return rows.rows.map((row) => ({
-      id: Number(row.id),
-      eventId: Number(row.event_id),
-      topic: row.topic,
-      payload: row.payload,
-      attempts: row.attempts,
-      createdAt: iso(row.created_at),
-      availableAt: iso(row.available_at)
-    }));
-  }
-  async complete(id, expectedAttempts) {
-    const result = await this.db.query(COMPLETE_SQL, [id, expectedAttempts]);
-    return result.rowCount === 1;
-  }
-  async fail(input2) {
-    const result = await this.db.query(FAIL_SQL, [
-      input2.id,
-      input2.dead === true ? "dead" : "pending",
-      input2.retryAt === void 0 ? null : input2.retryAt.toISOString(),
-      errorText2(input2.error),
-      input2.expectedAttempts
-    ]);
-    return result.rowCount === 1;
-  }
-  async release(id, expectedAttempts) {
-    const result = await this.db.query(RELEASE_SQL, [id, expectedAttempts]);
-    return result.rowCount === 1;
-  }
-  async stats() {
-    const result = await this.db.query(STATS_SQL);
-    const row = result.rows[0];
-    if (row === void 0) return { pending: 0, claimed: 0, oldestAgeMs: 0 };
-    return {
-      pending: row.pending,
-      claimed: row.claimed,
-      oldestAgeMs: Math.max(0, Number(row.oldest_age_ms ?? 0))
-    };
-  }
-  async stalePendingCount(olderThanMs) {
-    const result = await this.db.query(STALE_PENDING_SQL, [clampInt2(olderThanMs, 0, MAX_LAG_MS)]);
-    return result.rows[0]?.count ?? 0;
-  }
-  async deadSummary(limit) {
-    const result = await this.db.query(DEAD_SUMMARY_SQL, [clampInt2(limit, 1, MAX_DEAD_SUMMARY_LIMIT)]);
-    return {
-      count: result.rows[0]?.total ?? 0,
-      rows: result.rows.map(mapDeadRow)
-    };
-  }
-  async replayDead(input2) {
-    const id = input2.id === void 0 ? null : positiveInt2(input2.id, "outbox.id");
-    const topic = input2.topic === void 0 ? null : nonEmptyTopic(input2.topic);
-    if (id === null && topic === null) throw new Error("outbox replay 需要 id 或 topic 之一");
-    const actor = input2.actor.trim();
-    if (actor.length === 0) throw new Error("outbox replay 需要非空 actor");
-    const limit = clampInt2(input2.limit, 1, MAX_REPLAY_LIMIT);
-    return this.db.transaction(async (client) => {
-      const replayedRows = await client.query(REPLAY_DEAD_SQL, [id, topic, limit]);
-      const replayed = replayedRows.rows.map(mapReplayedRow);
-      const remainingRows = await client.query(REPLAY_REMAINING_SQL, [id, topic]);
-      const remaining = remainingRows.rows[0]?.count ?? 0;
-      if (replayed.length > 0) {
-        await client.query(REPLAY_AUDIT_SQL, [
-          actor,
-          replayed.map((row) => String(row.id)),
-          JSON.stringify(replayAuditPayload(input2, { id, topic, limit }, replayed, remaining))
-        ]);
-        await notifyOutbox(client);
-      }
-      return { replayed, remaining };
-    });
-  }
-};
 async function notifyOutbox(executor, eventId2) {
   await executor.query("select pg_notify($1, $2)", [
     OUTBOX_NOTIFY_CHANNEL,
     eventId2 === void 0 ? "" : String(eventId2)
   ]);
-}
-var PostgresOutboxNotifier = class {
-  listen;
-  constructor(config2) {
-    this.listen = new PostgresListenNotifier({
-      connectionString: config2.connectionString,
-      channel: OUTBOX_NOTIFY_CHANNEL,
-      applicationName: "omb-v7-outbox",
-      connectionTimeoutMillis: config2.connectionTimeoutMillis ?? 5e3
-    });
-  }
-  /** 等待 LISTEN 真正注册完成；测试和需要确定性时序的调用方使用。 */
-  async ready() {
-    await this.listen.ready();
-  }
-  subscribe(listener) {
-    return this.listen.subscribe(listener);
-  }
-  /** 重连成功回调：组合根据此做一次有界对账（不是固定轮询）。 */
-  onReconnect(listener) {
-    return this.listen.onReconnect(listener);
-  }
-  /** connected/reconnects 读数；`omb_status` 用它证明 LISTEN 没有静默停摆。 */
-  status() {
-    return this.listen.status();
-  }
-  async close() {
-    await this.listen.close();
-  }
-};
-function executorFor2(tx, db) {
-  if (tx === void 0 || tx === null) return db;
-  if (typeof tx === "object" && typeof tx.query === "function") {
-    return tx;
-  }
-  throw new Error("outbox.append 的事务句柄必须提供 query()");
-}
-function clampInt2(value, min, max) {
-  return Math.max(min, Math.min(max, Math.trunc(value)));
-}
-function positiveInt2(value, field) {
-  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${field} 必须是正整数`);
-  return value;
-}
-function nonEmptyTopic(value) {
-  const topic = value.trim();
-  if (topic.length === 0) throw new Error("outbox replay 的 topic 不能为空");
-  return topic;
-}
-function mapDeadRow(row) {
-  return {
-    id: Number(row.id),
-    eventId: Number(row.event_id),
-    topic: row.topic,
-    attempts: row.attempts,
-    lastError: row.last_error ?? "",
-    createdAt: iso(row.created_at)
-  };
-}
-function mapReplayedRow(row) {
-  return {
-    id: Number(row.id),
-    eventId: Number(row.event_id),
-    topic: row.topic,
-    attempts: row.previous_attempts,
-    lastError: row.previous_error ?? "",
-    createdAt: iso(row.created_at)
-  };
-}
-function replayAuditPayload(input2, filter, replayed, remaining) {
-  return {
-    ...input2.reason === void 0 ? {} : { reason: input2.reason },
-    filter: {
-      id: filter.id,
-      topic: filter.topic
-    },
-    limit: filter.limit,
-    replayed: replayed.map((row) => ({
-      id: row.id,
-      topic: row.topic,
-      attempts: row.attempts,
-      lastError: row.lastError
-    })),
-    remaining
-  };
-}
-function errorText2(value) {
-  const text2 = value.trim().length > 0 ? value : "unknown error";
-  return text2.length > MAX_ERROR_LENGTH2 ? text2.slice(0, MAX_ERROR_LENGTH2) : text2;
 }
 
 // packages/v7/src/adapters/postgres/writer-audit.ts
@@ -7090,21 +6807,37 @@ async function listAuditWithinTenant(db, options) {
   const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
   const aliases = options.tenant?.aliases ?? [];
   const result = await db.query(
-    `select a.id::text as id, a.actor, a.action, a.target_ids, a.inverse, a.created_at,
-            a.rolled_back_at, a.actor_kind, a.source, a.expected_revision, a.current_revision
+    `select a.id::text as id, a.actor, a.action,
+            case when a.action = $3 then '{}'::text[] else visible.ids end as target_ids,
+            (a.action <> $3 and visible.hidden_count > 0) as targets_redacted,
+            a.inverse, a.created_at, a.rolled_back_at, a.actor_kind, a.source,
+            a.expected_revision, a.current_revision
        from omb.audit_log a
+       cross join lateral (
+         select
+           coalesce(
+             array_agg(t.entity_id order by t.ordinality) filter (where v.entity_id is not null),
+             '{}'::text[]
+           ) as ids,
+           count(*) filter (where v.entity_id is null)::int as hidden_count
+           from unnest(a.target_ids) with ordinality as t(entity_id, ordinality)
+           left join omb.entity_view v
+             on v.entity_id = t.entity_id
+            and (v.scope = 'global' or v.project_key = any($2::text[]))
+       ) visible
       where (
         a.action = $3
         and coalesce(a.after->>'tenantProjectKey', '') = any($2::text[])
       ) or (
         a.action <> $3
         and (
-          coalesce((
-            select bool_and(v.scope = 'global' or v.project_key = any($2::text[]))
-              from unnest(a.target_ids) as target(entity_id)
-              left join omb.entity_view v on v.entity_id = target.entity_id
-          ), false)
+          (cardinality(a.target_ids) > 0 and visible.hidden_count = 0)
           or (cardinality(a.target_ids) = 0 and a.actor = $4)
+          or (
+            a.actor = $4
+            and visible.hidden_count > 0
+            and cardinality(a.target_ids) > visible.hidden_count
+          )
         )
       )
       order by a.id desc
@@ -7115,8 +6848,10 @@ async function listAuditWithinTenant(db, options) {
     id: Number(row.id),
     actor: row.actor,
     action: row.action,
-    targetIds: row.action === AUDIT_DENIED_ACTION ? [] : row.target_ids,
-    ...row.inverse === null ? {} : { inverse: row.inverse },
+    targetIds: row.target_ids,
+    ...row.targets_redacted ? { targetsRedacted: true } : {},
+    // 脱敏行不返回 inverse：它可能引用外项目实体/内容；本租户侧目标仍可见。
+    ...row.inverse === null || row.targets_redacted ? {} : { inverse: row.inverse },
     createdAt: iso(row.created_at),
     ...iso(row.rolled_back_at) !== void 0 ? { rolledBackAt: iso(row.rolled_back_at) } : {},
     ...row.actor_kind === null ? {} : { actorKind: row.actor_kind },
@@ -8847,6 +8582,11 @@ function taskIdOfAttrs(attrs) {
   }
   return void 0;
 }
+function assertCooldownTurn(field, value) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 2147483647) {
+    throw new OmbFailure(validationError([{ field, message: "必须是 0–2147483647 的整数" }]));
+  }
+}
 var FULLTEXT_FINE_TS_RANK_CD_MAX_TERMS = 8;
 var TRIGGER_REGEX_CANDIDATE_LIMIT = 500;
 var TSQUERY_TERM = /^[\p{L}\p{N}][\p{L}\p{N}_.\-/]*$/u;
@@ -9270,6 +9010,8 @@ var PostgresStore = class {
           ...row.status !== null ? { status: row.status } : {},
           scope: row.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: row.project_key },
           snippet: row.snippet,
+          // 严格召回需要完整 search_text 做切面覆盖；snippet 只覆盖前 240 字。
+          ...row.search_text.length === 0 ? {} : { searchText: row.search_text },
           archived: row.archived_at !== null,
           isCurrent: row.is_current,
           lifecycle: row.lifecycle,
@@ -9465,6 +9207,61 @@ var PostgresStore = class {
           errors.map((error62) => error62.retryable)
         ]
       );
+    });
+  }
+  /**
+   * 记录会话冷却（021）：同会话重复记录只保留一行，用最新 turn 刷新窗口。
+   *
+   * 实现要点：
+   * - 实体 id 先去重再 unnest：同一条语句 upsert 两次同一主键会被 PostgreSQL 拒绝
+   *   （`ON CONFLICT DO UPDATE command cannot affect row a second time`）；
+   * - join omb.entity：并发删除/伪造 id 不会让整批冷却失败；真实写入返回的 id 必然存在；
+   * - turn 必须是安全非负整数（缺失由调用方跳过），拒绝而不是伪造成 0。
+   */
+  async markSessionCooldown(sessionId, entityIds, turn) {
+    const ids = [...new Set(entityIds.filter((id) => id.trim().length > 0))];
+    if (sessionId.trim().length === 0 || ids.length === 0) return;
+    assertCooldownTurn("turn", turn);
+    await this.run(async () => {
+      await this.db.query(
+        `insert into omb.recall_cooldown (entity_id, session_id, recorded_turn, recorded_at)
+         select en.id, $2, $3::int, now()
+           from unnest($1::text[]) as ids(entity_id)
+           join omb.entity en on en.id = ids.entity_id
+         on conflict (entity_id, session_id) do update
+           set recorded_turn = excluded.recorded_turn,
+               recorded_at = excluded.recorded_at`,
+        [ids, sessionId, turn]
+      );
+    });
+  }
+  /**
+   * 该会话仍在冷却窗内的实体 id：`recorded_turn > turn - turns and recorded_turn <= turn`。
+   *
+   * 上界 `recorded_turn <= turn` 是轮次回退的防御：若宿主在 compaction 重置轮次却漏掉
+   * `clearSessionCooldown`，旧行只会失效（不冷却），不会变成永久冷却。
+   * `turns<=0` 表示关闭冷却，直接返回空数组（不查库）。
+   */
+  async cooldownEntityIds(sessionId, turn, turns) {
+    if (sessionId.trim().length === 0 || turns <= 0) return [];
+    assertCooldownTurn("turn", turn);
+    assertCooldownTurn("turns", turns);
+    const rows = await this.run(() => this.db.query(
+      `select entity_id
+         from omb.recall_cooldown
+        where session_id = $1
+          and recorded_turn > $2::int - $3::int
+          and recorded_turn <= $2::int
+        order by recorded_turn desc, recorded_at desc`,
+      [sessionId, turn, turns]
+    ));
+    return rows.rows.map((row) => row.entity_id);
+  }
+  /** 清空该会话冷却行（compaction/会话换代后立即解冻）；只影响传入 session。 */
+  async clearSessionCooldown(sessionId) {
+    if (sessionId.trim().length === 0) return;
+    await this.run(async () => {
+      await this.db.query("delete from omb.recall_cooldown where session_id = $1", [sessionId]);
     });
   }
   async recordResidentTrace(trace) {
@@ -10869,7 +10666,7 @@ function describeJobHealth(input2) {
 
 // packages/v7/src/adapters/postgres/timer.ts
 var TIMER_NOTIFY_CHANNEL = "omb_timer";
-var MAX_ERROR_LENGTH3 = 4e3;
+var MAX_ERROR_LENGTH2 = 4e3;
 var SCHEDULE_SQL = `
 insert into omb.timer (topic, payload, due_at, dedupe_key)
 values ($1, $2::jsonb, $3::timestamptz, $4)
@@ -10902,12 +10699,12 @@ where target.id = due.id
 returning target.id, target.topic, target.payload, target.due_at,
           target.attempts, target.dedupe_key
 `;
-var COMPLETE_SQL2 = `
+var COMPLETE_SQL = `
 update omb.timer
    set status = 'done', claimed_at = null, last_error = null
  where id = $1 and status = 'claimed' and attempts = $2
 `;
-var FAIL_SQL2 = `
+var FAIL_SQL = `
 update omb.timer
    set attempts = attempts + 1,
        status = $2,
@@ -10916,7 +10713,7 @@ update omb.timer
        last_error = $4
  where id = $1 and status = 'claimed' and attempts = $5
 `;
-var RELEASE_SQL2 = `
+var RELEASE_SQL = `
 update omb.timer
    set status = 'pending', claimed_at = null, due_at = now()
  where id = $1 and status = 'claimed' and attempts = $2
@@ -10931,7 +10728,7 @@ update omb.timer
    set status = 'cancelled', claimed_at = null
  where dedupe_key = $1 and status in ('pending', 'claimed')
 `;
-var STATS_SQL2 = `
+var STATS_SQL = `
 select
   count(*) filter (where status = 'pending')::int as pending,
   count(*) filter (where status = 'claimed')::int as claimed,
@@ -10958,7 +10755,7 @@ var PostgresTimerStore = class {
     this.db = db;
   }
   async schedule(input2, tx) {
-    const executor = executorFor3(tx, this.db);
+    const executor = executorFor2(tx, this.db);
     const result = await executor.query(SCHEDULE_SQL, [
       input2.topic,
       JSON.stringify(input2.payload),
@@ -10979,8 +10776,8 @@ var PostgresTimerStore = class {
   }
   async claimDue(options) {
     const result = await this.db.query(TIMER_CLAIM_SQL, [
-      clampInt3(options.limit, 1, 500),
-      clampInt3(options.leaseMs, 1, 36e5)
+      clampInt2(options.limit, 1, 500),
+      clampInt2(options.leaseMs, 1, 36e5)
     ]);
     return result.rows.map((row) => ({
       id: Number(row.id),
@@ -10992,21 +10789,21 @@ var PostgresTimerStore = class {
     }));
   }
   async complete(id, expectedAttempts) {
-    const result = await this.db.query(COMPLETE_SQL2, [id, expectedAttempts]);
+    const result = await this.db.query(COMPLETE_SQL, [id, expectedAttempts]);
     return result.rowCount === 1;
   }
   async fail(input2) {
-    const result = await this.db.query(FAIL_SQL2, [
+    const result = await this.db.query(FAIL_SQL, [
       input2.id,
       input2.dead === true ? "dead" : "pending",
       input2.retryAt === void 0 ? null : input2.retryAt.toISOString(),
-      errorText3(input2.error),
+      errorText2(input2.error),
       input2.expectedAttempts
     ]);
     return result.rowCount === 1;
   }
   async release(id, expectedAttempts) {
-    const result = await this.db.query(RELEASE_SQL2, [id, expectedAttempts]);
+    const result = await this.db.query(RELEASE_SQL, [id, expectedAttempts]);
     return result.rowCount === 1;
   }
   async nextDueAt() {
@@ -11014,7 +10811,7 @@ var PostgresTimerStore = class {
     return iso(result.rows[0]?.due_at ?? null);
   }
   async stats() {
-    const result = await this.db.query(STATS_SQL2);
+    const result = await this.db.query(STATS_SQL);
     const row = result.rows[0];
     if (row === void 0) {
       return { pending: 0, claimed: 0, done: 0, dead: 0, cancelled: 0, oldestDueAgeMs: 0 };
@@ -11061,19 +10858,19 @@ var PostgresTimerNotifier = class {
     await this.listen.close();
   }
 };
-function executorFor3(tx, db) {
+function executorFor2(tx, db) {
   if (tx === void 0 || tx === null) return db;
   if (typeof tx === "object" && typeof tx.query === "function") {
     return tx;
   }
   throw new Error("timer.schedule 的事务句柄必须提供 query()");
 }
-function clampInt3(value, min, max) {
+function clampInt2(value, min, max) {
   return Math.max(min, Math.min(max, Math.trunc(value)));
 }
-function errorText3(value) {
+function errorText2(value) {
   const text2 = value.trim().length > 0 ? value : "unknown error";
-  return text2.length > MAX_ERROR_LENGTH3 ? text2.slice(0, MAX_ERROR_LENGTH3) : text2;
+  return text2.length > MAX_ERROR_LENGTH2 ? text2.slice(0, MAX_ERROR_LENGTH2) : text2;
 }
 
 // packages/v7/src/adapters/dsh/host.ts
@@ -31867,6 +31664,9 @@ var RecallService = class {
     const request = {
       query: input2.query,
       scenario: recallScenarioForQuery(input2.query),
+      // T2 是模型主动检索：宽松语义（相对/绝对门控照旧），不套 T1 的多切面严格门；
+      // 显式 false 让计划审计能区分「手动检索」与「自动注入」。
+      strict: false,
       ...input2.scope !== void 0 ? { scope: input2.scope } : {},
       ...projectKey !== void 0 ? { projectKey } : {},
       ...input2.category !== void 0 ? { category: input2.category } : {},
@@ -32057,6 +31857,698 @@ var STAGE_ONE_CHANNELS = ["trigger", "fulltext", "single_char", "vector", "time"
 var RECALL_CHANNELS = [...STAGE_ONE_CHANNELS, "links"];
 var RECALL_SCENARIOS = ["manual", "tool-before", "tool-error", "session-start", "last-time"];
 
+// packages/v7/src/retrieval/strict.ts
+var FACET_KINDS = ["path", "error-code", "version", "commit", "id", "quoted", "content"];
+var FACET_SOURCES = ["intent", "error", "tool", "context", "query"];
+var CJK_RUN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2,40}/gu;
+var LATIN_WORD = /[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu;
+var QUOTED_EXPLICIT = /`([^`]{2,80})`|“([^”]{2,80})”|'([^']{2,80})'/gu;
+var QUOTED_DOUBLE = /"([^"]{2,80})"/gu;
+var VERSION_TOKEN = /\bv?\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?\b/gi;
+var COMMIT_TOKEN = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
+var ENTITY_ID = /\b(?:mem|st|sv|ch|lnk|trc|art|evd)_[0-9a-z]{6,}\b/gi;
+var TIMELINE_ID = /\b(?:tree-[a-z0-9]{8,}|task-\d+|run-[a-z0-9]{8,})\b/gi;
+function isJsonQuoted(text2, start, end) {
+  let before = start - 1;
+  while (before >= 0 && /\s/u.test(text2[before])) before -= 1;
+  let after = end;
+  while (after < text2.length && /\s/u.test(text2[after])) after += 1;
+  const beforeChar = before >= 0 ? text2[before] : void 0;
+  const afterChar = after < text2.length ? text2[after] : void 0;
+  if (afterChar === ":") return true;
+  return beforeChar === ":" || beforeChar === "," || beforeChar === "[" || beforeChar === "{";
+}
+function explicitQuotes(text2) {
+  const values = [];
+  for (const match of text2.matchAll(QUOTED_EXPLICIT)) {
+    const value = match[1] ?? match[2] ?? match[3];
+    if (value !== void 0) values.push(value);
+  }
+  for (const match of text2.matchAll(QUOTED_DOUBLE)) {
+    const value = match[1];
+    if (value === void 0) continue;
+    const start = match.index;
+    if (start === void 0 || isJsonQuoted(text2, start, start + match[0].length)) continue;
+    values.push(value);
+  }
+  return values;
+}
+var RELATIVE_PATH = /[A-Za-z0-9_.@+-]+[\\/](?:[A-Za-z0-9_.@+-]+[\\/])*[A-Za-z0-9_.@+-]+\.[A-Za-z0-9]{1,12}/g;
+var ABSOLUTE_PATH = /(?:[A-Za-z]:\\[^\s"'`]+|\/(?:[\w.@-]+\/)+[\w.@-]+)/g;
+var ERRNO_CODE = /\b(?:E[A-Z0-9_]{3,}|[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}|TS\d{4,5}|[45]\d{2})\b/g;
+var PROJECT_LOCATOR_PREFIX = /^git-(?:remote|common|workspace):/i;
+var PURE_FINGERPRINT = /^[0-9a-f]{8,}$/i;
+var STOPWORDS = /* @__PURE__ */ new Set([
+  // 中文：请求/泛化词
+  "项目",
+  "工作",
+  "任务",
+  "状态",
+  "问题",
+  "错误",
+  "失败",
+  "报错",
+  "代码",
+  "文件",
+  "测试",
+  "系统",
+  "记忆",
+  "召回",
+  "检索",
+  "版本",
+  "更新",
+  "功能",
+  "实现",
+  "修复",
+  "情况",
+  "记录",
+  "说明",
+  "内容",
+  "东西",
+  "时候",
+  "现在",
+  "今天",
+  "昨天",
+  "最近",
+  "上次",
+  "上回",
+  "之前",
+  "以前",
+  "继续",
+  "如何",
+  "怎么",
+  "什么",
+  "为什么",
+  "是否",
+  "需要",
+  "应该",
+  "可以",
+  "帮忙",
+  "看看",
+  "帮我",
+  "其它",
+  "其他",
+  "别的",
+  "一些",
+  "一下",
+  "相关",
+  "这个",
+  "那个",
+  "这样",
+  "那样",
+  "我们",
+  "你们",
+  "他们",
+  "以及",
+  "因为",
+  "所以",
+  "但是",
+  "然后",
+  "已经",
+  "一直",
+  "还是",
+  "就是",
+  "没有",
+  "不是",
+  "可能",
+  "处理",
+  "完成",
+  "开始",
+  "结束",
+  "位置",
+  "方法",
+  "方式",
+  "流程",
+  "结果",
+  "原因",
+  "目标",
+  "计划",
+  "阶段",
+  "要求",
+  "建议",
+  "决定",
+  "部分",
+  "目前",
+  "当前",
+  "出现",
+  "发生",
+  "导致",
+  "进行",
+  "使用",
+  "支持",
+  "所有",
+  "每个",
+  "有些",
+  "很多",
+  "比较",
+  "非常",
+  "真的",
+  "大概",
+  "可能",
+  "并且",
+  "或者",
+  "如果",
+  // 英文：请求/泛化词
+  "the",
+  "and",
+  "for",
+  "with",
+  "this",
+  "that",
+  "from",
+  "into",
+  "about",
+  "there",
+  "here",
+  "when",
+  "what",
+  "which",
+  "where",
+  "while",
+  "would",
+  "could",
+  "should",
+  "please",
+  "help",
+  "need",
+  "needs",
+  "want",
+  "wants",
+  "just",
+  "like",
+  "also",
+  "still",
+  "more",
+  "most",
+  "some",
+  "any",
+  "all",
+  "not",
+  "now",
+  "new",
+  "old",
+  "one",
+  "two",
+  "way",
+  "thing",
+  "things",
+  "stuff",
+  "look",
+  "check",
+  "code",
+  "file",
+  "files",
+  "test",
+  "tests",
+  "testing",
+  "error",
+  "errors",
+  "issue",
+  "issues",
+  "fix",
+  "fixes",
+  "fixed",
+  "work",
+  "works",
+  "working",
+  "project",
+  "projects",
+  "current",
+  "status",
+  "task",
+  "tasks",
+  "problem",
+  "problems",
+  "failed",
+  "failure",
+  "failures",
+  "use",
+  "using",
+  "used",
+  "user",
+  "users",
+  "system",
+  "version",
+  "update",
+  "changes",
+  "change",
+  "does",
+  "did",
+  "done",
+  "make",
+  "made",
+  "get",
+  "got",
+  "has",
+  "have",
+  "had",
+  "was",
+  "were",
+  "are",
+  "you",
+  "your",
+  "our",
+  "their",
+  "its",
+  "it",
+  "is",
+  "of",
+  "to",
+  "in",
+  "on",
+  "at",
+  "by",
+  "or",
+  "as",
+  "be",
+  "can",
+  "will",
+  "than",
+  "then",
+  "so",
+  "if",
+  "over",
+  "again",
+  "very",
+  // 工具名/命令名：工具调用每天大量出现，不是内容切面。
+  "bash",
+  "cat",
+  "ls",
+  "rg",
+  "grep",
+  "git",
+  "pnpm",
+  "npm",
+  "node",
+  "curl",
+  "sed",
+  "echo",
+  "find",
+  "glob",
+  "read",
+  "write",
+  "patch",
+  "docker",
+  "sql",
+  "psql",
+  "command",
+  "cmd",
+  "shell",
+  "script",
+  "scripts",
+  "run",
+  "build",
+  "install",
+  "args",
+  "stdout",
+  "stderr"
+]);
+function uniqueStrings(values) {
+  const seen = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const raw of values) {
+    const value = raw.trim();
+    if (value.length === 0) continue;
+    const key = normalizeText(value);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(value);
+  }
+  return result;
+}
+function slash(value) {
+  return value.replace(/\\/gu, "/");
+}
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+function projectNameAliases(projectKey) {
+  if (projectKey === void 0 || projectKey.trim().length === 0) return { aliases: [], tokens: [] };
+  const raw = projectKey.replace(PROJECT_LOCATOR_PREFIX, "").trim();
+  const segments = raw.split(/[\\/]+/u).filter((segment) => segment.length > 0);
+  const candidates = [];
+  const last = segments.at(-1);
+  if (last !== void 0) candidates.push(last);
+  const aliases = /* @__PURE__ */ new Set();
+  const tokens = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    const text2 = value.trim();
+    if (text2.length < 2 || PURE_FINGERPRINT.test(text2)) return;
+    aliases.add(text2.toLowerCase());
+    const parts = text2.split(/[^\p{L}\p{N}]+/u).filter((part) => part.length >= 2);
+    for (const part of parts) tokens.add(part.toLowerCase());
+    const joined = parts.join("");
+    if (joined.length >= 2) tokens.add(joined.toLowerCase());
+    tokens.add(text2.toLowerCase());
+  };
+  const localPath = /^(?:[a-z]:[\\/]|[\\/])/iu.test(raw);
+  for (const candidate of candidates) add(candidate);
+  if (!localPath && segments.length >= 2 && /[.:]/u.test(segments[0] ?? "")) {
+    const org = segments[1];
+    if (org !== void 0 && org !== last) add(org);
+  }
+  return { aliases: [...aliases], tokens: [...tokens] };
+}
+var SINGLE_STOPWORDS = /* @__PURE__ */ new Set([
+  "的",
+  "了",
+  "是",
+  "在",
+  "和",
+  "与",
+  "及",
+  "就",
+  "都",
+  "也",
+  "很",
+  "被",
+  "把",
+  "让",
+  "给",
+  "对",
+  "从",
+  "到",
+  "过",
+  "着",
+  "吗",
+  "呢",
+  "吧",
+  "啊",
+  "这",
+  "那",
+  "有",
+  "没",
+  "不",
+  "我",
+  "你",
+  "他",
+  "它",
+  "们",
+  "个",
+  "会",
+  "能",
+  "要",
+  "想",
+  "说",
+  "做",
+  "去",
+  "来",
+  "上",
+  "下",
+  "中",
+  "里",
+  "时",
+  "候",
+  "样",
+  "么",
+  "什",
+  "如",
+  "何",
+  "还",
+  "又",
+  "再",
+  "更",
+  "最",
+  "先"
+]);
+function genericCoverage(text2) {
+  const normalized = normalizeText(text2);
+  if (normalized.length === 0) return 0;
+  const covered = new Array(normalized.length).fill(false);
+  const words = [...STOPWORDS].filter((word) => /[\u3400-\u4dbf\u4e00-\u9fff]/u.test(word)).sort((left, right) => right.length - left.length);
+  for (const word of words) {
+    let from = 0;
+    while (from <= normalized.length - word.length) {
+      const index = normalized.indexOf(word, from);
+      if (index < 0) break;
+      for (let offset = 0; offset < word.length; offset += 1) covered[index + offset] = true;
+      from = index + word.length;
+    }
+  }
+  for (let index = 0; index < normalized.length; index += 1) {
+    const ch = normalized[index];
+    if (SINGLE_STOPWORDS.has(ch)) covered[index] = true;
+  }
+  return covered.filter(Boolean).length / normalized.length;
+}
+var GENERIC_COVERAGE_LIMIT = 0.6;
+function stripProjectNames(text2, aliases) {
+  let result = text2;
+  for (const alias of aliases) {
+    if (alias.length === 0) continue;
+    if (/^[\x00-\x7f]+$/u.test(alias)) {
+      const pattern = new RegExp(`(^|[^A-Za-z0-9_])${escapeRegExp(alias)}(?=$|[^A-Za-z0-9_])`, "giu");
+      result = result.replace(pattern, "$1 ");
+    } else {
+      result = result.split(alias).join(" ");
+    }
+  }
+  return result;
+}
+function isStopword(text2) {
+  return STOPWORDS.has(normalizeText(text2));
+}
+function extractRecallFacets(input2) {
+  const { config: config2 } = input2;
+  const { aliases, tokens: projectTokens } = projectNameAliases(input2.projectKey);
+  const parts = [];
+  const push = (text2, source) => {
+    if (text2 === void 0 || text2.trim().length === 0) return;
+    parts.push({ text: text2.trim(), source });
+  };
+  if (input2.focus !== void 0) {
+    push(input2.focus.error, "error");
+    push(input2.focus.tool, "tool");
+    push(input2.focus.intent, "intent");
+    push(input2.focus.context, "context");
+  }
+  const trimmedQuery = input2.query.trim();
+  if (parts.length === 0) {
+    push(trimmedQuery, "query");
+  } else if (trimmedQuery.length > 0 && !parts.some((part) => part.text === trimmedQuery)) {
+    push(trimmedQuery, "query");
+  }
+  const anchors = [];
+  const contents = [];
+  const dropped = [];
+  const seen = /* @__PURE__ */ new Set();
+  const acceptAnchor = (raw, kind, source) => {
+    const text2 = raw.trim();
+    if (text2.length < 2) return;
+    const key = normalizeText(text2);
+    if (seen.has(key)) return;
+    seen.add(key);
+    anchors.push({ text: text2, kind, source, anchor: true });
+  };
+  const acceptContent = (raw, source) => {
+    const stripped = stripProjectNames(raw, aliases);
+    const text2 = stripped.replace(/\s+/gu, " ").trim();
+    const key = normalizeText(text2);
+    if (key.length === 0) return;
+    if (seen.has(key)) return;
+    if (text2.length < config2.minCjkLength) {
+      dropped.push(raw);
+      return;
+    }
+    if (isStopword(text2)) {
+      dropped.push(raw);
+      return;
+    }
+    if (!/[\p{L}]/u.test(text2)) {
+      dropped.push(raw);
+      return;
+    }
+    seen.add(key);
+    contents.push({ text: text2, kind: "content", source, anchor: false });
+  };
+  for (const part of parts) {
+    const text2 = part.text;
+    const paths = [...text2.matchAll(ABSOLUTE_PATH), ...text2.matchAll(RELATIVE_PATH)].map((match) => match[0]).filter((path2) => path2.length >= 3);
+    for (const path2 of uniqueStrings(paths)) acceptAnchor(path2, "path", part.source);
+    for (const code of uniqueStrings([...text2.matchAll(ERRNO_CODE)].map((match) => match[0]))) {
+      if (/^[45]\d{2}$/u.test(code) && !/(?:HTTP|status|响应码|状态码|code)[^\n]{0,12}\d{3}/iu.test(text2)) continue;
+      acceptAnchor(code, "error-code", part.source);
+    }
+    for (const version2 of uniqueStrings([...text2.matchAll(VERSION_TOKEN)].map((match) => match[0]))) {
+      acceptAnchor(version2, "version", part.source);
+    }
+    for (const commit of uniqueStrings([...text2.matchAll(COMMIT_TOKEN)].map((match) => match[0]))) {
+      acceptAnchor(commit, "commit", part.source);
+    }
+    for (const id of uniqueStrings([
+      ...[...text2.matchAll(ENTITY_ID)].map((match) => match[0]),
+      ...[...text2.matchAll(TIMELINE_ID)].map((match) => match[0])
+    ])) {
+      acceptAnchor(id, "id", part.source);
+    }
+    for (const value of uniqueStrings(explicitQuotes(text2))) acceptAnchor(value, "quoted", part.source);
+  }
+  const distinctAnchors = [];
+  for (const anchor2 of anchors) {
+    const text2 = slash(normalizeText(anchor2.text));
+    const covered = anchors.some((other) => other !== anchor2 && slash(normalizeText(other.text)).includes(text2));
+    if (!covered) distinctAnchors.push(anchor2);
+  }
+  const keptAnchors = distinctAnchors.slice(0, Math.min(config2.maxAnchors, config2.maxFacets));
+  const anchorTexts = keptAnchors.map((anchor2) => slash(normalizeText(anchor2.text)));
+  const anchorTerms = new Set(keptAnchors.flatMap((anchor2) => tokenize(anchor2.text)));
+  const coveredByAnchor = (value) => {
+    const text2 = normalizeText(value);
+    if (anchorTerms.has(text2)) return true;
+    return anchorTexts.some((anchor2) => anchor2.includes(slash(text2)));
+  };
+  for (const part of parts) {
+    if (part.source === "tool") continue;
+    const text2 = part.text;
+    for (const match of text2.matchAll(CJK_RUN)) {
+      if (coveredByAnchor(match[0])) continue;
+      if (match[0].length >= 4 && genericCoverage(match[0]) >= GENERIC_COVERAGE_LIMIT) {
+        dropped.push(match[0]);
+        continue;
+      }
+      acceptContent(match[0], part.source);
+    }
+    for (const match of text2.matchAll(LATIN_WORD)) {
+      const word = match[0];
+      if (isCjkText(word)) continue;
+      const numeric = /^\d+$/u.test(word);
+      if (numeric) continue;
+      if (word.length < config2.minLatinLength && !(word.length === 2 && /\d/u.test(word))) {
+        dropped.push(word);
+        continue;
+      }
+      if (coveredByAnchor(word)) continue;
+      acceptContent(word, part.source);
+    }
+  }
+  const remaining = Math.max(0, config2.maxFacets - keptAnchors.length);
+  const facets = [...keptAnchors, ...contents.slice(0, remaining)];
+  return {
+    facets,
+    projectTokens: [...new Set(projectTokens)].sort(),
+    dropped: [...new Set(dropped)].slice(0, 24)
+  };
+}
+function requiredFacetHits(facetCount, config2) {
+  if (facetCount <= 0) return 0;
+  if (facetCount <= config2.minFacets) return Math.max(1, facetCount - 1);
+  return Math.min(facetCount, Math.max(config2.minFacets, Math.ceil(facetCount * config2.spanCoverage)));
+}
+function buildSearchable(candidate) {
+  const raw = slash(normalizeText([candidate.title ?? "", candidate.snippet].filter((part) => part.length > 0).join(" ")));
+  const tokens = new Set(tokenize(raw));
+  const extra = candidate.searchText?.trim();
+  if (extra !== void 0 && extra.length > 0) {
+    for (const token of extra.split(/\s+/u)) {
+      if (token.length > 0) tokens.add(normalizeText(token));
+    }
+  }
+  return { raw, tokens };
+}
+function cjkBigrams(text2) {
+  const bigrams = [];
+  for (const token of tokenize(text2)) {
+    if (token.length === 2 && /^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2}$/u.test(token)) bigrams.push(token);
+  }
+  return bigrams;
+}
+function isCjkText(text2) {
+  return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u.test(text2);
+}
+function isLatinWord(text2) {
+  return /^[\p{L}\p{N}][\p{L}\p{N}_.-]*$/u.test(text2) && !isCjkText(text2);
+}
+function longestSharedRun(facet, raw) {
+  let best = 0;
+  const previous = new Array(raw.length + 1).fill(0);
+  for (let i = 1; i <= facet.length; i += 1) {
+    let diagonal = 0;
+    for (let j = 1; j <= raw.length; j += 1) {
+      const saved = previous[j] ?? 0;
+      if (facet[i - 1] === raw[j - 1]) {
+        previous[j] = diagonal + 1;
+        if ((previous[j] ?? 0) > best) best = previous[j] ?? 0;
+      } else {
+        previous[j] = 0;
+      }
+      diagonal = saved;
+    }
+  }
+  return best;
+}
+function latinWordHit(raw, word) {
+  const pattern = new RegExp(`(^|[^\\p{L}\\p{N}_])${escapeRegExp(word)}($|[^\\p{L}\\p{N}_])`, "u");
+  return pattern.test(raw);
+}
+function matchContent(facet, searchable, config2) {
+  const text2 = normalizeText(facet.text);
+  if (text2.length === 0) return void 0;
+  if (isLatinWord(text2)) {
+    if (latinWordHit(searchable.raw, text2)) return { facet, score: 1, via: "text" };
+    if (searchable.tokens.has(text2)) return { facet, score: 1, via: "tokens" };
+    return void 0;
+  }
+  if (searchable.raw.includes(text2)) return { facet, score: 1, via: "text" };
+  const bigrams = cjkBigrams(text2);
+  if (bigrams.length > 0) {
+    let run2 = 0;
+    let best = 0;
+    for (const bigram of bigrams) {
+      run2 = searchable.tokens.has(bigram) ? run2 + 1 : 0;
+      if (run2 > best) best = run2;
+    }
+    if (best === bigrams.length) return { facet, score: 1, via: "tokens" };
+    if (best >= 2 && best / bigrams.length >= config2.bigramRatio) {
+      return { facet, score: best / bigrams.length, via: "tokens" };
+    }
+  }
+  if (isCjkText(text2) && text2.length >= 4) {
+    const shared = longestSharedRun([...text2], [...searchable.raw]);
+    const need = Math.max(config2.minSharedChars, Math.ceil(text2.length / 2));
+    if (shared >= need) return { facet, score: shared / text2.length, via: "text" };
+  }
+  return void 0;
+}
+function matchAnchor(facet, searchable) {
+  const text2 = slash(normalizeText(facet.text));
+  if (text2.length < 2) return void 0;
+  if (searchable.raw.includes(text2)) return { facet, score: 1, via: "text" };
+  const terms = [...new Set(tokenize(text2))];
+  if (terms.length === 0) return void 0;
+  if (facet.kind === "path" && terms.length < 2) return void 0;
+  if (terms.every((term) => searchable.tokens.has(term))) return { facet, score: 1, via: "tokens" };
+  return void 0;
+}
+function matchFacet(facet, searchable, config2) {
+  return facet.anchor ? matchAnchor(facet, searchable) : matchContent(facet, searchable, config2);
+}
+function assessAspects(facets, candidate, config2, required2) {
+  if (facets.length === 0) {
+    return { passed: false, required: 0, matched: [], missing: [], anchors: 0, contents: 0, reason: "no-facets" };
+  }
+  const searchable = buildSearchable(candidate);
+  const matched = [];
+  const missing = [];
+  for (const facet of facets) {
+    const found = matchFacet(facet, searchable, config2);
+    if (found === void 0) missing.push(facet);
+    else matched.push(found);
+  }
+  const anchors = matched.filter((item) => item.facet.anchor).length;
+  const contents = matched.length - anchors;
+  const threshold = Math.min(facets.length, Math.max(0, Math.trunc(required2)));
+  if (matched.length < threshold) {
+    return { passed: false, required: threshold, matched, missing, anchors, contents, reason: "below-coverage" };
+  }
+  if (anchors < 1 && contents < config2.minContentFacets) {
+    return { passed: false, required: threshold, matched, missing, anchors, contents, reason: "no-anchor" };
+  }
+  return { passed: true, required: threshold, matched, missing, anchors, contents };
+}
+function facetLabel(facet) {
+  return `${facet.anchor ? "anchor" : "content"}:${facet.kind}:${facet.text}`;
+}
+
 // packages/v7/src/retrieval/timezone.ts
 var DEFAULT_TIME_ZONE = "UTC";
 var SECOND_MS = 1e3;
@@ -32158,7 +32650,8 @@ function localDayStartDaysAgo(timeZone, epochMs, daysAgo) {
 }
 
 // packages/v7/src/retrieval/compiler.ts
-var PLAN_SCHEMA = "omb.retrieval-plan/3";
+var PLAN_SCHEMA = "omb.retrieval-plan/4";
+var LEGACY_PLAN_SCHEMAS = ["omb.retrieval-plan/3"];
 var DEFAULT_RECALL_BUDGET_MS = 1500;
 var DEFAULT_POST_PROCESS_RESERVE_MS = 300;
 var DEFAULT_RETRIEVAL_BUDGET_MS = DEFAULT_RECALL_BUDGET_MS - DEFAULT_POST_PROCESS_RESERVE_MS;
@@ -32172,11 +32665,11 @@ var MERGED_ERROR_CODE_MAX = 12;
 var MERGED_IDENTIFIER_MAX = 24;
 var DAY_MS = 864e5;
 var CJK_CHAR = /^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]$/;
-var CJK_RUN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2,20}/gu;
+var CJK_RUN2 = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2,20}/gu;
 var QUOTED = /"([^"]{2,40})"|“([^”]{2,40})”|'([^']{2,40})'/gu;
 var MAX_PHRASES = 8;
 var INVALID_WINDOW_REASON = "timeWindow 不是合法且 from<=to 的 ISO 时间，已回退到场景默认时间窗";
-function uniqueStrings(values) {
+function uniqueStrings2(values) {
   const seen = /* @__PURE__ */ new Set();
   const result = [];
   for (const raw of values) {
@@ -32293,9 +32786,9 @@ function compileSignals(request) {
     errorCodes.push(...signals.errorCodes);
   }
   return {
-    paths: uniqueStrings(paths).slice(0, MERGED_PATH_MAX),
-    identifiers: uniqueStrings(identifiers).slice(0, MERGED_IDENTIFIER_MAX),
-    errorCodes: uniqueStrings(errorCodes).slice(0, MERGED_ERROR_CODE_MAX)
+    paths: uniqueStrings2(paths).slice(0, MERGED_PATH_MAX),
+    identifiers: uniqueStrings2(identifiers).slice(0, MERGED_IDENTIFIER_MAX),
+    errorCodes: uniqueStrings2(errorCodes).slice(0, MERGED_ERROR_CODE_MAX)
   };
 }
 function extractPhrases(query) {
@@ -32304,8 +32797,8 @@ function extractPhrases(query) {
     const value = match[1] ?? match[2] ?? match[3];
     if (value !== void 0) found.push(value);
   }
-  for (const match of normalizeText(query).matchAll(CJK_RUN)) found.push(match[0]);
-  return uniqueStrings(found).slice(0, MAX_PHRASES);
+  for (const match of normalizeText(query).matchAll(CJK_RUN2)) found.push(match[0]);
+  return uniqueStrings2(found).slice(0, MAX_PHRASES);
 }
 function compileTerms(query, signals, phrases, budget) {
   const tokens = tokenize(query);
@@ -32341,6 +32834,36 @@ function compileFilters(request) {
     includeArchived: request.includeArchived === true,
     includeHistory: request.includeHistory === true,
     includeSuperseded: request.includeSuperseded === true
+  };
+}
+function compileStrict(request, channels, config2) {
+  const settings = config2.strictRecall;
+  if (request.strict !== true) {
+    return {
+      enabled: false,
+      reason: "request-not-strict",
+      facets: [],
+      required: 0,
+      settings,
+      projectTokens: [],
+      dropped: []
+    };
+  }
+  const extraction = extractRecallFacets({
+    ...request.focus === void 0 ? {} : { focus: request.focus },
+    query: request.query,
+    ...request.projectKey === void 0 ? {} : { projectKey: request.projectKey },
+    config: settings
+  });
+  const enabled = channels === void 0;
+  return {
+    enabled,
+    ...enabled ? {} : { reason: "structural-channels" },
+    facets: extraction.facets,
+    required: requiredFacetHits(extraction.facets.length, settings),
+    settings,
+    projectTokens: extraction.projectTokens,
+    dropped: extraction.dropped
   };
 }
 function resolveChannels(channels) {
@@ -32431,6 +32954,7 @@ function compileRetrievalPlan(request, context) {
   const channels = resolveChannels(request.channels);
   const expand = channels === void 0 ? request.expand ?? "both" : "none";
   const timeZone = resolveTimeZone(request, context);
+  const strict = compileStrict(request, channels, context.config);
   const body = {
     schema: PLAN_SCHEMA,
     configVersion: context.config.version,
@@ -32460,6 +32984,7 @@ function compileRetrievalPlan(request, context) {
       fusionGate: scenario.gate ?? context.config.fusionGate,
       absoluteGate: context.config.absoluteGate
     },
+    strict,
     deadline: {
       atMs: Math.floor(context.executionAnchorMs) + totalMs,
       ms: totalMs,
@@ -32474,7 +32999,10 @@ function isRecord2(value) {
 function parseRetrievalPlan(value) {
   if (!isRecord2(value)) fail(invalid("RetrievalPlan 必须是对象"));
   if (value.schema !== PLAN_SCHEMA) {
-    fail(invalid(`RetrievalPlan schema 不匹配：期望 ${PLAN_SCHEMA}，实际 ${String(value.schema)}`));
+    const legacy = LEGACY_PLAN_SCHEMAS.includes(String(value.schema));
+    fail(invalid(
+      `RetrievalPlan schema 不匹配：期望 ${PLAN_SCHEMA}，实际 ${String(value.schema)}` + (legacy ? "（v3 计划没有 strict 切面块，重放会静默改口径，已拒绝；请用当前编译器重新编译）" : "")
+    ));
   }
   for (const key of ["query", "normalizedQuery", "configVersion", "hash"]) {
     if (typeof value[key] !== "string") fail(invalid(`RetrievalPlan.${key} 必须是字符串`));
@@ -32526,6 +33054,36 @@ function parseRetrievalPlan(value) {
   }
   if (!Number.isFinite(value.limit)) {
     fail(invalid("RetrievalPlan.limit 必须是有限数字"));
+  }
+  const strict = value.strict;
+  if (!isRecord2(strict)) fail(invalid("RetrievalPlan.strict 必须是对象"));
+  if (typeof strict.enabled !== "boolean") fail(invalid("RetrievalPlan.strict.enabled 必须是布尔值"));
+  if (!Array.isArray(strict.facets)) fail(invalid("RetrievalPlan.strict.facets 必须是数组"));
+  if (!Number.isFinite(strict.required) || Number(strict.required) < 0) {
+    fail(invalid("RetrievalPlan.strict.required 必须是非负有限数字"));
+  }
+  for (const facet of strict.facets) {
+    if (!isRecord2(facet)) fail(invalid("RetrievalPlan.strict.facets 的元素必须是对象"));
+    if (typeof facet.text !== "string" || facet.text.length === 0) {
+      fail(invalid("RetrievalPlan.strict.facets[].text 必须是非空字符串"));
+    }
+    if (!FACET_KINDS.includes(String(facet.kind))) {
+      fail(invalid(`RetrievalPlan.strict.facets[].kind 非法：${String(facet.kind)}`));
+    }
+    if (!FACET_SOURCES.includes(String(facet.source))) {
+      fail(invalid(`RetrievalPlan.strict.facets[].source 非法：${String(facet.source)}`));
+    }
+    if (typeof facet.anchor !== "boolean") fail(invalid("RetrievalPlan.strict.facets[].anchor 必须是布尔值"));
+  }
+  const settings = strict.settings;
+  if (!isRecord2(settings)) fail(invalid("RetrievalPlan.strict.settings 必须是对象"));
+  for (const key of ["minFacets", "spanCoverage", "minContentFacets", "bigramRatio", "minSharedChars"]) {
+    if (!Number.isFinite(settings[key])) fail(invalid(`RetrievalPlan.strict.settings.${key} 必须是有限数字`));
+  }
+  if (strict.reason !== void 0) {
+    if (strict.reason !== "request-not-strict" && strict.reason !== "structural-channels") {
+      fail(invalid(`RetrievalPlan.strict.reason 非法：${String(strict.reason)}`));
+    }
   }
   if (value.channels !== void 0) {
     if (!Array.isArray(value.channels) || value.channels.length === 0) {
@@ -33104,6 +33662,17 @@ var DEFAULT_FUSION_GATE = Object.freeze({
   minChannels: 2,
   singleChannelRank: 5
 });
+var DEFAULT_STRICT_RECALL = Object.freeze({
+  minFacets: 3,
+  spanCoverage: 0.5,
+  minContentFacets: 2,
+  maxFacets: 8,
+  maxAnchors: 4,
+  bigramRatio: 0.5,
+  minSharedChars: 4,
+  minCjkLength: 2,
+  minLatinLength: 3
+});
 function priors(overrides = {}) {
   return {
     category: NEUTRAL_CATEGORY,
@@ -33122,7 +33691,7 @@ function priors(overrides = {}) {
   };
 }
 var DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
-  version: "v7-retrieval-3",
+  version: "v7-retrieval-4",
   rrfK: 60,
   seedLimit: 8,
   channelLimit: 50,
@@ -33140,6 +33709,7 @@ var DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
   }),
   fusedFloor: 15e-4,
   fusionGate: DEFAULT_FUSION_GATE,
+  strictRecall: DEFAULT_STRICT_RECALL,
   absoluteGate: DEFAULT_ABSOLUTE_GATE,
   timezone: DEFAULT_TIME_ZONE,
   singleCharMaxQueryLength: 2,
@@ -33306,6 +33876,10 @@ function createRetrievalConfig(overrides = {}) {
     },
     fusedFloor: overrides.fusedFloor ?? DEFAULT_RETRIEVAL_CONFIG.fusedFloor,
     fusionGate,
+    strictRecall: {
+      ...DEFAULT_RETRIEVAL_CONFIG.strictRecall,
+      ...overrides.strictRecall ?? {}
+    },
     absoluteGate: mergeAbsoluteGate(overrides.absoluteGate),
     timezone: overrides.timezone ?? DEFAULT_RETRIEVAL_CONFIG.timezone,
     singleCharMaxQueryLength: overrides.singleCharMaxQueryLength ?? DEFAULT_RETRIEVAL_CONFIG.singleCharMaxQueryLength,
@@ -33515,6 +34089,18 @@ function explainFiltered(code, entityId, detail) {
     message: `filtered-${code} entity=${entityId}${suffix}`
   };
 }
+var MAX_ASPECT_LABELS = 6;
+function aspectLabels(values) {
+  if (values.length === 0) return "[]";
+  const shown = values.slice(0, MAX_ASPECT_LABELS).join("|");
+  return values.length > MAX_ASPECT_LABELS ? `[${shown}|…+${values.length - MAX_ASPECT_LABELS}]` : `[${shown}]`;
+}
+function explainAspectRejection(detail) {
+  return {
+    code: "insufficient-aspect-coverage",
+    message: `insufficient-aspect-coverage entity=${detail.entityId} hits=${detail.hit.length} required=${detail.required} reason=${detail.reason} matched=${aspectLabels(detail.hit)} missing=${aspectLabels(detail.missing)}`
+  };
+}
 function rejectionWhyNot(rejection) {
   if (rejection.code === "below-raw") {
     const channel = rejection.channel === void 0 ? "" : ` channel=${rejection.channel}`;
@@ -33592,6 +34178,7 @@ function explainWhyNot(input2) {
   if (input2.summariesFailed) {
     return [{ code: "summaries-failed", message: "summaries-failed 实体摘要读取失败，候选无法解释" }];
   }
+  if (input2.strict !== void 0 && input2.strict.rejected.length > 0) return input2.strict.rejected;
   return input2.filteredReasons;
 }
 function baseEmptyReason(input2) {
@@ -33655,6 +34242,20 @@ function baseEmptyReason(input2) {
     return {
       code: "summaries-failed",
       message: "候选已通过门控，但读取实体摘要失败，无法给出可解释结果。"
+    };
+  }
+  if (input2.strict !== void 0 && input2.strict.rejected.length > 0) {
+    const { required: required2, facetCount, rejected, best } = input2.strict;
+    const bestNote = best === void 0 ? "" : `；最接近的是 ${best.entityId}（${best.hits} 个切面）`;
+    return {
+      code: "insufficient-aspect-coverage",
+      message: `严格自动召回：有 ${rejected.length} 条候选通过了原始分/绝对/共识门控，但没有一条命中足够切面（需要 ${required2}${facetCount > 0 ? `/${facetCount}` : ""}${bestNote}）；为避免注入非必要记忆，本次不返回。`,
+      details: {
+        required: required2,
+        facets: facetCount,
+        rejected: rejected.length,
+        ...best === void 0 ? {} : { bestEntityId: best.entityId, bestHits: best.hits }
+      }
     };
   }
   return {
@@ -34159,6 +34760,12 @@ var RecallEngine = class {
         `门控淘汰 ${gate.rejected.length} 条候选（belowRaw=${gate.belowRaw}，belowFused=${gate.belowFused}，belowRelative=${gate.belowRelative}，noConsensus=${gate.belowConsensus}，noAbsolute=${gate.belowAbsolute}）：证据不足的不进入结果。`
       );
     }
+    const strict = plan.strict.enabled ? plan.strict : void 0;
+    if (strict !== void 0 && strict.facets.length === 0) {
+      warnings.push(
+        "严格自动召回：本步聚焦文本没有可用切面（项目名/泛词不构成相关性证据），自动召回返回空，不注入。"
+      );
+    }
     const timingsNow = () => {
       const totalMs = performance.now() - startedAt;
       return { stageOneMs, postMs: Math.max(0, totalMs - stageOneMs), totalMs };
@@ -34233,6 +34840,9 @@ var RecallEngine = class {
     const filters = plan.filters;
     const filtered = [];
     const filteredReasons = [];
+    const aspectRejections = [];
+    const aspectEvidence = /* @__PURE__ */ new Map();
+    let aspectBest;
     let filteredOut = 0;
     let timeFiltered = 0;
     const timeWindow = plan.time.explicit === void 0 ? void 0 : boundsOf(plan.time.explicit);
@@ -34292,7 +34902,44 @@ var RecallEngine = class {
         );
         continue;
       }
+      if (strict !== void 0) {
+        const assessment = assessAspects(
+          strict.facets,
+          {
+            ...summary.title === void 0 ? {} : { title: summary.title },
+            snippet: summary.snippet,
+            ...summary.searchText === void 0 ? {} : { searchText: summary.searchText }
+          },
+          strict.settings,
+          strict.required
+        );
+        if (!assessment.passed) {
+          aspectRejections.push(explainAspectRejection({
+            entityId: candidate.entityId,
+            hit: assessment.matched.map((item) => facetLabel(item.facet)),
+            missing: assessment.missing.map(facetLabel),
+            required: assessment.required,
+            reason: assessment.reason ?? "below-coverage"
+          }));
+          if (aspectBest === void 0 || assessment.matched.length > aspectBest.hits) {
+            aspectBest = { entityId: candidate.entityId, hits: assessment.matched.length };
+          }
+          continue;
+        }
+        aspectEvidence.set(candidate.entityId, assessment);
+      }
       filtered.push({ candidate, summary });
+    }
+    const strictExplanation = strict === void 0 || aspectRejections.length === 0 ? void 0 : {
+      required: strict.required,
+      facetCount: strict.facets.length,
+      rejected: aspectRejections,
+      ...aspectBest === void 0 ? {} : { best: aspectBest }
+    };
+    if (strict !== void 0 && aspectRejections.length > 0) {
+      warnings.push(
+        `严格自动召回按切面淘汰 ${aspectRejections.length} 条候选（需要 ${strict.required}/${strict.facets.length} 个切面，至少 1 个锚点或 ${strict.settings.minContentFacets} 个内容切面）：切面不足的不进入结果。`
+      );
     }
     if (filtered.length === 0) {
       return empty(explainEmpty({
@@ -34303,7 +34950,8 @@ var RecallEngine = class {
         filteredOut,
         timeFiltered,
         summariesFailed: false,
-        filteredReasons
+        filteredReasons,
+        ...strictExplanation === void 0 ? {} : { strict: strictExplanation }
       }));
     }
     const requestView = requestViewOf(plan);
@@ -34369,6 +35017,11 @@ var RecallEngine = class {
         const raw = candidate.rawByChannel.get(channel);
         if (raw !== void 0) rawScores[channel] = raw;
       }
+      const aspects = aspectEvidence.get(candidate.entityId);
+      const why = explainHit({ candidate, prior: item.prior, score: item.score });
+      if (aspects !== void 0 && strict !== void 0) {
+        why.push(`aspect:${aspects.matched.length}/${strict.facets.length} required=${aspects.required}`);
+      }
       return {
         entityId: candidate.entityId,
         kind: item.summary.kind,
@@ -34388,12 +35041,19 @@ var RecallEngine = class {
         ...item.summary.validTo === void 0 ? {} : { validTo: item.summary.validTo },
         score: item.score,
         fusedScore: candidate.fused,
-        why: explainHit({ candidate, prior: item.prior, score: item.score }),
+        why,
         channels,
         rawScores,
         chainSiblings: chainSiblingTitles(candidate.entityId, expansion.chains, titles),
         historyCount: item.summary.historyCount,
-        ...candidate.link === void 0 ? {} : { expanded: true }
+        ...candidate.link === void 0 ? {} : { expanded: true },
+        ...aspects === void 0 ? {} : {
+          aspects: {
+            hit: aspects.matched.map((match) => facetLabel(match.facet)),
+            missing: aspects.missing.map(facetLabel),
+            required: aspects.required
+          }
+        }
       };
     });
     await this.recordRecall(input2, hits, warnings, deadline);
@@ -35124,6 +35784,17 @@ function registerMemoryProtocol(ctx, logger) {
 
 // plugin/v7/config.ts
 var DEFAULT_DATABASE_URL = "postgres://omb:omb@127.0.0.1:5432/omb";
+var DEFAULT_RECALL_COOLDOWN_TURNS = 3;
+function recallCooldownTurnsFromEnv(problems) {
+  const raw = process.env.OMB_RECALL_COOLDOWN_TURNS;
+  if (raw === void 0 || raw.trim().length === 0) return DEFAULT_RECALL_COOLDOWN_TURNS;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0 || value > 20) {
+    problems.push("OMB_RECALL_COOLDOWN_TURNS 必须是 0-20 的整数");
+    return DEFAULT_RECALL_COOLDOWN_TURNS;
+  }
+  return value;
+}
 function detectHostTimeZone() {
   try {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -35197,6 +35868,12 @@ function parseConfig(raw) {
       ...postgresDataDir !== void 0 ? { postgresDataDir } : {},
       ...postgresLogPath !== void 0 ? { postgresLogPath } : {},
       residentBudget: numberValue("residentBudget", 600, 100, 2e3),
+      recallCooldownTurns: numberValue(
+        "recallCooldownTurns",
+        recallCooldownTurnsFromEnv(problems),
+        0,
+        20
+      ),
       jobs: boolValue("jobs", true),
       autoMigrate: boolValue("autoMigrate", true),
       managePostgres,
@@ -35582,9 +36259,8 @@ function evidenceTextOf(input2) {
   }
   return parts.join("\n");
 }
-function userAsserted(input2, context) {
-  if (context.origin !== void 0 && /^user(?:[:/]|$)/i.test(context.origin)) return true;
-  return input2.attrs?.["userConfirmed"] === true || input2.attrs?.["assertedBy"] === "user";
+function userAsserted(context) {
+  return context.origin !== void 0 && /^user(?:[:/]|$)/i.test(context.origin);
 }
 function evidenceForWrite(input2, context) {
   const now = context.now;
@@ -35620,7 +36296,7 @@ function evidenceForWrite(input2, context) {
     confidence: 0.6,
     detail: tool
   }];
-  if (userAsserted(input2, context)) {
+  if (userAsserted(context)) {
     evidence.push({
       sourceType: "user",
       sourceId: `session:${sessionId}`,
@@ -37208,6 +37884,314 @@ function createConsolidationRuntime(deps) {
     ensure,
     statusLines
   };
+}
+
+// packages/v7/src/adapters/postgres/outbox.ts
+var MAX_ERROR_LENGTH3 = 4e3;
+var MAX_LAG_MS = 864e5;
+var MAX_DEAD_SUMMARY_LIMIT = 50;
+var MAX_REPLAY_LIMIT = 500;
+var OUTBOX_CLAIM_SQL = `
+with due as (
+  select id
+  from omb.outbox
+  where status in ('pending', 'claimed')
+    and available_at <= now()
+  order by available_at, id
+  for update skip locked
+  limit $1
+)
+update omb.outbox target
+set status = 'claimed',
+    claimed_at = now(),
+    available_at = now() + ($2::int * interval '1 millisecond')
+from due
+where target.id = due.id
+returning target.id, target.event_id, target.topic, target.payload,
+          target.attempts, target.created_at, target.available_at
+`;
+var APPEND_SQL = `
+insert into omb.outbox (event_id, topic, payload, available_at)
+values ($1, $2, $3::jsonb, coalesce($4::timestamptz, now()))
+on conflict (event_id) do nothing
+returning id
+`;
+var COMPLETE_SQL2 = `
+update omb.outbox
+set status = 'done', claimed_at = null, last_error = null
+where id = $1 and status = 'claimed' and attempts = $2
+`;
+var FAIL_SQL2 = `
+update omb.outbox
+set attempts = attempts + 1,
+    status = $2,
+    available_at = coalesce($3::timestamptz, available_at),
+    claimed_at = null,
+    last_error = $4
+where id = $1 and status = 'claimed' and attempts = $5
+`;
+var RELEASE_SQL2 = `
+update omb.outbox
+set status = 'pending', claimed_at = null, available_at = now()
+where id = $1 and status = 'claimed' and attempts = $2
+`;
+var STATS_SQL2 = `
+select
+  count(*) filter (where status = 'pending')::int as pending,
+  count(*) filter (where status = 'claimed')::int as claimed,
+  coalesce(
+    (extract(
+      epoch from (now() - min(created_at) filter (
+        where status = 'pending' or available_at <= now()
+      ))
+    ) * 1000)::bigint,
+    0
+  ) as oldest_age_ms
+from omb.outbox
+where status in ('pending', 'claimed')
+`;
+var STALE_PENDING_SQL = `
+select count(*)::int as count
+from omb.outbox
+where status = 'pending'
+  and available_at <= now()
+  and created_at <= now() - ($1::int * interval '1 millisecond')
+`;
+var DEAD_SUMMARY_SQL = `
+select (count(*) over ())::int as total,
+       id, event_id, topic, attempts, last_error, created_at
+from omb.outbox
+where status = 'dead'
+order by id
+limit $1
+`;
+var REPLAY_DEAD_SQL = `
+with target as (
+  select id, attempts, last_error
+  from omb.outbox
+  where status = 'dead'
+    and ($1::bigint is null or id = $1)
+    and ($2::text is null or topic = $2)
+  order by id
+  limit $3
+  for update skip locked
+), replayed as (
+  update omb.outbox target_row
+  set status = 'pending',
+      attempts = 0,
+      available_at = now(),
+      claimed_at = null
+  from target
+  where target_row.id = target.id
+    and target_row.status = 'dead'
+    and target_row.attempts = target.attempts
+  returning target_row.id, target_row.event_id, target_row.topic, target_row.created_at,
+            target.attempts as previous_attempts, target.last_error as previous_error
+)
+select id, event_id, topic, previous_attempts, previous_error, created_at
+from replayed
+order by id
+`;
+var REPLAY_REMAINING_SQL = `
+select count(*)::int as count
+from omb.outbox
+where status = 'dead'
+  and ($1::bigint is null or id = $1)
+  and ($2::text is null or topic = $2)
+`;
+var PostgresOutboxStore = class {
+  constructor(db) {
+    this.db = db;
+  }
+  async append(input2, tx) {
+    const executor = executorFor3(tx, this.db);
+    const inserted = await executor.query(APPEND_SQL, [
+      input2.eventId,
+      input2.topic,
+      JSON.stringify(input2.payload),
+      input2.availableAt === void 0 ? null : input2.availableAt.toISOString()
+    ]);
+    const insertedRow = inserted.rows[0];
+    if (insertedRow !== void 0) {
+      const id = Number(insertedRow.id);
+      await notifyOutbox(executor, input2.eventId);
+      return { id, inserted: true };
+    }
+    const existing = await executor.query("select id from omb.outbox where event_id = $1", [input2.eventId]);
+    const existingRow = existing.rows[0];
+    if (existingRow === void 0) {
+      throw new Error(`outbox append 未插入也未找到已存在行：event_id=${input2.eventId}`);
+    }
+    return { id: Number(existingRow.id), inserted: false };
+  }
+  async claim(options) {
+    const rows = await this.db.query(OUTBOX_CLAIM_SQL, [
+      clampInt3(options.limit, 1, 500),
+      clampInt3(options.leaseMs, 1, 36e5)
+    ]);
+    return rows.rows.map((row) => ({
+      id: Number(row.id),
+      eventId: Number(row.event_id),
+      topic: row.topic,
+      payload: row.payload,
+      attempts: row.attempts,
+      createdAt: iso(row.created_at),
+      availableAt: iso(row.available_at)
+    }));
+  }
+  async complete(id, expectedAttempts) {
+    const result = await this.db.query(COMPLETE_SQL2, [id, expectedAttempts]);
+    return result.rowCount === 1;
+  }
+  async fail(input2) {
+    const result = await this.db.query(FAIL_SQL2, [
+      input2.id,
+      input2.dead === true ? "dead" : "pending",
+      input2.retryAt === void 0 ? null : input2.retryAt.toISOString(),
+      errorText3(input2.error),
+      input2.expectedAttempts
+    ]);
+    return result.rowCount === 1;
+  }
+  async release(id, expectedAttempts) {
+    const result = await this.db.query(RELEASE_SQL2, [id, expectedAttempts]);
+    return result.rowCount === 1;
+  }
+  async stats() {
+    const result = await this.db.query(STATS_SQL2);
+    const row = result.rows[0];
+    if (row === void 0) return { pending: 0, claimed: 0, oldestAgeMs: 0 };
+    return {
+      pending: row.pending,
+      claimed: row.claimed,
+      oldestAgeMs: Math.max(0, Number(row.oldest_age_ms ?? 0))
+    };
+  }
+  async stalePendingCount(olderThanMs) {
+    const result = await this.db.query(STALE_PENDING_SQL, [clampInt3(olderThanMs, 0, MAX_LAG_MS)]);
+    return result.rows[0]?.count ?? 0;
+  }
+  async deadSummary(limit) {
+    const result = await this.db.query(DEAD_SUMMARY_SQL, [clampInt3(limit, 1, MAX_DEAD_SUMMARY_LIMIT)]);
+    return {
+      count: result.rows[0]?.total ?? 0,
+      rows: result.rows.map(mapDeadRow)
+    };
+  }
+  async replayDead(input2) {
+    const id = input2.id === void 0 ? null : positiveInt2(input2.id, "outbox.id");
+    const topic = input2.topic === void 0 ? null : nonEmptyTopic(input2.topic);
+    if (id === null && topic === null) throw new Error("outbox replay 需要 id 或 topic 之一");
+    const actor = input2.actor.trim();
+    if (actor.length === 0) throw new Error("outbox replay 需要非空 actor");
+    const limit = clampInt3(input2.limit, 1, MAX_REPLAY_LIMIT);
+    return this.db.transaction(async (client) => {
+      const replayedRows = await client.query(REPLAY_DEAD_SQL, [id, topic, limit]);
+      const replayed = replayedRows.rows.map(mapReplayedRow);
+      const remainingRows = await client.query(REPLAY_REMAINING_SQL, [id, topic]);
+      const remaining = remainingRows.rows[0]?.count ?? 0;
+      if (replayed.length > 0) {
+        await insertAudit(client, {
+          actor,
+          action: "outbox-replay",
+          actorKind: auditActorKindOf(actor),
+          targetIds: replayed.map((row) => String(row.id)),
+          after: replayAuditPayload(input2, { id, topic, limit }, replayed, remaining)
+        });
+        await notifyOutbox(client);
+      }
+      return { replayed, remaining };
+    });
+  }
+};
+var PostgresOutboxNotifier = class {
+  listen;
+  constructor(config2) {
+    this.listen = new PostgresListenNotifier({
+      connectionString: config2.connectionString,
+      channel: OUTBOX_NOTIFY_CHANNEL,
+      applicationName: "omb-v7-outbox",
+      connectionTimeoutMillis: config2.connectionTimeoutMillis ?? 5e3
+    });
+  }
+  /** 等待 LISTEN 真正注册完成；测试和需要确定性时序的调用方使用。 */
+  async ready() {
+    await this.listen.ready();
+  }
+  subscribe(listener) {
+    return this.listen.subscribe(listener);
+  }
+  /** 重连成功回调：组合根据此做一次有界对账（不是固定轮询）。 */
+  onReconnect(listener) {
+    return this.listen.onReconnect(listener);
+  }
+  /** connected/reconnects 读数；`omb_status` 用它证明 LISTEN 没有静默停摆。 */
+  status() {
+    return this.listen.status();
+  }
+  async close() {
+    await this.listen.close();
+  }
+};
+function executorFor3(tx, db) {
+  if (tx === void 0 || tx === null) return db;
+  if (typeof tx === "object" && typeof tx.query === "function") {
+    return tx;
+  }
+  throw new Error("outbox.append 的事务句柄必须提供 query()");
+}
+function clampInt3(value, min, max) {
+  return Math.max(min, Math.min(max, Math.trunc(value)));
+}
+function positiveInt2(value, field) {
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${field} 必须是正整数`);
+  return value;
+}
+function nonEmptyTopic(value) {
+  const topic = value.trim();
+  if (topic.length === 0) throw new Error("outbox replay 的 topic 不能为空");
+  return topic;
+}
+function mapDeadRow(row) {
+  return {
+    id: Number(row.id),
+    eventId: Number(row.event_id),
+    topic: row.topic,
+    attempts: row.attempts,
+    lastError: row.last_error ?? "",
+    createdAt: iso(row.created_at)
+  };
+}
+function mapReplayedRow(row) {
+  return {
+    id: Number(row.id),
+    eventId: Number(row.event_id),
+    topic: row.topic,
+    attempts: row.previous_attempts,
+    lastError: row.previous_error ?? "",
+    createdAt: iso(row.created_at)
+  };
+}
+function replayAuditPayload(input2, filter, replayed, remaining) {
+  return {
+    ...input2.reason === void 0 ? {} : { reason: input2.reason },
+    filter: {
+      id: filter.id,
+      topic: filter.topic
+    },
+    limit: filter.limit,
+    replayed: replayed.map((row) => ({
+      id: row.id,
+      topic: row.topic,
+      attempts: row.attempts,
+      lastError: row.lastError
+    })),
+    remaining
+  };
+}
+function errorText3(value) {
+  const text2 = value.trim().length > 0 ? value : "unknown error";
+  return text2.length > MAX_ERROR_LENGTH3 ? text2.slice(0, MAX_ERROR_LENGTH3) : text2;
 }
 
 // packages/v7/src/adapters/postgres/workflow.ts
@@ -39546,6 +40530,16 @@ function itemTimeMs(item) {
 function isActiveState(status) {
   return status === "in_progress" || status === "blocked" || status === "waiting";
 }
+function taskKeyMatches(host, stored) {
+  if (host === stored) return true;
+  const prefixOf = (value) => value.startsWith("team:") ? "team:" : value.startsWith("goal:") ? "goal:" : "";
+  const hostPrefix = prefixOf(host);
+  const storedPrefix = prefixOf(stored);
+  if (hostPrefix !== "" && storedPrefix !== "") return false;
+  if (hostPrefix !== "") return host.slice(hostPrefix.length) === stored;
+  if (storedPrefix !== "") return stored.slice(storedPrefix.length) === host;
+  return false;
+}
 function selectCurrentTaskItems(items, explicitTaskId, max) {
   const active = items.filter((item) => isActiveState(item.status));
   if (active.length === 0) return [];
@@ -39559,7 +40553,7 @@ function selectCurrentTaskItems(items, explicitTaskId, max) {
   };
   const selected = active.filter((item) => {
     const taskId = item.taskId?.trim();
-    if (focusTask !== void 0 && taskId !== void 0) return taskId === focusTask;
+    if (focusTask !== void 0 && taskId !== void 0) return taskKeyMatches(focusTask, taskId);
     return recent(item);
   });
   selected.sort((left, right) => {
@@ -39812,6 +40806,9 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
     Math.min(RESIDENT_STATE_MAX, options.stateLimit ?? budgetDerivedLimit(budgetTokens, RESIDENT_STATE_MAX))
   );
   const taskId = options.taskId?.trim();
+  const excluded = options.excludeEntityIds ?? /* @__PURE__ */ new Set();
+  const visible = (items) => excluded.size === 0 ? [...items] : items.filter((item) => !excluded.has(item.entityId));
+  const visibleSummaries = (items) => excluded.size === 0 ? [...items] : items.filter((item) => !excluded.has(item.id));
   const toolHint = {
     name: "tool-hint",
     text: "需要细节用 omb_recall；长期结论用 omb_remember；状态更新用 omb_update。",
@@ -39838,13 +40835,13 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
   if (boardOutcome?.snapshot !== void 0 && staleReason === void 0) {
     usedBoards = true;
     const preferenceCandidate2 = compactBoardSummaries(
-      boardOutcome.snapshot.preference,
+      visible(boardOutcome.snapshot.preference),
       "偏好：",
       preferenceLimit,
       budgetTokens
     );
     const stateCandidate2 = compactBoardStates(
-      boardOutcome.snapshot.state,
+      visible(boardOutcome.snapshot.state),
       "当前状态：",
       stateLimit,
       budgetTokens,
@@ -39877,7 +40874,8 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
       stats === void 0 ? Promise.resolve(void 0) : stats().catch(() => void 0)
     ]);
     recalledStates = states;
-    const stateHits2 = states?.hits ?? [];
+    const indexForResident = index === void 0 || index.recentStates === void 0 ? index : { ...index, recentStates: index.recentStates.filter((item) => !excluded.has(item.id)) };
+    const stateHits2 = visible((states?.hits ?? []).map((hit) => ({ ...hit, entityId: hit.entityId })));
     const stateById = new Map(stateHits2.map((hit) => [hit.entityId, hit]));
     const selectedStates = selectCurrentTaskItems(
       stateHits2.map((hit) => ({
@@ -39894,9 +40892,9 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
       return hit === void 0 ? [] : [hit];
     });
     candidates = [
-      ...preferenceItems === void 0 ? [] : [compactSummaries(preferenceItems, "偏好：", preferenceLimit, budgetTokens)],
+      ...preferenceItems === void 0 ? [] : [compactSummaries(visibleSummaries(preferenceItems), "偏好：", preferenceLimit, budgetTokens)],
       compactHits(selectedStates, "当前状态：", stateLimit, budgetTokens),
-      ...indexCandidates(index),
+      ...indexCandidates(indexForResident),
       toolHint
     ].filter((candidate) => candidate !== void 0).map((candidate) => candidate.name === "tool-hint" ? candidate : {
       ...candidate,
@@ -40000,6 +40998,9 @@ async function buildEventRecallText(engine, context, query, scenario, budgetToke
     query: auditQuery,
     scenario,
     ...focus === void 0 ? {} : { focus },
+    // T1 是**自动注入**：没有用户在场确认，必须走严格多切面召回（项目名/同词语义不算
+    // 相关性证据）。T2 的 omb_recall 手动检索保持宽松，见 app/recall.ts。
+    strict: true,
     // 不强制 scope='project'（RET-03）：T1 要同时看到全局偏好/事实与当前项目。
     // state_board 通道在没有显式 scope 时仍按 projectKey 收窄，不会跨项目串状态。
     ...projectKey !== void 0 ? { projectKey } : {},
@@ -40199,18 +41200,18 @@ var PATH_TOKEN = /[A-Za-z0-9_.@+-]+[\\/](?:[A-Za-z0-9_.@+-]+[\\/])*[A-Za-z0-9_.@
 function pathTokens(text2) {
   return [...text2.matchAll(PATH_TOKEN)].map((match) => match[0]).slice(0, 12);
 }
-var ERRNO_CODE = /^E[A-Z]{3,}$/;
+var ERRNO_CODE2 = /^E[A-Z]{3,}$/;
 var TYPESCRIPT_CODE = /^TS\d{4,5}$/;
 var CONSTANT_CODE = /^[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}$/;
 function isErrorCode(text2, code) {
-  if (ERRNO_CODE.test(code) || TYPESCRIPT_CODE.test(code) || CONSTANT_CODE.test(code)) return true;
+  if (ERRNO_CODE2.test(code) || TYPESCRIPT_CODE.test(code) || CONSTANT_CODE.test(code)) return true;
   if (/^[45]\d{2}$/.test(code)) {
     return new RegExp(`(?:HTTP|status(?:\\s+code)?|响应码|状态码|code)[^\\n]{0,12}${code}\\b`, "i").test(text2);
   }
   return false;
 }
-var ENTITY_ID = /^(?:mem|st|sv|ch|lnk|trc|art|evd)_[0-9a-f]{8,}/i;
-var TIMELINE_ID = /^(?:tree-[a-z0-9]{8,}|task-\d+|run-[a-z0-9]{8,})$/i;
+var ENTITY_ID2 = /^(?:mem|st|sv|ch|lnk|trc|art|evd)_[0-9a-f]{8,}/i;
+var TIMELINE_ID2 = /^(?:tree-[a-z0-9]{8,}|task-\d+|run-[a-z0-9]{8,})$/i;
 var COMMIT_HASH = /^(?=[0-9a-f]{12,40}$)(?=[0-9a-f]*[a-f])[0-9a-f]+$/i;
 function isQuotedIdentifier(text2, identifier) {
   if (text2.includes(`\`${identifier}\``)) return true;
@@ -40236,8 +41237,8 @@ function isQuotedIdentifier(text2, identifier) {
 function isContextualIdentifier(text2, identifier) {
   if (identifier.length < 3 || identifier.length > 80) return false;
   if (COMMON_WORDS.has(identifier.toLowerCase())) return false;
-  if (ENTITY_ID.test(identifier) || TIMELINE_ID.test(identifier)) return true;
-  if (ERRNO_CODE.test(identifier) || TYPESCRIPT_CODE.test(identifier)) return true;
+  if (ENTITY_ID2.test(identifier) || TIMELINE_ID2.test(identifier)) return true;
+  if (ERRNO_CODE2.test(identifier) || TYPESCRIPT_CODE.test(identifier)) return true;
   if (identifier.includes("::") || identifier.includes("#") || identifier.endsWith("()")) return true;
   if (COMMIT_HASH.test(identifier)) return true;
   if (CONSTANT_CODE.test(identifier)) return true;
@@ -40249,6 +41250,26 @@ function hasStrongSignal(text2) {
   if (signals.paths.length > 0 || pathTokens(text2).length > 0) return true;
   if (signals.errorCodes.some((code) => isErrorCode(text2, code))) return true;
   return signals.identifiers.some((identifier) => isContextualIdentifier(text2, identifier));
+}
+var QUOTED_ANCHOR = /`([^`]{2,80})`|“([^”]{2,80})”/g;
+var VERSION_ANCHOR = /\bv?\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?\b/gi;
+var COMMIT_ANCHOR = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
+function hasPreciseAnchor(text2) {
+  if (text2.trim().length === 0) return false;
+  const signals = extractQuerySignals(text2);
+  if (signals.errorCodes.some((code) => isErrorCode(text2, code))) return true;
+  if (signals.identifiers.some((identifier) => isContextualIdentifier(text2, identifier))) return true;
+  for (const match of text2.matchAll(QUOTED_ANCHOR)) {
+    const value = match[1] ?? match[2] ?? "";
+    if (value.trim().length >= 2) return true;
+  }
+  for (const match of text2.matchAll(VERSION_ANCHOR)) {
+    if (match[0].length >= 4) return true;
+  }
+  for (const match of text2.matchAll(COMMIT_ANCHOR)) {
+    if (match[0].length >= 7) return true;
+  }
+  return false;
 }
 var NEGATED_FAILURE = /(?:\b(?:no|zero|without)\b\s+(?:obvious\s+)?(?:errors?|failures?|bugs?|issues?)|0\s*(?:errors?|failures?|bugs?|issues?)|(?:没有|无|未发现|不存在)(?:明显)?(?:的)?(?:错误|报错|失败|异常))/gi;
 var FAILURE_SIGNATURE = /(?:\b[A-Za-z]*(?:Error|Exception)\b|\b(?:fatal|failure)\b|失败|报错|错误|异常|\bexit(?:ed)?(?:\s+with)?\s*(?:code|status)\s*[:=]?\s*[1-9]\b|退出码\s*[:=]?\s*[1-9]\b|\b(?:ENOENT|EACCES|EPERM|ECONNREFUSED|ECONNRESET|EEXIST|ETIMEDOUT|EADDRINUSE|ENOSPC)\b|"isError"\s*:\s*true|"success"\s*:\s*false|"ok"\s*:\s*false)/i;
@@ -40346,14 +41367,15 @@ function shouldRecallOnPreStep(input2) {
 }
 function shouldRecallToolResult(input2) {
   if (input2.failed) return true;
-  return hasStrongSignal(input2.argumentsText) || hasStrongSignal(input2.resultText);
+  if (input2.resultText.trim().length === 0) return false;
+  return hasPreciseAnchor(input2.resultText);
 }
 var FULLTEXT_LIMIT = 600;
 var VECTOR_LIMIT = 400;
 var QUERY_LIMIT = 800;
 var VECTOR_EXCERPT = 240;
-var VERSION_TOKEN = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/g;
-var COMMIT_TOKEN = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
+var VERSION_TOKEN2 = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/g;
+var COMMIT_TOKEN2 = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
 function compactText(input2) {
   return input2.replace(/\s+/g, " ").trim();
 }
@@ -40388,8 +41410,8 @@ function exactTokens(text2) {
   for (const identifier of signals.identifiers) {
     if (isContextualIdentifier(text2, identifier)) tokens.push(identifier);
   }
-  for (const match of text2.matchAll(VERSION_TOKEN)) tokens.push(match[0]);
-  for (const match of text2.matchAll(COMMIT_TOKEN)) tokens.push(match[0]);
+  for (const match of text2.matchAll(VERSION_TOKEN2)) tokens.push(match[0]);
+  for (const match of text2.matchAll(COMMIT_TOKEN2)) tokens.push(match[0]);
   return uniqueTokens(tokens);
 }
 function buildT1QueryPlan(input2) {
@@ -41608,6 +42630,19 @@ function eventFocusText(type, data) {
 function createHostHooks(deps) {
   const { ctx, supervisor, logger, config: config2, store, engine, promptSink, checkpointSink, session } = deps;
   const lastToolFailure = /* @__PURE__ */ new Map();
+  const cooledEntityIds = async (sessionId, turn) => {
+    if (turn === void 0 || config2.recallCooldownTurns <= 0 || store.cooldownEntityIds === void 0) return [];
+    try {
+      return await store.cooldownEntityIds(sessionId, turn, config2.recallCooldownTurns);
+    } catch (error62) {
+      logger.warn("读取召回冷却失败，本轮不放宽为无冷却", messageOf8(error62));
+      return [];
+    }
+  };
+  const t1ExcludeIds = async (sessionId, turn) => {
+    const cooled = await cooledEntityIds(sessionId, turn);
+    return /* @__PURE__ */ new Set([...session.recentT1EntityIds(sessionId), ...cooled]);
+  };
   const clearSessionState = (sessionId) => {
     session.clear(sessionId);
     lastToolFailure.delete(sessionId);
@@ -41660,7 +42695,8 @@ function createHostHooks(deps) {
       if (focus.trim().length > 0 || existing === void 0) {
         session.pendingT1.set(sessionId, { scenario: "session-start", query: focus });
       }
-      return ingestion;
+      const cleared = store.clearSessionCooldown?.(sessionId).catch((error62) => logger.warn("压缩后清理召回冷却失败", messageOf8(error62)));
+      return Promise.all([ingestion, cleared]).then(() => void 0);
     }
     if (isRecallTriggerEvent(type)) {
       session.residentCache.delete(sessionId);
@@ -41689,7 +42725,7 @@ function createHostHooks(deps) {
     const argumentsText = eventText(record2?.["arguments"]);
     const raw = [name, argumentsText].filter((part) => part.length > 0).join("\n").slice(0, 8e3);
     if (raw.trim().length === 0) return;
-    if (!hasStrongSignal(raw)) return;
+    if (!hasPreciseAnchor(raw)) return;
     const position = sessionId === void 0 ? void 0 : session.currentStep.get(sessionId);
     if (sessionId !== void 0 && position !== void 0 && session.t1Step.get(sessionId) === position.key) return;
     const plan = buildT1QueryPlan({
@@ -41710,7 +42746,7 @@ function createHostHooks(deps) {
         (captured) => {
           notice = captured;
         },
-        session.recentT1EntityIds(context.sessionId),
+        await t1ExcludeIds(context.sessionId, session.currentStep.get(context.sessionId)?.turn),
         { tool: [name, argumentsText].filter((part) => part.length > 0).join(" ") }
       );
       return { text: text2, ...notice === void 0 ? {} : { notice } };
@@ -41738,7 +42774,17 @@ function createHostHooks(deps) {
       if ((name === "omb_remember" || name === "omb_update") && resultRecord?.["isError"] !== true) {
         const writtenSessionId = sessionFromExec(exec)?.sessionId;
         if (writtenSessionId !== void 0) {
-          session.noteMemoryWrite(writtenSessionId, session.currentStep.get(writtenSessionId) ?? {});
+          const position2 = session.currentStep.get(writtenSessionId);
+          session.noteMemoryWrite(writtenSessionId, position2 ?? {});
+          const turn = position2?.turn;
+          const ids = [...toolResultText(result).matchAll(/\b(?:mem|st|chn|grp)_[0-9a-f-]{36}\b/g)].map((match) => match[0]);
+          if (turn !== void 0 && ids.length > 0 && store.markSessionCooldown !== void 0) {
+            try {
+              await store.markSessionCooldown(writtenSessionId, [...new Set(ids)], turn);
+            } catch (error62) {
+              logger.warn("记录召回冷却失败", messageOf8(error62));
+            }
+          }
         }
       }
       if (name.length === 0 || name.startsWith("omb_")) return decision;
@@ -41795,7 +42841,7 @@ function createHostHooks(deps) {
             (notice) => {
               generatedNotice = notice;
             },
-            session.recentT1EntityIds(sessionId),
+            await t1ExcludeIds(sessionId, position?.turn),
             {
               ...failed && resultText.length > 0 ? { error: resultText } : {},
               tool: [name, argumentsText].filter((part) => part.length > 0).join(" ")
@@ -41866,6 +42912,8 @@ function createHostHooks(deps) {
     const cached2 = session.residentCache.get(sessionId);
     let resident = cached2 !== void 0 && cached2.turn === turn ? cached2.text : "";
     if (resident.length === 0) {
+      const cooled = await cooledEntityIds(sessionId, turn);
+      const excludeEntityIds = cooled.length === 0 ? void 0 : new Set(cooled);
       const built = await withTimeout(
         buildResident(
           engine,
@@ -41877,7 +42925,10 @@ function createHostHooks(deps) {
           // T0 优先读投影看板（两块看板各一条 SQL + 一条新鲜度 SQL）；投影未启动
           // （DB 未就绪/启动失败）时保持旧的 engine/stats 路径，行为与没有读模型前一致。
           deps.boards(),
-          { ...session.currentTaskId(sessionId) === void 0 ? {} : { taskId: session.currentTaskId(sessionId) } }
+          {
+            ...session.currentTaskId(sessionId) === void 0 ? {} : { taskId: session.currentTaskId(sessionId) },
+            ...excludeEntityIds === void 0 ? {} : { excludeEntityIds }
+          }
         ),
         1500
       );
@@ -41936,7 +42987,7 @@ function createHostHooks(deps) {
             (captured) => {
               notice = captured;
             },
-            session.recentT1EntityIds(sessionId),
+            await t1ExcludeIds(sessionId, turn),
             {
               ...userText === void 0 ? {} : { intent: userText },
               ...failedNow && toolText !== void 0 ? { error: toolText } : {},
@@ -42474,6 +43525,14 @@ function createToolRuntime(deps) {
   const { requireReady, rememberService, updateService, recallService, store, clock, status } = deps;
   const outbox = new PostgresOutboxStore(store.db);
   const principalOf = (context, operation) => deriveToolPrincipal(context, operation);
+  const markSessionCooldown = async (context, entityIds) => {
+    const turn = context.turn;
+    if (turn === void 0 || !Number.isSafeInteger(turn) || turn < 0) return;
+    try {
+      await store.markSessionCooldown(context.sessionId, entityIds, turn);
+    } catch {
+    }
+  };
   return {
     context: deps.resolveContext,
     async remember(input2, context) {
@@ -42498,6 +43557,7 @@ function createToolRuntime(deps) {
           actor: principal.actor.id,
           source: principal.source
         });
+        if (result.ok) await markSessionCooldown(context, [result.value.entity.id]);
         return result.ok ? ok(formatWrite(result)) : result;
       } catch (error62) {
         return resultError(error62);
@@ -42522,6 +43582,7 @@ function createToolRuntime(deps) {
           actor: principal.actor.id,
           source: principal.source
         });
+        if (result.ok) await markSessionCooldown(context, [result.value.entity.id]);
         return result.ok ? ok(formatPatch(result)) : result;
       } catch (error62) {
         return resultError(error62);
@@ -42658,8 +43719,8 @@ function createToolRuntime(deps) {
           ]);
           if (rows.length === 0) return ok(`暂无审计记录（越权拒绝累计 ${deniedCount} 条）`);
           return ok([
-            `审计记录 ${rows.length} 条（越权拒绝累计 ${deniedCount} 条；只展示当前项目/global 目标）`,
-            ...rows.map((row) => `${row.id} ${row.action} by=${row.actor} kind=${row.actorKind ?? "unknown"} source=${row.source ?? "unknown"} at=${row.createdAt} rolled=${row.rolledBackAt ?? "no"}`)
+            `审计记录 ${rows.length} 条（越权拒绝累计 ${deniedCount} 条；展示当前项目/global 目标，以及本会话发起的跨项目引用审计，外项目 id 已脱敏）`,
+            ...rows.map((row) => `${row.id} ${row.action} by=${row.actor} kind=${row.actorKind ?? "unknown"} source=${row.source ?? "unknown"} at=${row.createdAt} rolled=${row.rolledBackAt ?? "no"} targets=[${row.targetIds.join(",") || "none"}]${row.targetsRedacted ? " (外项目目标已脱敏)" : ""}`)
           ].join("\n"));
         }
         if (input2.action === "archive" || input2.action === "unarchive") {
