@@ -377,7 +377,10 @@ export function normalizeWrite(input: WriteEntityInput, generatedId?: string): V
       continue
     }
     if (reserved.has(trimmed)) {
-      errors.push(issue(`attrs.${name}`, '必填属性请用顶层字段，不要在 attrs 里重复'))
+      errors.push(issue(
+        `attrs.${name}`,
+        `必填属性 ${trimmed} 必须放顶层，不要在 attrs 里重复（state 用 title/status/time，chain 用 title/group）`,
+      ))
       continue
     }
     if (trimmed.startsWith('$')) {

@@ -1,6 +1,6 @@
 ---
 name: omb-state
-description: "任务开始/推进/阻塞/完成，或需要状态机历史与链接时用；状态、归档与历史规则。"
+description: "任务开始/推进/阻塞/完成，或需要状态机、历史版本、建链顺序时用；状态、归档与历史规则。"
 user-invocable: false
 ---
 
@@ -26,8 +26,13 @@ user-invocable: false
 
 - `omb_update` 的 `expectedRevision` 是必填：用最近一次 `omb_remember`/`omb_update` 返回的 `revision`。
 - 版本对不上会返回 `conflict`，错误信息里带上「实际 N」，下一次用这个 N 重试即可；不要凭空猜版本号。
+- `status/title/time` 放在顶层，不要放 `attrs`。
 - 只有状态机更新会自动写历史快照；记忆和思维链没有历史版本。
 - 历史**不可回滚**，只能查看或引用；状态变化要同时更新证据/备注属性，别只改状态。
+
+## 建链顺序
+
+先建状态机，再建 `chain`（`group` 里放状态机 id），最后用 `omb_link` 补血缘边。`chain` 的 `group` 在创建时必填——先把整条弧想清楚，不要边做边攒成员；之后要追加成员用 `omb_update(id, group=[...])`。不要把 `chain` 当链接，也不要把状态机塞进 `attrs.group`。
 
 ## 历史
 

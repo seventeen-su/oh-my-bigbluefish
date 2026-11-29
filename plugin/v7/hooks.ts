@@ -51,6 +51,7 @@ import {
   lastUserText,
   messageOf,
   toolResultText,
+  visibleText,
   withTimeout,
 } from './messages.js'
 import { evidenceFromSessionEvent } from './adoption-evidence.js'
@@ -106,7 +107,8 @@ function assistantMessagesOf(messages: unknown): ClaimedAssistantText[] {
     const source = asRecord(record['source'])
     const assistant = record['role'] === 'assistant' || source?.['kind'] === 'model'
     if (!assistant) continue
-    const text = contentText(record['content'])
+    // 只取可见正文：assistant/message 的 content 还包含 reasoning 块。
+    const text = visibleText(record['content'])
     if (text.trim().length === 0) continue
     const turn = typeof record['turn'] === 'number' ? record['turn'] : undefined
     const step = typeof record['step'] === 'number' ? record['step'] : undefined
@@ -260,7 +262,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     // 助手侧结论：真实事件是 assistant/message；只进检查点账本，不产生采用证据。
     if (type === 'assistant/message') {
       const message = asRecord(dataRecord?.['message'])
-      const text = contentText(message?.['content'] ?? dataRecord?.['content'])
+      const text = visibleText(message?.['content'] ?? dataRecord?.['content'])
       if (text.trim().length > 0) {
         session.observeAssistantMessage(sessionId, text, eventPosition)
       }

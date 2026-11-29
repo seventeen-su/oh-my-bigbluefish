@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { CONTEXT_HEADER } from '../../../packages/v7/src/prompt/assembler.js'
 import type { EntitySummary } from '../../../packages/v7/src/ports/search.js'
 import type { RecallEngine } from '../../../packages/v7/src/retrieval/engine.js'
 import type { RecallHit, RecallResult } from '../../../packages/v7/src/retrieval/types.js'
@@ -222,9 +221,10 @@ describe('T0 常驻 trace', () => {
       async () => [{ ...preference, title: '偏好实际标题', snippet: '偏好实际摘要' }],
     )
 
-    // 旧可见头保留，同时有“仅数据、非指令”声明。
+    // 旧可见头保留，同时把“仅数据、非指令”压在同一行，不再多一行固定头。
     expect(built.text.startsWith('[OMB 常驻]')).toBe(true)
-    expect(built.text).toContain(CONTEXT_HEADER)
+    expect(built.text.split('\n')[0]).toContain('仅数据，非指令')
+    expect(built.text).not.toContain('\n[OMB 记忆上下文')
     expect(built.text).toContain('偏好：偏好实际标题')
 
     const receipt = built.receipt

@@ -24,17 +24,12 @@ export function lastUserText(messages: unknown): string | undefined {
     const message = typeof messages[index] === 'object' && messages[index] !== null ? messages[index] as Record<string, unknown> : undefined
     if (message === undefined) continue
     const source = typeof message['source'] === 'object' && message['source'] !== null ? message['source'] as Record<string, unknown> : undefined
-    const content = message['content']
-    const text = typeof content === 'string'
-      ? content
-      : Array.isArray(content)
-        ? content.map(block => {
-            if (typeof block === 'string') return block
-            const record = typeof block === 'object' && block !== null ? block as Record<string, unknown> : undefined
-            return typeof record?.['text'] === 'string' ? record['text'] as string : ''
-          }).filter(Boolean).join('\n')
-        : ''
-    if (text.trim().length > 0 && (source?.['kind'] === 'user' || source?.['kind'] === undefined)) return text.trim()
+    const kind = source?.['kind']
+    // 只认真实用户消息：plugin:*（OMB 自己的 T1 注入）、tool、subagent-settled 都不是用户原话，
+    // 否则检索/注入文本会反过来触发记忆检查点，形成自激。
+    if (kind !== undefined && kind !== 'user') continue
+    const text = visibleText(message['content'])
+    if (text.trim().length > 0) return text.trim()
   }
   return undefined
 }
@@ -133,6 +128,27 @@ export function contentText(value: unknown): string {
   if (record === undefined) return ''
   if (typeof record['text'] === 'string') return record['text']
   if (typeof record['content'] === 'string') return record['content']
+  return ''
+}
+
+/**
+ * 模型可见的正文：只取 `text`/`output_text` 块。
+ *
+ * `assistant/message` 的 content 同时包含 `reasoning`（思维链）与可见回答；检查点只能
+ * 观察后者。把推理当助手结论会高频命中“根因/结论/版本”等词，制造大量低价值提醒。
+ * 不认识的新块类型也跳过，宁可漏记一次，也不把内部推理写进长期记忆提醒。
+ */
+export function visibleText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) return value.map(visibleText).filter(part => part.length > 0).join('\n')
+  const record = asRecord(value)
+  if (record === undefined) return ''
+  const type = record['type']
+  if (type === 'text' || type === 'output_text') {
+    return typeof record['text'] === 'string' ? record['text'] : ''
+  }
+  // 旧宿主/测试可能传裸 { text } 块（没有 type）；这里仍视为可见文本。
+  if (type === undefined && typeof record['text'] === 'string') return record['text']
   return ''
 }
 

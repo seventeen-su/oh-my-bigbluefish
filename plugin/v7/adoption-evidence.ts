@@ -17,7 +17,7 @@
  */
 import { asRecord } from '../../packages/v7/src/adapters/dsh/host.js'
 import { entityReceiptsOf } from '../../packages/v7/src/app/adoption.js'
-import { contentText, eventText } from './messages.js'
+import { contentText, eventText, visibleText } from './messages.js'
 import { toolFailed } from './t1.js'
 
 /** 一条被注入过、可以被引用/使用的命中；updatedAt 用于识别“引用时已过期”。 */
@@ -207,8 +207,8 @@ export function userRefutationReferences(text: string, hits: readonly AdoptionHi
   return findReferences(sentences.join('\n'), hits)
 }
 
-function messageContent(data: Record<string, unknown> | undefined): string {
-  return data === undefined ? '' : contentText(data['content'])
+function assistantContent(data: Record<string, unknown> | undefined): string {
+  return data === undefined ? '' : visibleText(data['content'])
 }
 
 function recordContent(record: Record<string, unknown> | undefined): string {
@@ -235,7 +235,7 @@ export function evidenceFromSessionEvent(type: string, data: unknown): readonly 
     // 模型自述：只产生 Reference 候选，永远不在此产生 Validation。
     // DSH 真实事件把消息放在 data.message；测试/简化宿主也允许直接 data.content。
     const message = asRecord(dataRecord['message'])
-    const text = message === undefined ? recordContent(dataRecord) : messageContent(message)
+    const text = message === undefined ? recordContent(dataRecord) : assistantContent(message)
     return text.trim().length > 0 ? [{ kind: 'assistant-text', text }] : []
   }
 

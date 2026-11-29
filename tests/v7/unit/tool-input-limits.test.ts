@@ -247,4 +247,48 @@ describe('v7 工具输入上限与校验失败摘要', () => {
     expect(result.text.length).toBeLessThanOrEqual(MAX_ERROR_CHARS)
     expect(stub.calls).toEqual([])
   })
+
+  it('给定 state 缺顶层 title 当调用 remember 则错误说明字段位置，而不是泛化缺参', async () => {
+    const stub = stubRuntime()
+    const result = await runRemember(stub, {
+      kind: 'state',
+      status: 'in_progress',
+      time: '2026-11-29T00:00:00.000Z',
+      attrs: { title: '放在 attrs 的标题' },
+    })
+    expect(result.ok).toBe(false)
+    expect(result.text).toContain('kind=state')
+    expect(result.text).toContain('顶层 title、status、time')
+    expect(result.text).toContain('不要放进 attrs')
+    expect(stub.calls).toEqual([])
+  })
+
+  it('给定 chain 缺 group 当调用 remember 则提示创建时必填并先想清楚整条弧', async () => {
+    const stub = stubRuntime()
+    const result = await runRemember(stub, { kind: 'chain', title: '一条弧' })
+    expect(result.ok).toBe(false)
+    expect(result.text).toContain('kind=chain')
+    expect(result.text).toContain('顶层 title 与 group')
+    expect(result.text).toContain('创建时必填')
+    expect(stub.calls).toEqual([])
+  })
+
+  it('给定 memory 缺 category 当调用 remember 则提示问题/过程/结论写 body', async () => {
+    const stub = stubRuntime()
+    const result = await runRemember(stub, { kind: 'memory', attrs: { body: '问题' } })
+    expect(result.ok).toBe(false)
+    expect(result.text).toContain('kind=memory')
+    expect(result.text).toContain('category')
+    expect(result.text).toContain('问题/过程/结论')
+    expect(stub.calls).toEqual([])
+  })
+
+  it('工具说明明确 state/chain 的字段位置与建链顺序', () => {
+    const stub = stubRuntime()
+    const definition = toolOf(stub.runtime, 'omb_remember')
+    expect(definition.description).toContain('state（title/status/time 放顶层')
+    expect(definition.description).toContain('chain（title/group 放顶层')
+    expect(definition.description).toContain('先想清楚整条弧')
+    expect(definition.description).toContain('chain(group 含 state)')
+  })
 })
