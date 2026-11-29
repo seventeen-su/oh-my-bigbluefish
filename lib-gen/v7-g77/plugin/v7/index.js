@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.4.11 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.4.17 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -9039,6 +9039,24 @@ var PostgresStore = class {
       }
       return [...byId.values()].sort((left, right) => right.score - left.score);
     });
+  }
+  async chainIdsFor(ids, timeoutMs) {
+    if (ids.length === 0) return [];
+    const rows = await this.queryWithinOptional(
+      timeoutMs,
+      `select cm.chain_id
+         from omb.chain_member cm
+         join omb.entity e on e.id = cm.chain_id
+        where cm.member_id = any($1::text[])
+          and e.archived_at is null and e.lifecycle = 'active'
+        union
+       select e.id
+         from unnest($1::text[]) as seed(id)
+         join omb.entity e on e.id = seed.id
+        where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'`,
+      [ids]
+    );
+    return rows.rows.map((row) => row.chain_id);
   }
   async summaries(ids, timeoutMs) {
     if (ids.length === 0) return [];
@@ -33589,16 +33607,32 @@ var LinksProvider = class {
 async function resolveChains(plan, context, warnings) {
   const chainIds = [];
   const membersByChain = /* @__PURE__ */ new Map();
-  for (const expansion of context.expansions) {
-    const chainId = expansion.chainId;
-    if (chainId === void 0) continue;
+  const priority = /* @__PURE__ */ new Map();
+  const add = (chainId, score) => {
     if (!membersByChain.has(chainId)) {
       chainIds.push(chainId);
       membersByChain.set(chainId, /* @__PURE__ */ new Set());
+      priority.set(chainId, score);
+    } else {
+      priority.set(chainId, Math.min(priority.get(chainId) ?? score, score));
     }
+  };
+  for (const expansion of context.expansions) {
+    const chainId = expansion.chainId;
+    if (chainId === void 0) continue;
+    add(chainId, context.seeds.includes(chainId) ? 0 : 1);
     membersByChain.get(chainId)?.add(expansion.entityId);
   }
-  chainIds.sort();
+  if (context.store.chainIdsFor !== void 0) {
+    try {
+      for (const chainId of await context.store.chainIdsFor(context.seeds, context.timeoutMs)) {
+        add(chainId, context.seeds.includes(chainId) ? 0 : 1);
+      }
+    } catch (error62) {
+      warnings.push(`读取种子思维链组失败：${error62 instanceof Error ? error62.message : String(error62)}`);
+    }
+  }
+  chainIds.sort((left, right) => (priority.get(left) ?? 1) - (priority.get(right) ?? 1) || left.localeCompare(right));
   const limited = chainIds.slice(0, Math.max(1, plan.budget.chainGroups));
   if (chainIds.length > limited.length) {
     warnings.push(`发现 ${chainIds.length} 个思维链组，只解析前 ${limited.length} 个（maxChainGroups）`);
@@ -33638,11 +33672,12 @@ async function runExpansionProviders(plan, services, options) {
     warnings.push(`图扩展失败（阶段一结果保留）：${expandOutcome.reason ?? "未知错误"}`);
     return { expansions: [], chains: /* @__PURE__ */ new Map(), warnings, outcomes };
   }
-  if (expandOutcome.expansions.length === 0) {
+  if (expandOutcome.expansions.length === 0 && plan.expand === "links") {
     return { expansions: [], chains: /* @__PURE__ */ new Map(), warnings, outcomes };
   }
   const linksOutcome = await runProvider(new LinksProvider(), plan, services, {
     nowMs: options.nowMs,
+    seeds: options.seeds,
     expansions: expandOutcome.expansions
   });
   outcomes.push(linksOutcome);
@@ -44236,7 +44271,8 @@ function lifecycleLines(entity) {
   } else if (entity.lifecycle === "retracted") {
     detail = `${entity.retractedAt === void 0 ? "" : `（${entity.retractedAt}）`}${entity.retractedReason === void 0 ? "" : `，原因 ${entity.retractedReason}`}`;
   }
-  return [`生命周期：${label}${detail}${window}`];
+  const archived = entity.archivedAt === void 0 ? "" : `；已归档${entity.archiveReason === void 0 ? "" : `（${entity.archiveReason}）`}`;
+  return [`生命周期：${label}${detail}${window}${archived}`];
 }
 var DENY_REASON_TEXT = {
   "cross-project": "目标实体不在当前项目作用域内",

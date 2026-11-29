@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文件给维护者和 AI agent 使用。当前版本：**OMB 7.4.11**。当前架构见 `docs/ARCHITECTURE.md`，参与开发见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
+本文件给维护者和 AI agent 使用。当前版本：**OMB 7.4.17**。当前架构见 `docs/ARCHITECTURE.md`，参与开发见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
 
 ## 命令
 
@@ -82,7 +82,7 @@ pnpm v7:test:pg
 pnpm v7:build
 ```
 
-7.4.11 闸门：85 文件 / 1041 unit、46 文件 / 483 PG；构建 g74 / 1,691,549 bytes。
+7.4.17 闸门：85 文件 / 1044 unit、46 文件 / 485 PG；构建 g77 / 1,693,148 bytes。
 
 没有跑过的检查写“未验证”，不要写成“已完成”。
 
