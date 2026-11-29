@@ -1,6 +1,6 @@
 # OMB 当前架构
 
-本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.17。
+本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.20。
 
 ## 目标与边界
 
@@ -63,7 +63,7 @@ trigger / fulltext / single_char / vector / time / state_board
 
 整条召回管线有**统一总预算**（默认 1500ms，其中阶段一/图扩展 1200ms、后处理保留 300ms）：摘要、精排富化、通道错误审计、`recall_event` 与访问计数只能用剩余预算；预算不足的步骤直接跳过，超时写入可解释的 warning / `deadline` emptyReason，不返回半成品。
 
-T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除，查询切面少于 3 个时至少命中 n-1 个，5 个切面至少 3 个，并必须有路径/错误码/版本/ID/引号锚点或两个内容切面；无强证据返回 `insufficient-aspect-coverage` 空结果。T2 手动检索不走这道严格门。
+T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除，查询切面少于 3 个时至少命中 n-1 个；切面更多时按 `spanCoverage=0.6` 计算（5 个切面至少 3 个、8 个至少 5 个），且必须有路径/错误码/版本/ID/引号锚点或至少 3 个内容切面；无强证据返回 `insufficient-aspect-coverage` 空结果。T2 手动检索不走这道严格门，但有最低相关度：只保留分数 ≥ 本轮最高分 × 0.55 的命中，第一名始终保留，不用不相干条目凑满 limit。
 
 融合使用 RRF，常数固定为 60。融合分不是概率：门控同时看原始分、多通道排名共识、单通道排名、相对分与**绝对相关性**。绝对证据来自精确 trigger/错误码/路径命中、真实语料校准的全文下限（ts_rank_cd/ts_rank 0.025）、真实 BGE 余弦下限（0.52）或连续单字子串；没有绝对证据的候选不返回，整批都没有时返回 `no-absolute-evidence` 空结果。query 侧向量走 `embedQuery()`（BGE 推荐指令前缀），文档侧仍走 `embed()`。显式 channels 限定的结构查询（T0 状态看板）与查询自带“昨天/最近 N 天”的纯时间查询分别按结构/时间证据放行。全部候选先做摘要特征初排，再对 Top K 一次批量富化精排；缺失富化按中性处理，避免只给前 24 条证据。
 
@@ -98,9 +98,11 @@ Retrieved -> Referenced -> Utilized -> Validated
 
 记录会话刚写的实体在 y=3 轮内不进入该会话的 T1/T0 自动注入；compaction 清该会话冷却，其他会话和子代理按独立 session 计数。T0/T1/T2 每次真实注入都写逐实体 receipt：`kept` 或 `quarantined`，未展示无条目。adoption 的 Retrieved 与后续三层只从 receipt 的 `kept` 派生；`recall_event` 只是事件审计，不能伪造采用。
 
-主动记忆不只看用户消息：助手根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点。compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命周期事件（另有 `compaction/summary-error` 仅用于摘要失败恢复），最早能在 `compaction/start` 入队，下一次 pre-step 才展示，因此无法保证“压缩前一定已落库”；检查点文案明确要求先写结论。子代理没有 omb_* 工具，父会话负责代写；但 DSH 只有 `delivery=parent` 才产生 `subagent-settled` 通知，`delivery=caller`（workflow/team 等调用方）只把结果返回给调用方，OMB 父会话不会自动收到结算检查点，必须由调用方把结论带回并显式写入。
+主动记忆不只看用户消息：助手可见正文里的根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点；`reasoning` 块、OMB 自己的注入/工具回显和 `plugin:*`/`skill-catalog` 消息不参与。每个检查点只展示一次，跨轮不重复、没有“上一轮未记录”的二次催促；新信号只补报新增项。会话首次 pre-step 与压缩后首次还会注入 OMB 能力卡，说明问题/过程/结论三种形状、工具顺序与四个 skill；DSH 的 skill catalog 只注入 name+description，模型不加载就看不到完整规则，所以静态协议和能力卡都点名 `omb-memory`/`omb-recall`/`omb-state`/`omb-consolidate` 并要求真正动手前用 `skill` 加载。
 
-成功 `omb_remember`/`omb_update` 不再清空整个会话：销账要求写入正文（工具参数+返回实体文本）与信号摘录通过 `matchWrittenSignal` 的 token 覆盖门槛。短信号（≤4 个 token）至少命中 2 个或原文包含；长信号至少命中 3 个且覆盖 ≥30%。无关小写入、没有内容证据的写入都不销账。压缩检查点没有具体正文，只有 ≥60 字且带结论/证据类词的写入才可能覆盖它；任务完成和子代理结算必须命中 taskId 或实际 detail。
+compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命周期事件（另有 `compaction/summary-error` 仅用于摘要失败恢复），最早能在 `compaction/start` 入队，下一次 pre-step 才展示，因此无法保证“压缩前一定已落库”；检查点文案明确说明压缩已发生、关键结论没落库现在补写。子代理没有 omb_* 工具，父会话负责代写；但 DSH 只有 `delivery=parent` 才产生 `subagent-settled` 通知，`delivery=caller`（workflow/team 等调用方）只把结果返回给调用方，OMB 父会话不会自动收到结算检查点，必须由调用方把结论带回并显式写入。
+
+成功 `omb_remember`/`omb_update` 不再清空整个会话，也不只比对候选短句：销账同时看写入正文、信号短句与**完整用户消息**。原文包含或具体锚点（ID/版本/commit/路径/引号短语）命中直接销账；否则用完整用户消息的主题覆盖 + 写入里的结论/证据标记判断“同一件事的另一个角度”；只有共享具体英文/数字词（如 pnpm、7.4.17）且写入有结论标记时也允许销账。无关小写入、没有内容证据的写入都不销账。压缩检查点没有具体正文，只有足够长且带结论/证据类词的写入才可能覆盖它；任务完成和子代理结算必须命中 taskId 或实际 detail。
 
 检查点状态（待办/强制项/去重集合）按 session 持久化到 `omb.checkpoint_session`，进程重启或热重载后先恢复再展示。每次检测/展示/同轮写入/跨轮写入/过期/未展示即写入（自动兜底）追加到 `omb.checkpoint_event`，与状态保存在同一事务。`omb_status` 按类型/来源输出转化率，forced 类单独输出 handled/expired；事件默认保留 90 天，启动时清理。提醒仍是“推进信号”，但转化率只由真实匹配的写入产生，不再从“任意一次成功写入”推断。
 
