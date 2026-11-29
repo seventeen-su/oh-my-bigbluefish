@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { isValidTimeZone } from '../../../packages/v7/src/retrieval/timezone.js'
 import { parseConfig } from '../../../plugin/v7/index.js'
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..')
 
 describe('v7 plugin config', () => {
   it('给定 urlAllowlist 当解析配置则保留 allowlist 与私网开关', () => {
@@ -39,6 +44,12 @@ describe('v7 plugin config', () => {
     expect(invalid.problems.some(problem => problem.includes('timezone'))).toBe(true)
     expect(invalid.config.timeZone).toBe(fallback.config.timeZone)
     expect(isValidTimeZone(invalid.config.timeZone)).toBe(true)
+  })
+
+  it('Cordis 组合根把显式 timeZone 传给 createRetrievalConfig，不在检索层读本地时区', () => {
+    const source = readFileSync(join(REPO_ROOT, 'plugin/v7/apply.ts'), 'utf8')
+    expect(source).toContain('createRetrievalConfig({ timezone: config.timeZone })')
+    expect(source).not.toContain('process.env.TZ')
   })
 
   it('给定冷却轮数配置/环境变量当解析配置则保留，非法值回落默认 3', () => {
