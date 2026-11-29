@@ -173,6 +173,13 @@ export interface Store {
     hops: 1 | 2,
     options?: { includeArchived?: boolean; timeoutMs?: number },
   ): Promise<Expansion[]>
+  /**
+   * 查询这些种子直接所属/自身就是的思维链 id。
+   * `expand` 只返回组内“非种子成员”，当全部成员都已是阶段一种子时没有扩展行，
+   * 仅靠 expansions 会丢失组标题与同组关系；该方法用于补上这一层组元数据。
+   * 未实现时旧路径退化为只看 expansions，不伪造同组成员。
+   */
+  chainIdsFor?(ids: readonly string[], timeoutMs?: number): Promise<readonly string[]>
   fulltext(spec: TextSearchSpec): Promise<ChannelHit[]>
   triggers(spec: TriggerSearchSpec): Promise<ChannelHit[]>
   singleChar(spec: TextSearchSpec): Promise<ChannelHit[]>

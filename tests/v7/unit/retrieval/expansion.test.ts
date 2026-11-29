@@ -86,6 +86,22 @@ describe('阶段二图扩展', () => {
     expect(store.summaryCalls.some(call => call.includes('mem_z'))).toBe(true)
   })
 
+  it('给定链成员全部已是阶段一种子当召回则仍带出组元数据', async () => {
+    const store = new FakeStore()
+    store.channelHits.fulltext = [hit('mem_x', 1, 0.7, 'fulltext'), hit('mem_m', 2, 0.6, 'fulltext')]
+    seedMemory(store, ['mem_x'], { title: '成员X' })
+    seedMemory(store, ['mem_m'], { title: '成员M' })
+    store.entitiesById.set('ch_c', entity({ id: 'ch_c', kind: 'chain', title: '组标题', group: ['mem_x', 'mem_m'] }))
+    store.expansions = []
+
+    const result = await makeEngine(store).recall({ query: 'needle', now: FIXED_NOW, expand: 'chain' })
+
+    const x = result.hits.find(entry => entry.entityId === 'mem_x')
+    expect(x?.chainSiblings).toEqual(['组标题', '成员M'])
+    expect(result.expansion.chains).toBe(1)
+    expect(store.summaryCalls.some(call => call.includes('mem_m'))).toBe(true)
+  })
+
   it('给定 expand=none 当召回则不执行阶段二图扩展', async () => {
     const store = new FakeStore()
     store.channelHits.fulltext = [hit('mem_a', 1, 0.5, 'fulltext')]
