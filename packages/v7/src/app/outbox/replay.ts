@@ -10,8 +10,9 @@
  * - `last_error` 保留到下一次投递结果覆盖：重放后仍能追查它为什么进过死信；
  * - 用 `FOR UPDATE SKIP LOCKED` + `(status, attempts)` 条件做 CAS：并发 replay 同一条行
  *   只有一个事务真正把它移回 pending；
- * - 真正发生重放时在同一事务里写一条 `action='outbox-replay'` 的运维审计，
- *   没有行被重放（重复 replay / 条件不匹配）时不写审计，重复调用幂等。
+ * - 真正发生重放时在同一事务里写一条 `action='outbox-replay'` 的审计（走 writer-audit
+ *   的 hash chain，不是裸 INSERT），没有行被重放（重复 replay / 条件不匹配）时不写审计，
+ *   重复调用幂等；审计写失败会连同 dead → pending 一起回滚。
  */
 
 /** 一条死信行的快照；`lastError` 就是它为什么进死信。 */

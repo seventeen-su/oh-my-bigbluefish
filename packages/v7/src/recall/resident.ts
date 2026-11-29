@@ -314,12 +314,37 @@ function isActiveState(status: StateStatus | undefined): boolean {
 }
 
 /**
+ * 宿主任务键与属性任务键的匹配。
+ *
+ * 宿主事件给的是 `team:<id>` / `goal:<id>`（见 `adoption-evidence.ts`），而后台抽取把
+ * `attrs.taskId`/`goalId` 写成裸 id。两者是同一任务的两个表示，显式过滤必须能命中；
+ * 但 `team:x` 与 `goal:x` 是不同任务，不能只按去前缀后的裸 id 混同。
+ */
+function taskKeyMatches(host: string, stored: string): boolean {
+  if (host === stored) return true
+  const prefixOf = (value: string): string =>
+    value.startsWith('team:') ? 'team:'
+      : value.startsWith('goal:') ? 'goal:'
+        : ''
+  const hostPrefix = prefixOf(host)
+  const storedPrefix = prefixOf(stored)
+  if (hostPrefix !== '' && storedPrefix !== '') return false
+  if (hostPrefix !== '') return host.slice(hostPrefix.length) === stored
+  if (storedPrefix !== '') return stored.slice(storedPrefix.length) === host
+  return false
+}
+
+/**
  * T0 当前任务筛选：只保留「当前任务 + 最近」的状态，排除其它任务的旧状态。
  *
  * 当前任务来源：
- * 1. 显式 `taskId`（宿主注入，最可信）；
+ * 1. 显式 `taskId`（宿主注入，最可信）；`team:<id>`/`goal:<id>` 与属性里的裸 id
+ *    按同一任务匹配，不同前缀不混同；
  * 2. 否则看**最近一条活跃状态**的 `taskId`（状态写入时由 consolidate 从 DSH 任务派生）；
  * 3. 都没有任务键时退化为「最近状态窗口」：只保留离最新状态不超过 7 天的行。
+ *
+ * 读模型/属性里没有 `taskId`/`goalId` 的行无法参与任务过滤，走第 3 条降级；这是
+ * 数据缺失时的保守行为（不会把其它任务的旧状态当成当前任务，只是窗口更宽）。
  *
  * 同任务的行不受窗口限制（长任务可能几天不更新）；无任务键的行只在窗口内保留。
  * 排序：进行中 > 阻塞 > 等待 > 其它，再按事件时间倒序、id 升序，保证确定性。
@@ -342,7 +367,7 @@ function selectCurrentTaskItems<T extends FocusableItem>(
   const selected = active.filter(item => {
     const taskId = item.taskId?.trim()
     // 有任务键的行：同任务永远保留，其它任务直接排除（“排除其他任务旧状态”）。
-    if (focusTask !== undefined && taskId !== undefined) return taskId === focusTask
+    if (focusTask !== undefined && taskId !== undefined) return taskKeyMatches(focusTask, taskId)
     return recent(item)
   })
   selected.sort((left, right) => {

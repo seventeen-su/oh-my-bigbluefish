@@ -205,6 +205,8 @@ interface DeriveRow extends QueryResultRow {
   status: string | null
   project_key: string | null
   event_time: Date | string | null
+  /** 任务收敛键（`attrs.taskId`/`goalId`）；preference 行为 null。 */
+  task_id: string | null
   revision: string | number
   updated_at: Date | string
 }
@@ -217,6 +219,7 @@ interface BoardRow extends QueryResultRow {
   status?: string | null
   project_key?: string | null
   event_time?: Date | string | null
+  task_id?: string | null
   revision: string | number
   updated_at: Date | string
 }
@@ -345,11 +348,14 @@ select entity_id, title, summary, salience::real as salience, revision::bigint a
 `
 
 export const STATE_BOARD_READ_SQL = `
-select entity_id, title, status, project_key, event_time, revision::bigint as revision, updated_at
-  from omb.state_board
- where ${sameProjectClause('project_key', '$1')}
- order by (case status when 'in_progress' then 0 when 'blocked' then 1 else 2 end),
-          event_time desc nulls last, entity_id asc
+select sb.entity_id, sb.title, sb.status, sb.project_key, sb.event_time,
+       coalesce(nullif(v.attrs->>'taskId', ''), nullif(v.attrs->>'goalId', '')) as task_id,
+       sb.revision::bigint as revision, sb.updated_at
+  from omb.state_board sb
+  left join omb.entity_view v on v.entity_id = sb.entity_id
+ where ${sameProjectClause('sb.project_key', '$1')}
+ order by (case sb.status when 'in_progress' then 0 when 'blocked' then 1 else 2 end),
+          sb.event_time desc nulls last, sb.entity_id asc
  limit $2
 `
 
@@ -418,6 +424,7 @@ select e.id as entity_id,
        null::text as status,
        null::text as project_key,
        null::timestamptz as event_time,
+       null::text as task_id,
        e.revision::bigint as revision,
        e.updated_at as updated_at
   from omb.entity e
@@ -467,6 +474,12 @@ select e.id as entity_id,
            then (tm.value #>> '{}')::timestamptz
          else null
        end as event_time,
+       -- 任务收敛键与 store.summaries 一致：taskId 优先，其次 goalId；空串视为缺失。
+       case
+         when jsonb_typeof(tk.value) = 'string' and (tk.value #>> '{}') <> '' then tk.value #>> '{}'
+         when jsonb_typeof(gk.value) = 'string' and (gk.value #>> '{}') <> '' then gk.value #>> '{}'
+         else null
+       end as task_id,
        e.revision::bigint as revision,
        e.updated_at as updated_at
   from omb.entity e
@@ -490,6 +503,16 @@ select e.id as entity_id,
      where a.entity_id = e.id and a.name = 'time'
      order by a.ordinal limit 1
   ) tm on true
+  left join lateral (
+    select a.value from omb.attribute a
+     where a.entity_id = e.id and a.name = 'taskId'
+     order by a.ordinal limit 1
+  ) tk on true
+  left join lateral (
+    select a.value from omb.attribute a
+     where a.entity_id = e.id and a.name = 'goalId'
+     order by a.ordinal limit 1
+  ) gk on true
  where e.kind = 'state'
    and e.archived_at is null and e.is_current and e.lifecycle = 'active'
    and sc.value->>'kind' = 'project'
@@ -546,9 +569,12 @@ select entity_id, title, summary, salience::real as salience, revision::bigint a
 `
 
 const STATE_BOARD_ROW_SQL = `
-select entity_id, title, status, project_key, event_time, revision::bigint as revision, updated_at
-  from omb.state_board
- where entity_id = $1
+select sb.entity_id, sb.title, sb.status, sb.project_key, sb.event_time,
+       coalesce(nullif(v.attrs->>'taskId', ''), nullif(v.attrs->>'goalId', '')) as task_id,
+       sb.revision::bigint as revision, sb.updated_at
+  from omb.state_board sb
+  left join omb.entity_view v on v.entity_id = sb.entity_id
+ where sb.entity_id = $1
 `
 
 /** 源行时间：entity.updated_at 与属性行 updated_at 的最大值（动态缓存重建只动属性行）。 */
@@ -876,12 +902,16 @@ class PostgresBoardReader implements BoardReader {
   private stateItem(row: DeriveRow | BoardRow): BoardItem {
     const status = typeof row.status === 'string' ? (row.status as StateStatus) : undefined
     const eventTime = iso(row.event_time)
+    const taskId = typeof row.task_id === 'string' && row.task_id.trim().length > 0
+      ? row.task_id.trim()
+      : undefined
     return {
       entityId: row.entity_id,
       ...(row.title === null || row.title === undefined ? {} : { title: row.title }),
       ...(status === undefined ? {} : { status }),
       ...(row.project_key === null || row.project_key === undefined ? {} : { projectKey: row.project_key }),
       ...(eventTime === undefined ? {} : { eventTime }),
+      ...(taskId === undefined ? {} : { taskId }),
       revision: Number(row.revision),
       updatedAt: iso(row.updated_at) as string,
     }

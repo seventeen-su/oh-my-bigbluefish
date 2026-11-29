@@ -360,6 +360,50 @@ describe('项目边界权限矩阵（真实 PostgreSQL + 工具运行时）', ()
     expect(verifyChain(await chainRows())).toBeUndefined()
   })
 
+  it('跨项目 link 审计可见性矩阵：发起方只看自己发起行且外项目 id 脱敏，另一项目看不到发起方 actor', async () => {
+    const fromA = await rememberProject(SESSION_A, 'A 跨项目链接起点')
+    const toB = await rememberProject(SESSION_B, 'B 跨项目链接终点')
+    const linkedByA = await call('omb_link', { from: fromA, to: toB, relation: 'references' }, SESSION_A)
+    expect(linkedByA.ok, linkedByA.text).toBe(true)
+
+    // A 的 audit 列表：能看到自己发起的跨项目 link，但只保留 A 侧 target，外项目 id 脱敏。
+    const listA = await okText('omb_admin', { action: 'audit', limit: 50 }, SESSION_A)
+    const aLinkLine = listA.split('\n').find(line => line.includes(' link ') && line.includes('by=assistant:session-a'))
+    expect(aLinkLine).toBeDefined()
+    expect(aLinkLine).toContain(`targets=[${fromA}]`)
+    expect(aLinkLine).toContain('外项目目标已脱敏')
+    expect(aLinkLine).not.toContain(toB)
+    expect(listA).not.toContain('by=assistant:session-b')
+
+    // B 的 audit 列表：同一行由 A 发起，actor 不是 B；B 不应看到 A 的 actor，也不应看到 A 的跨项目行。
+    const listB = await okText('omb_admin', { action: 'audit', limit: 50 }, SESSION_B)
+    expect(listB).not.toContain('by=assistant:session-a')
+    expect(listB).not.toContain(' link ')
+
+    // 反向矩阵：B 发起 B↔A，B 能看到自己的行（只保留 B 侧 target），A 看不到 B 的 actor/实体。
+    const fromB = await rememberProject(SESSION_B, 'B 跨项目链接起点')
+    const toA = await rememberProject(SESSION_A, 'A 跨项目链接终点')
+    const linkedByB = await call('omb_link', { from: fromB, to: toA, relation: 'references' }, SESSION_B)
+    expect(linkedByB.ok, linkedByB.text).toBe(true)
+
+    const listBAfter = await okText('omb_admin', { action: 'audit', limit: 50 }, SESSION_B)
+    const bLinkLine = listBAfter.split('\n')
+      .find(line => line.includes(' link ') && line.includes('by=assistant:session-b'))
+    expect(bLinkLine).toBeDefined()
+    expect(bLinkLine).toContain(`targets=[${fromB}]`)
+    expect(bLinkLine).toContain('外项目目标已脱敏')
+    expect(bLinkLine).not.toContain(toA)
+    expect(listBAfter).not.toContain('by=assistant:session-a')
+
+    const listAAfter = await okText('omb_admin', { action: 'audit', limit: 50 }, SESSION_A)
+    expect(listAAfter).not.toContain('by=assistant:session-b')
+    expect(listAAfter).not.toContain(fromB)
+    expect(listAAfter).not.toContain(toB)
+    // A 自己发起的那一行仍在，且从未泄露 B 的实体 id。
+    expect(listAAfter).toContain(`targets=[${fromA}]`)
+    expect(verifyChain(await chainRows())).toBeUndefined()
+  })
+
   it('A 读 B 允许：history 跨项目可读（含无项目会话），读取不写 denied、不存在的实体仍是 not-found', async () => {
     const target = await rememberProject(SESSION_B, 'B 项目可读记忆')
 

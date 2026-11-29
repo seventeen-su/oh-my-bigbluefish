@@ -1,4 +1,4 @@
-import type { QueryResult, QueryResultRow } from 'pg'
+import type { QueryResultRow } from 'pg'
 import type {
   OutboxAppendInput,
   OutboxAppendResult,
@@ -18,11 +18,19 @@ import type {
   OutboxReplayStore,
 } from '../../app/outbox/replay.js'
 import type { JsonValue } from '../../domain/json.js'
+import { auditActorKindOf } from '../../domain/audit.js'
 import { iso, PostgresDb, type PostgresConfig } from './db.js'
 import { PostgresListenNotifier, type ListenNotifierStatus } from './listen.js'
+import {
+  OUTBOX_NOTIFY_CHANNEL,
+  notifyOutbox,
+  type OutboxQueryExecutor,
+} from './outbox-notify.js'
+import { insertAudit } from './writer-audit.js'
 
-/** 提交后由 writer/append 发出的低延迟提示；它只是唤醒信号，不承载队列语义。 */
-export const OUTBOX_NOTIFY_CHANNEL = 'omb_outbox'
+// 兼容旧导入路径：NOTIFY 原语已下沉到 outbox-notify.ts，避免与 writer-audit 循环依赖。
+export { OUTBOX_NOTIFY_CHANNEL, notifyOutbox }
+export type { OutboxQueryExecutor }
 
 const MAX_ERROR_LENGTH = 4_000
 const MAX_LAG_MS = 86_400_000
@@ -30,14 +38,6 @@ const MAX_LAG_MS = 86_400_000
 const MAX_DEAD_SUMMARY_LIMIT = 50
 /** 单次人工重放的硬上限：`omb_admin` 的 limit 更小，这里只防绕过工具的调用方。 */
 const MAX_REPLAY_LIMIT = 500
-
-/** 适配器内部的最小执行器：Pool、PoolClient 与 PostgresDb 都满足。 */
-export interface OutboxQueryExecutor {
-  query<T extends QueryResultRow = QueryResultRow>(
-    text: string,
-    values?: unknown[],
-  ): Promise<QueryResult<T>>
-}
 
 interface IdRow extends QueryResultRow {
   id: string
@@ -224,16 +224,12 @@ where status = 'dead'
 `
 
 /**
- * 重放审计：与重放更新同一事务。
+ * 重放审计与重放更新同一事务：走 `writer-audit` 的 `insertAudit`，因此同样进入
+ * `audit_log` 的 hash chain（advisory lock + prev_hash/hash），不是裸 INSERT。
  *
- * 沿用 `PostgresJobFailureLog` 的运维审计先例（`adapters/postgres/jobs.ts`）：直接写
- * `audit_log`、不参与 hash chain（链只覆盖业务事件），也不需要 inverse——重放不是数据变更。
- * 没有行被重放时不写审计，重复 replay 因此是幂等的。
+ * 重放不是数据变更，所以没有 inverse；没有行被重放时不写审计，重复 replay 因此幂等。
+ * actor/action/target_ids/after 的契约保持不变；actor_kind 由 actor 字符串派生。
  */
-const REPLAY_AUDIT_SQL = `
-insert into omb.audit_log (actor, action, target_ids, after)
-values ($1, 'outbox-replay', $2::text[], $3::jsonb)
-`
 
 /**
  * PostgreSQL outbox 适配器。
@@ -342,27 +338,20 @@ export class PostgresOutboxStore implements OutboxStore, OutboxReplayStore {
       const remainingRows = await client.query<CountRow>(REPLAY_REMAINING_SQL, [id, topic])
       const remaining = remainingRows.rows[0]?.count ?? 0
       if (replayed.length > 0) {
-        await client.query(REPLAY_AUDIT_SQL, [
+        // 与重放 UPDATE 同一事务：审计写失败会让 dead → pending 一起回滚，不会出现
+        // “行了已重放但没有审计”的半状态。insertAudit 内取 hash-chain advisory lock。
+        await insertAudit(client, {
           actor,
-          replayed.map(row => String(row.id)),
-          JSON.stringify(replayAuditPayload(input, { id, topic, limit }, replayed, remaining)),
-        ])
+          action: 'outbox-replay',
+          actorKind: auditActorKindOf(actor),
+          targetIds: replayed.map(row => String(row.id)),
+          after: replayAuditPayload(input, { id, topic, limit }, replayed, remaining),
+        })
         await notifyOutbox(client)
       }
       return { replayed, remaining }
     })
   }
-}
-
-/**
- * 在给定执行器（通常是 writer 的事务客户端）上发 NOTIFY。
- * 事务提交时 PostgreSQL 才投递；回滚则提示消失。
- */
-export async function notifyOutbox(executor: OutboxQueryExecutor, eventId?: number): Promise<void> {
-  await executor.query('select pg_notify($1, $2)', [
-    OUTBOX_NOTIFY_CHANNEL,
-    eventId === undefined ? '' : String(eventId),
-  ])
 }
 
 /**
