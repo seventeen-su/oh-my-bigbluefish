@@ -88,12 +88,21 @@ describe('pg-boss queue', () => {
         payload: '{"probe":"final-failure"}',
       })
 
-      const audit = await db.query<{ action: string; target_ids: string[]; after: Record<string, unknown> }>(
-        `select action, target_ids, after from omb.audit_log where action = 'job-final-failure'`,
+      const audit = await db.query<{
+        action: string
+        target_ids: string[]
+        after: Record<string, unknown>
+        hash: string | null
+        prev_hash: string | null
+      }>(
+        `select action, target_ids, after, hash, prev_hash from omb.audit_log where action = 'job-final-failure'`,
       )
       expect(audit.rows).toHaveLength(1)
       expect(audit.rows[0]?.target_ids).toEqual([summary.recent[0]?.jobId])
       expect(audit.rows[0]?.after).toMatchObject({ name: 'omb.test.final', attempt: 2, retryLimit: 1 })
+      // 运维审计也必须在 hash chain 中，而不是裸 INSERT。
+      expect(audit.rows[0]?.hash).toMatch(/^[0-9a-f]{64}$/)
+      expect(audit.rows[0]?.prev_hash === null || /^[0-9a-f]{64}$/.test(audit.rows[0]?.prev_hash ?? '')).toBe(true)
     } finally {
       await queue.stop()
       await db.close()
@@ -119,12 +128,15 @@ describe('pg-boss queue', () => {
       await queue.enqueue(name, { probe: 'recover' }, { retryLimit: 0 })
       await waitForAsync(async () => (await queue.finalFailures()).count === 0)
 
-      const audit = await db.query<{ action: string }>(
-        `select action from omb.audit_log
+      const audit = await db.query<{ action: string; hash: string | null; prev_hash: string | null }>(
+        `select action, hash, prev_hash from omb.audit_log
          where action in ('job-final-failure', 'job-recovered')
          order by id`,
       )
       expect(audit.rows.map(row => row.action)).toEqual(['job-final-failure', 'job-recovered'])
+      expect(audit.rows[0]?.hash).toMatch(/^[0-9a-f]{64}$/)
+      expect(audit.rows[1]?.hash).toMatch(/^[0-9a-f]{64}$/)
+      expect(audit.rows[1]?.prev_hash).toBe(audit.rows[0]?.hash)
     } finally {
       await queue.stop()
       await db.close()
