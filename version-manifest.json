@@ -1,6 +1,6 @@
 {
   "major": 7,
-  "description": "OMB 7.4.17 = 在 7.4.15 基础上增加两项修复：全种子思维链组元数据、归档状态展示；同时包含 Skill 协议同步、工具幂等与时区复核。",
+  "description": "OMB 7.4.20 = 在 7.4.17 基础上修 3 个部分：检查点协议（信号卫生/能力卡/双向销账/字段形状）、召回相关性（手动地板+自动切面收紧）、注入文档（AGENTS 与四篇 skill 精简同步）。",
   "features": [
     {
       "id": "v7-single-store",
@@ -27,9 +27,9 @@
       "subfeatures": [
         "systemPrompt 常驻记忆协议",
         "strong 用户信号识别",
-        "未记录信号检查点（同轮最多两次，12 步间隔）",
-        "omb_remember/omb_update 成功销账",
-        "3 轮过期与跨轮升级",
+        "检查点只提醒一次；会话首步/压缩后注入能力卡",
+        "omb_remember/omb_update 成功后双向销账",
+        "3 轮过期；删除二次提醒",
         "prompt=protocol+checkpoint+t0 健康读数",
         "DSH 服务方法 this 绑定审计"
       ]
@@ -118,7 +118,7 @@
       "name": "检查点转化率、持久化与审查缺陷收口",
       "since": "7.4.11",
       "subfeatures": [
-        "noteWrite 按写入正文与信号摘录重合销账，无关小写入不清空待办/强制检查点",
+        "noteWrite 按写入正文、候选短句与完整用户消息双向销账，无关小写入不清空待办/强制检查点",
         "无内容证据的成功写入不销账，避免转化率虚高",
         "检查点状态持久化到 checkpoint_session；重启/热重载后先恢复再展示",
         "checkpoint_event 记录 detected/shown/written_same_turn/written_cross_turn/expired/fallback",
@@ -142,8 +142,25 @@
         "新增工具入口同一 callId 幂等集成测试：重试不增加实体/审计",
         "复核 Cordis 组合根 timeZone → createRetrievalConfig 透传"
       ]
+    },
+    {
+      "id": "memory-checkpoint-refinement",
+      "name": "检查点信号卫生、能力注入与召回地板",
+      "since": "7.4.20",
+      "subfeatures": [
+        "检查点只观察可见正文，排除 reasoning、OMB 注入/工具回显与 plugin/skill-catalog 消息",
+        "每个检查点只展示一次；删除同轮 12 步升级与跨轮“上一轮未记录”二次催促",
+        "会话首步与压缩后首次注入 OMB 能力卡：问题/过程/结论形状、工具顺序、四个 skill 名",
+        "明确自主记录/检索是插件设计时的长期授权，除非用户明确拒绝",
+        "销账双向比对：原文/锚点、完整用户消息主题覆盖 + 结论标记、具体英文/数字词 + 结论",
+        "手动检索最低相关度：0.55×最高分，第一名保留，不用低分条目凑 limit",
+        "T1 严格门收紧：无锚点至少 3 个内容切面，spanCoverage=0.6（8 个切面至少 5 个）",
+        "工具描述/报错明确 state 的 title/status/time、chain 的 title/group 放顶层与创建顺序",
+        "四篇 skill 描述改为主动触发；说明 DSH catalog 只有摘要，动手前先加载 skill",
+        "AGENTS.md 精简为注入友好的版本、命令、分层、18 条硬约束与发布闸门"
+      ]
     }
   ],
-  "version": "7.4.17"
+  "version": "7.4.20"
 }
 

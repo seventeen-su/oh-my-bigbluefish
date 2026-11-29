@@ -1,6 +1,6 @@
 {
   "name": "@omb/v7",
-  "version": "7.4.17",
+  "version": "7.4.20",
   "private": true,
   "type": "module",
   "description": "OMB v7 core: single PostgreSQL attribute store, two-stage retrieval, recall, consolidation.",
