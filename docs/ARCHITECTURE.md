@@ -1,6 +1,6 @@
 # OMB 当前架构
 
-本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.1。
+本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.2。
 
 ## 目标与边界
 
@@ -132,6 +132,10 @@ pnpm v7:build
 `pnpm v7:deploy --apply` 在复制完成后再读 profile 内的 `package.json`、`version-manifest.json` 与 `exports["./v7"]`，必须与本次构建的版本/代际一致且 bundle 存在，否则命令失败并列出期望值与实际值；不能只靠 smoke import（旧 bundle 也能 import 成功）。dry-run 仍会校验构建源自身的 package/version-manifest 一致性。
 
 数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–021。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。
+
+运维审计（outbox replay、后台 job-final-failure/job-recovered）与业务写入共用同一 hash chain：最终失败/恢复也在 `audit_log` 的 prev_hash→hash 链内，不再有裸 INSERT。
+
+
 
 
 
