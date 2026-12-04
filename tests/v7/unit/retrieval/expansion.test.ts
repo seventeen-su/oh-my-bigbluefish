@@ -102,6 +102,31 @@ describe('阶段二图扩展', () => {
     expect(store.summaryCalls.some(call => call.includes('mem_m'))).toBe(true)
   })
 
+  it('给定直接命中思维链当召回则不重复注入链成员；只命中成员时标注所属链', async () => {
+    const store = new FakeStore()
+    store.channelHits.fulltext = [hit('ch_c', 1, 0.9, 'fulltext'), hit('mem_x', 2, 0.8, 'fulltext')]
+    seedMemory(store, ['mem_x'], { title: '成员X' })
+    seedMemory(store, ['mem_m'], { title: '成员M' })
+    store.summariesById.set('ch_c', summary({ id: 'ch_c', kind: 'chain', title: '组标题' }))
+    store.entitiesById.set('ch_c', entity({ id: 'ch_c', kind: 'chain', title: '组标题', group: ['mem_x', 'mem_m'] }))
+    store.expansions = [expansion({ entityId: 'mem_m', fromId: 'ch_c', chainId: 'ch_c', hop: 1, relation: 'chain' })]
+
+    const suppressed = await makeEngine(store).recall({ query: 'needle', now: FIXED_NOW, expand: 'chain' })
+    expect(suppressed.hits.map(entry => entry.entityId)).toEqual(['ch_c'])
+    expect(suppressed.hits[0]?.chainSiblings).toEqual(['成员M', '成员X'])
+
+    // 链本身不参与 rank 时，成员保留并显式标注所属链。
+    const store2 = new FakeStore()
+    store2.channelHits.fulltext = [hit('mem_x', 1, 0.8, 'fulltext')]
+    seedMemory(store2, ['mem_x', 'mem_m'])
+    store2.summariesById.set('ch_c', summary({ id: 'ch_c', kind: 'chain', title: '组标题' }))
+    store2.entitiesById.set('ch_c', entity({ id: 'ch_c', kind: 'chain', title: '组标题', group: ['mem_x', 'mem_m'] }))
+    store2.expansions = [expansion({ entityId: 'mem_m', fromId: 'ch_c', chainId: 'ch_c', hop: 1, relation: 'chain' })]
+    const annotated = await makeEngine(store2).recall({ query: 'needle', now: FIXED_NOW, expand: 'chain' })
+    const x = annotated.hits.find(entry => entry.entityId === 'mem_x')
+    expect(x?.chainMemberships).toEqual([{ id: 'ch_c', title: '组标题' }])
+  })
+
   it('给定 expand=none 当召回则不执行阶段二图扩展', async () => {
     const store = new FakeStore()
     store.channelHits.fulltext = [hit('mem_a', 1, 0.5, 'fulltext')]

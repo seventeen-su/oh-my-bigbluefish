@@ -114,7 +114,8 @@ interface WriteState extends WriteBase {
 interface WriteChain extends WriteBase {
   readonly kind: 'chain'
   readonly title: string
-  readonly group: readonly string[]
+  /** 初始可以为空；成员变更用 patch.group，空数组表示清空。 */
+  readonly group?: readonly string[]
 }
 
 export type WriteEntityInput = WriteMemory | WriteState | WriteChain

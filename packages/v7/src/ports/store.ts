@@ -142,6 +142,62 @@ export interface WriteContext {
   readonly source?: string
 }
 
+/**
+ * T0 常驻层的画像/偏好一次性查询。
+ *
+ * 返回分好的两段，而不是让调用方再猜 `tags`：画像 (profile) 永远全局；偏好可以
+ * 全局（跨项目）或当前项目内。`limit` 是两段合计上限，适配器可以按段截断。
+ */
+export interface ResidentMemoryQuery {
+  readonly projectKey?: string
+  readonly limit: number
+}
+
+export interface ResidentMemorySnapshot {
+  readonly profile: readonly EntitySummary[]
+  readonly preferences: readonly EntitySummary[]
+}
+
+/** 画像链的直接成员索引；只给标题/状态，不把成员正文全量注入。 */
+export interface ProfileChainMember {
+  readonly id: string
+  readonly kind: EntityKind
+  readonly title?: string
+  readonly status?: StateStatus
+  readonly updatedAt: string
+}
+
+/** 画像链的 Sheet 预览：chain 上除保留属性外的每个属性都是一张表。 */
+export interface ProfileSheet {
+  readonly name: string
+  readonly preview: string
+}
+
+export interface ProfileChainOutline {
+  readonly id: string
+  readonly title: string
+  readonly owner: 'user' | 'workspace'
+  readonly key: string
+  readonly summary?: string
+  readonly sheets: readonly ProfileSheet[]
+  readonly members: readonly ProfileChainMember[]
+  readonly updatedAt: string
+}
+
+export interface ResidentProfileQuery {
+  /** 单用户本地绑定的稳定键；缺省由调用方给 default。 */
+  readonly userId: string
+  /** 当前工作区身份（workspaceId），不是 projectKey。 */
+  readonly workspaceKey?: string
+  /** 兼容旧调用方；没有 workspaceKey 时回退 projectKey。 */
+  readonly projectKey?: string
+}
+
+export interface ResidentProfileSnapshot {
+  readonly user?: ProfileChainOutline
+  readonly workspace?: ProfileChainOutline
+}
+
 export interface Store {
   write(input: NormalizedWrite, derived: DerivedWrite, options?: WriteOptions): Promise<WriteResult>
   get(id: string, options?: ReadOptions): Promise<Entity | undefined>
@@ -197,8 +253,23 @@ export interface Store {
    * 未实现时精排退化为摘要级先验（对所有候选一致，不产生截断偏差）。
    */
   priorFeatures?(ids: readonly string[], timeoutMs?: number): Promise<EntityPriorFeatures[]>
-  /** T0 偏好：全局、标签=偏好、未归档，按显著度排序。 */
+  /**
+   * 旧 T0 偏好查询：全局、标签=偏好、未归档，按显著度排序。
+   * 保留给旧适配器/测试；新调用方优先 `residentMemories`（含画像与项目偏好）。
+   */
   preferenceSummaries?(limit: number): Promise<EntitySummary[]>
+  /** 旧 T0 画像/偏好读法（标签旁路，7.5.11 起只用于兼容旧 fake）。 */
+  residentMemories?(query: ResidentMemoryQuery): Promise<ResidentMemorySnapshot>
+  /**
+   * T0 画像链：按显式 binding 取用户画像链与当前工作区画像链。
+   * 只读链结构/摘要/成员标题，不注入成员正文；一条 SQL 取回两条链。
+   */
+  residentProfiles?(query: ResidentProfileQuery): Promise<ResidentProfileSnapshot>
+  /**
+   * T0 偏好索引：跨项目读取（不按 scope/project 硬过滤），按 pinned/salience/updated 取前 N；
+   * 偏好正文仍由 T1/T2 强相关门禁按需召回。
+   */
+  residentPreferences?(limit: number): Promise<EntitySummary[]>
   upsertEmbedding(entityId: string, model: string, dims: number, embedding: readonly number[]): Promise<void>
   /** 正文变化后先删旧向量，避免重建完成前检索到过期语义。 */
   deleteEmbedding(entityId: string): Promise<void>

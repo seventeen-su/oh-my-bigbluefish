@@ -25,7 +25,8 @@ export interface SeedSet {
 export interface ChainInfo {
   readonly chainId: string
   readonly title?: string
-  readonly members: ReadonlySet<string>
+  /** 递归补齐后的成员集合；图扩展阶段允许原地追加。 */
+  readonly members: Set<string>
 }
 
 export interface ExpansionOutcome {

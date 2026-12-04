@@ -237,6 +237,36 @@ export async function insertLinkDependencyEdges(
   await insertLinkEdgeRows(asAttributeQuery(client), rows)
 }
 
+/**
+ * 思维链嵌套边：source chain 依赖 target 成员。成员的内容/动态属性变化时，
+ * 链自身的动态属性（例如 profile summary 的 ref/statusRule）会被立即标记失效，
+ * 由同一个 EntityPatched outbox 事件触发 `omb.refresh`，而不是等周期兜底。
+ *
+ * 只记录显式 group 成员；空链没有边。每次 group 变更整体替换，避免移除的成员继续触发。
+ */
+export async function replaceChainDependencyEdges(
+  client: Parameters<typeof asAttributeQuery>[0],
+  chainId: string,
+  members: readonly string[],
+): Promise<void> {
+  const db = asAttributeQuery(client)
+  await db.query("delete from omb.dynamic_dependency where source_entity_id = $1 and origin = 'nest'", [chainId])
+  if (members.length === 0) return
+  const rows = members
+    .filter(memberId => memberId !== chainId)
+    .map(memberId => ({ target: memberId }))
+  if (rows.length === 0) return
+  await db.query(
+    `insert into omb.dynamic_dependency (
+       source_entity_id, source_attr_name, source_ordinal, target_entity_id, target_attr_name, origin, relation
+     )
+     select $1, '', 0, e->>'target', '', 'nest', ''
+     from jsonb_array_elements($2::jsonb) as e
+     on conflict do nothing`,
+    [chainId, jsonRecords(rows)],
+  )
+}
+
 /** unlink（link 软归档）时删除对应 link 依赖边。 */
 export async function deleteLinkDependencyEdges(
   client: Parameters<typeof asAttributeQuery>[0],
@@ -283,6 +313,13 @@ export async function rebuildDependencyEdges(
     .filter(reference => dynamicKeys.has(`${reference.sourceAttrName}#${reference.sourceOrdinal}`))
   await replaceReferenceDependencyEdges(client, entity.id, entity.kind, references)
   if (entity.kind === 'state_version') return
+  if (entity.kind === 'chain') {
+    const group = attributes.find(attribute => attribute.name === 'group')?.value
+    const members = group?.kind === 'static' && Array.isArray(group.value)
+      ? group.value.filter((member): member is string => typeof member === 'string')
+      : []
+    await replaceChainDependencyEdges(client, entity.id, members)
+  }
   // 只补当前实体作为 source 的边：别的实体的边在归档时没有被删，不能借机复活。
   const links = await db.query<LinkRow>(
     `select from_id, to_id, relation, directed from omb.link
