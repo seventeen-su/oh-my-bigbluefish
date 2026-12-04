@@ -39,13 +39,21 @@ export interface BoardQuery {
  */
 export interface ResidentBoardPairQuery {
   readonly projectKey?: string
+  readonly profileLimit?: number
   readonly preferenceLimit?: number
   readonly stateLimit?: number
+  /** 7.5.11 生产路径只读状态板；旧 fake/兼容路径默认仍读三块。 */
+  readonly stateOnly?: boolean
 }
 
-/** 两块看板的行；`state` 在调用方没有 projectKey 时为空（状态板只按项目读）。 */
+/**
+ * 常驻看板行：全局画像、全局偏好、当前项目偏好、当前项目状态。
+ * 旧读取器可以只返回 `preference`/`state`，缺省段按空处理。
+ */
 export interface ResidentBoardPair {
+  readonly profile?: readonly BoardItem[]
   readonly preference: readonly BoardItem[]
+  readonly projectPreference?: readonly BoardItem[]
   readonly state: readonly BoardItem[]
 }
 
@@ -150,23 +158,40 @@ export class ProjectionReadApi {
    * （消费方定义的窄端口，不必 import 本模块的完整类型）。
    */
   async readResidentBoards(query: ResidentBoardPairQuery = {}): Promise<ResidentBoardPair> {
+    const profileLimit = clamp(query.profileLimit ?? 3, 1, MAX_BOARD_LIMIT)
     const preferenceLimit = clamp(query.preferenceLimit ?? 5, 1, MAX_BOARD_LIMIT)
     const stateLimit = clamp(query.stateLimit ?? 5, 1, MAX_BOARD_LIMIT)
-    const preference = this.deps.boards.readBoard({
-      kind: 'preference',
-      scope: { kind: 'global' },
-      limit: preferenceLimit,
-    })
-    // 没有项目键就没有"当前项目状态"可读：不发第二条无谓查询。
-    const state = query.projectKey === undefined
+    const readState = (): Promise<readonly BoardItem[]> => query.projectKey === undefined
       ? Promise.resolve<readonly BoardItem[]>([])
       : this.deps.boards.readBoard({
           kind: 'state',
           scope: { kind: 'project', projectKey: query.projectKey },
           limit: stateLimit,
         })
-    const [preferenceItems, stateItems] = await Promise.all([preference, state])
-    return { preference: preferenceItems, state: stateItems }
+    // 生产路径（画像链/跨项目偏好已由 store 直读）只查状态板，避免 7.5.0 的画像旁路复活。
+    if (query.stateOnly === true) {
+      return { profile: [], preference: [], projectPreference: [], state: await readState() }
+    }
+    // 旧 fake/兼容路径：保留三块读取形状，供没有新 store 方法的单元测试/旧适配器。
+    const global = this.deps.boards.readBoard({
+      kind: 'preference',
+      scope: { kind: 'global' },
+      limit: Math.min(MAX_BOARD_LIMIT, profileLimit + preferenceLimit),
+    })
+    const projectPreference = query.projectKey === undefined
+      ? Promise.resolve<readonly BoardItem[]>([])
+      : this.deps.boards.readBoard({
+          kind: 'preference',
+          scope: { kind: 'project', projectKey: query.projectKey },
+          limit: preferenceLimit,
+        })
+    const [globalItems, projectPreferenceItems, stateItems] = await Promise.all([global, projectPreference, readState()])
+    return {
+      profile: globalItems.filter(item => item.kind === 'profile').slice(0, profileLimit),
+      preference: globalItems.filter(item => item.kind !== 'profile').slice(0, preferenceLimit),
+      projectPreference: projectPreferenceItems.filter(item => item.kind !== 'profile'),
+      state: stateItems,
+    }
   }
 
   /**

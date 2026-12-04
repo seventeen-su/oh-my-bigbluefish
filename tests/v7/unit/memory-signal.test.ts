@@ -16,9 +16,9 @@ describe('主动记忆信号识别', () => {
     expect(signals[0]?.text).toContain('不要在我电脑生产端做实验')
   })
 
-  it('识别第一人称环境事实', () => {
+  it('识别第一人称环境事实为用户画像，而不是项目事实', () => {
     expect(detectDurableSignals('我本机有 GitHub CLI，可以直接用 gh')[0]).toMatchObject({
-      kind: 'fact',
+      kind: 'profile',
       strength: 'strong',
     })
   })

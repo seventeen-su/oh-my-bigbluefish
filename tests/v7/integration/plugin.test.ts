@@ -738,7 +738,8 @@ describe('v7 plugin entry', () => {
     expect(sections).toBeDefined()
     const preferenceSection = sections?.find(section => section.name === 'preferences')
     const stateSection = sections?.find(section => section.name === 'states')
-    expect(preferenceSection).toMatchObject({ kept: true, source: 'read-model' })
+    // 7.5.11 偏好由 store 跨项目直读，不再走 preference_board 投影，所以来源是写模型。
+    expect(preferenceSection).toMatchObject({ kept: true, source: 'write-model' })
     expect(stateSection).toMatchObject({ kept: true, source: 'read-model' })
     expect(stateSection?.entityIds).toContain(stateId)
     expect(sections?.some(section => section.fallbackReason !== undefined)).toBe(false)
@@ -815,8 +816,7 @@ describe('v7 plugin entry', () => {
 
     const resident = host.provider?.({ agent: { session } }) ?? ''
     expect(resident).toContain('T0 回退偏好')
-    // 写模型回退才有 stats 段；这条断言同时证明回退真的发生。
-    expect(resident).toContain('库索引')
+    // 7.5.11 生产 T0 不再注入库索引；回退由 trace 的 source/fallbackReason 证明。
 
     interface StoredSection {
       name: string
@@ -2424,7 +2424,9 @@ describe('v7 plugin entry', () => {
     expect(t1Messages(otherSession).length).toBeGreaterThan(0)
 
     // compaction 后同一会话上下文不再明确：冷却清空，同轮可重新召回。
-    sessionEvent?.(
+    // 事件监听器返回 Promise 时会异步清 recall_cooldown；等它完成再进入下一步，
+    // 否则测试与真实宿主的异步事件时序竞争会随机看到旧冷却。
+    await sessionEvent?.(
       { id: sessionA.id, header: { cwd: PROJECT } },
       { type: 'compaction/start', seq: 1, data: { summary: `ENOENT ${path}` } },
     )

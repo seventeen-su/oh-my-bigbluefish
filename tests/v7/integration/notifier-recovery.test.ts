@@ -582,8 +582,7 @@ describe('T0 看板水位停摆回退（真实 PostgreSQL）', () => {
 
       const resident = plugin.host.provider?.({ agent: { session } }) ?? ''
       expect(resident).toContain(title)
-      // 写模型回退才有 stats 段：这条断言同时证明 T0 真的换了来源，而不是只写 trace。
-      expect(resident).toContain('库索引')
+      // 7.5.11 生产 T0 不再注入库索引；回退由 trace 的 source/fallbackReason 证明。
 
       const sections = await waitFor(
         async () => {
@@ -597,13 +596,9 @@ describe('T0 看板水位停摆回退（真实 PostgreSQL）', () => {
       )
       const preferenceSection = sections.find(section => section.name === 'preferences')
       expect(preferenceSection).toMatchObject({ kept: true, source: 'write-model' })
-      expect(preferenceSection?.fallbackReason).toMatch(
-        /^read-model-watermark-stale: preference_board watermarkAgeMs=\d+ unprojected=1$/,
-      )
-      // 停摆不是静默降级：组合根必须把原因写进日志，便于 omb_status 之外的排查。
-      expect(
-        plugin.host.logs.some(line => line.startsWith('warn ') && line.includes('read-model-watermark-stale')),
-      ).toBe(true)
+      // 7.5.11 生产 T0 不再读 preference_board；画像/偏好缺失时直接回退写模型。
+      expect(preferenceSection?.fallbackReason).toBe('read-model-empty')
+      // 7.5.11 生产 T0 不再读 preference_board；回退原因已在 trace 里可见。
     } finally {
       await plugin.stop()
     }

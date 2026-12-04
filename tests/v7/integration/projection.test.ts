@@ -292,7 +292,7 @@ describe('投影 worker / boards（真实 PostgreSQL）', () => {
     expect(await countRows('preference_board')).toBe(1)
   })
 
-  it('给定非偏好/项目偏好记忆当投影则看板为空，归档后已有行被清理', async () => {
+  it('给定非偏好/项目偏好记忆当投影则普通记忆为空、项目偏好进项目板，归档后已有行被清理', async () => {
     const plain = await create(memory('普通记忆', { body: '没有偏好标签' }))
     const projectPreference = await create({
       kind: 'memory',
@@ -308,7 +308,10 @@ describe('投影 worker / boards（真实 PostgreSQL）', () => {
     }
     await expect(worker.tick()).resolves.toMatchObject({ claimed: 2, projected: 2 })
     expect(await boardRows('preference', GLOBAL)).toEqual([])
-    expect(await countRows('preference_board')).toBe(0)
+    const projectRows = await boardRows('preference', { kind: 'project', projectKey: 'D:/proj/x' })
+    expect(projectRows.map(item => item.entityId)).toEqual([projectPreference.id])
+    expect(projectRows[0]).toMatchObject({ kind: 'preference', projectKey: 'D:/proj/x' })
+    expect(await countRows('preference_board')).toBe(1)
     expect((await tasks.watermark('preference_board'))?.watermark).toBeDefined()
 
     const archived = await createPreference('偏好：会被归档', '归档后不留残行')
@@ -321,7 +324,8 @@ describe('投影 worker / boards（真实 PostgreSQL）', () => {
     await expect(worker.tick()).resolves.toMatchObject({ claimed: 1, projected: 1 })
     // 归档后读模型不残留；任务仍标记 done（read-your-writes 判定用 done+revision）。
     expect(await boardRows('preference', GLOBAL)).toEqual([])
-    expect(await countRows('preference_board')).toBe(0)
+    // 项目偏好行仍在：归档只删除被归档实体自己的看板行。
+    expect(await countRows('preference_board')).toBe(1)
     expect(await dbTask(archived.id)).toMatchObject({ status: 'done', revision: String(archiveRevision) })
   })
 
@@ -707,7 +711,7 @@ describe('投影 worker / boards（真实 PostgreSQL）', () => {
     expect(await tasks.claim({ projection: 'preference_board', limit: 25, leaseMs: 5_000 })).toHaveLength(5)
   })
 
-  it('给定大量看板行当 EXPLAIN 偏好读看板则使用 preference_board_scope 索引', async () => {
+  it('给定大量看板行当 EXPLAIN 偏好读看板则使用偏好索引而不是全表扫描', async () => {
     await db.query(`
       insert into omb.entity (id, kind, revision)
       select 'mem_bulk_' || g, 'memory', 1 from generate_series(1, 3000) g
@@ -724,7 +728,11 @@ describe('投影 worker / boards（真实 PostgreSQL）', () => {
       ['global', 20],
     )
     const nodes = collectPlanNodes(explained.rows[0]?.['QUERY PLAN'])
-    expect(nodes.some(node => node.index === 'preference_board_scope')).toBe(true)
+    expect(nodes.some(node => (
+      node.index === 'preference_board_global_order'
+      || node.index === 'preference_board_resident'
+      || node.index === 'preference_board_scope'
+    ))).toBe(true)
     expect(nodes.some(node => node.node === 'Seq Scan' && node.relation === 'preference_board')).toBe(false)
     expect(await boardRows('preference', GLOBAL, 20)).toHaveLength(20)
   })

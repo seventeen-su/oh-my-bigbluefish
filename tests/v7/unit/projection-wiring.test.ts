@@ -65,8 +65,8 @@ describe('投影注册：writer 入队谓词（纯函数）', () => {
     expect(boardProjectionsFor(entityOf({ attributes: [attr('tags', ['工作'])] }))).toEqual([])
   })
 
-  it('给定项目内偏好记忆当判定则不进入全局偏好看板', () => {
-    expect(boardProjectionsFor(entityOf({ attributes: [PROJECT_SCOPE, attr('tags', ['偏好'])] }))).toEqual([])
+  it('给定项目内偏好记忆当判定则进入项目偏好板（不再丢弃项目偏好）', () => {
+    expect(boardProjectionsFor(entityOf({ attributes: [PROJECT_SCOPE, attr('tags', ['偏好'])] }))).toEqual(['preference_board'])
   })
 
   it('给定归档或历史版本当判定则两个看板都不需要投影', () => {

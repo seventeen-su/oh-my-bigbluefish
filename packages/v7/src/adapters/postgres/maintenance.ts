@@ -169,6 +169,8 @@ export class PostgresMaintenance implements MaintenanceQueries {
             and v.lifecycle = 'active' and e.pinned = false
             and not (v.attrs @> '{"tags":["偏好"]}'::jsonb)
             and coalesce(v.attrs->>'标签', '') <> '偏好'
+            and not (v.attrs @> '{"tags":["画像"]}'::jsonb)
+            and coalesce(v.attrs->>'标签', '') <> '画像'
        ), scored as (
          select entity_id, category, pinned, updated_at, revision,
                 (0.45 * exp(-extract(epoch from (now() - updated_at)) / 86400.0 / 30.0)

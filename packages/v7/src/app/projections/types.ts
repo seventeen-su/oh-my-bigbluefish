@@ -30,6 +30,12 @@ export type ProjectionName = (typeof PROJECTION_NAMES)[number]
  */
 export type BoardKind = 'preference' | 'state'
 
+/**
+ * 偏好板一行是画像还是偏好。画像只允许 global；偏好允许 global（跨项目）或
+ * project（项目内），由 `BoardItem.projectKey` 区分。
+ */
+export type ResidentMemoryKind = 'profile' | 'preference'
+
 const BOARD_PROJECTIONS: Readonly<Record<BoardKind, ProjectionName>> = {
   preference: 'preference_board',
   state: 'state_board',
@@ -113,8 +119,13 @@ export interface BoardItem {
   readonly title?: string
   readonly summary?: string
   readonly salience?: number
+  /** preference 板：profile=用户画像；preference=行为偏好。state 板缺省。 */
+  readonly kind?: ResidentMemoryKind
   readonly status?: StateStatus
+  /** preference 板：项目偏好的归属项目；全局画像/偏好缺省。 */
   readonly projectKey?: string
+  /** 全局偏好的适用项目白名单；旧行缺省 = 跨项目。 */
+  readonly appliesTo?: readonly string[]
   readonly eventTime?: string
   /**
    * 状态机的任务收敛键（`attrs.taskId`，其次 `attrs.goalId`）。

@@ -332,10 +332,10 @@ export interface ShadowBoardQuery {
 }
 
 /** 逐字段比较的列；`updatedAt` 故意不参与比较（见 `compareBoardShadow` 注释）。 */
-type OptionalBoardField = 'title' | 'summary' | 'status' | 'projectKey' | 'eventTime'
+type OptionalBoardField = 'title' | 'summary' | 'status' | 'projectKey' | 'eventTime' | 'kind'
 type BoardField = OptionalBoardField | 'revision' | 'salience'
 
-const PREFERENCE_FIELDS: readonly BoardField[] = ['title', 'summary', 'salience', 'revision']
+const PREFERENCE_FIELDS: readonly BoardField[] = ['kind', 'title', 'summary', 'salience', 'revision']
 const STATE_FIELDS: readonly BoardField[] = ['title', 'status', 'projectKey', 'eventTime', 'revision']
 
 function fieldValue(item: BoardItem, field: BoardField): string | number | null {

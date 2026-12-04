@@ -1120,7 +1120,7 @@ describe('OMB v7.x schema expand 与回填（真实 PostgreSQL）', () => {
 
   it('给定已有数据当回填两次则看板/统计按语义回填且第二次 changed=0、摘要一致', () => {
     // 批大小 1：行数 > 1 的投影必须分多批（有界），不能一次全表写。
-    expect(seededBackfillFirst.projections.preference_board).toMatchObject({ fetched: 2, changed: 2, batches: 2, pruned: 0 })
+    expect(seededBackfillFirst.projections.preference_board).toMatchObject({ fetched: 3, changed: 3, batches: 3, pruned: 0 })
     expect(seededBackfillFirst.projections.state_board).toMatchObject({ fetched: 2, changed: 2, batches: 2, pruned: 0 })
     expect(seededBackfillFirst.projections.adoption_stat).toMatchObject({ fetched: 4, changed: 4, batches: 4 })
     expect(seededBackfillFirst.projections.co_recall_pair).toMatchObject({ fetched: 4, changed: 3, batches: 4 })
@@ -1131,7 +1131,7 @@ describe('OMB v7.x schema expand 与回填（真实 PostgreSQL）', () => {
       co_recall_pair: 1,
       similar_cache: 1,
     })
-    expect(seededBackfillFirst.totalChanged).toBe(16)
+    expect(seededBackfillFirst.totalChanged).toBe(17)
 
     expect(seededBackfillSecond.projections.preference_board.changed).toBe(0)
     expect(seededBackfillSecond.projections.state_board.changed).toBe(0)
@@ -1140,14 +1140,14 @@ describe('OMB v7.x schema expand 与回填（真实 PostgreSQL）', () => {
     expect(seededBackfillSecond.totalChanged).toBe(0)
     expect(seededDigestSecond).toEqual(seededDigestFirst)
 
-    expect(seededDigestFirst.preference_board.rows).toBe(2)
+    expect(seededDigestFirst.preference_board.rows).toBe(3)
     expect(seededDigestFirst.state_board.rows).toBe(2)
     expect(seededDigestFirst.adoption_stat.rows).toBe(4)
     expect(seededDigestFirst.co_recall_pair.rows).toBe(3)
     expect(seededDigestFirst.similar_cache.rows).toBe(0)
   })
 
-  it('给定已有数据当回填则偏好/状态看板内容与源属性一致、归档与项目偏好被排除', async () => {
+  it('给定已有数据当回填则偏好/状态看板内容与源属性一致、归档被排除、项目偏好进项目板', async () => {
     const preferences = await client.query<{
       entity_id: string
       scope: string
@@ -1159,7 +1159,7 @@ describe('OMB v7.x schema expand 与回填（真实 PostgreSQL）', () => {
       `select entity_id, scope, title, summary, salience, revision::text
          from omb.preference_board order by entity_id`,
     )
-    expect(preferences.rows.map(row => row.entity_id)).toEqual([PREF_TAGS, PREF_LABEL])
+    expect(preferences.rows.map(row => row.entity_id)).toEqual([PREF_TAGS, PREF_LABEL, PREF_PROJECT])
     expect(preferences.rows[0]).toMatchObject({
       scope: 'global',
       title: '偏好：提交前先写测试',
@@ -1168,6 +1168,12 @@ describe('OMB v7.x schema expand 与回填（真实 PostgreSQL）', () => {
     })
     expect(Number(preferences.rows[0]?.salience)).toBeCloseTo(0.9, 5)
     expect(Number(preferences.rows[1]?.salience)).toBeCloseTo(0.55, 5)
+    expect(preferences.rows[2]).toMatchObject({
+      scope: 'project',
+      title: '项目内偏好（不应进全局看板）',
+      summary: '项目内偏好',
+      revision: '1',
+    })
 
     const states = await client.query<{
       entity_id: string
@@ -1229,9 +1235,9 @@ describe('OMB v7.x schema expand 与回填（真实 PostgreSQL）', () => {
     const archivedDigest = await digestAll(client)
 
     // 归档行不再被 fetch（源条件已不匹配），但看板里的旧行必须被 prune 掉。
-    expect(archivedBackfill.projections.preference_board).toMatchObject({ fetched: 1, changed: 0, pruned: 1 })
+    expect(archivedBackfill.projections.preference_board).toMatchObject({ fetched: 2, changed: 0, pruned: 1 })
     expect(archivedBackfill.totalChanged).toBe(1)
-    expect(archivedDigest.preference_board.rows).toBe(1)
+    expect(archivedDigest.preference_board.rows).toBe(2)
     expect(archivedDigest.state_board).toEqual(seededDigestSecond.state_board)
     expect(archivedDigest.adoption_stat).toEqual(seededDigestSecond.adoption_stat)
     expect(archivedDigest.co_recall_pair).toEqual(seededDigestSecond.co_recall_pair)
