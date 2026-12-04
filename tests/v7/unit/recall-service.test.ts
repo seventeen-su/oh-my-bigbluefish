@@ -122,11 +122,13 @@ describe('RecallService 场景选择', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.value).toContain('命中 2 条')
-    expect(result.value).toContain('过滤掉 2 条低分命中')
+    expect(result.value).toContain('过滤掉 2 条低相关命中')
+    expect(result.value).toContain('缺少绝对证据')
+    expect(result.value).toContain('低于 0.55×最高分')
     expect(result.value).not.toContain('命中 3. ')
   })
 
-  it('最高分本身很低时仍保留第一名，不返回空', async () => {
+  it('最高分很低且没有绝对证据时返回无强相关记忆，而不是保留弱命中', async () => {
     const engine = {
       async recall(request: RecallRequest): Promise<RecallResult> {
         return {
@@ -137,7 +139,7 @@ describe('RecallService 场景选择', () => {
           hits: [{
             entityId: 'mem_0001',
             kind: 'memory',
-            title: '唯一命中',
+            title: '弱命中',
             snippet: 'snippet',
             category: 'fact',
             scope: { kind: 'global' },
@@ -145,8 +147,8 @@ describe('RecallService 场景选择', () => {
             score: 0.01,
             fusedScore: 0.001,
             why: ['test'],
-            channels: ['fulltext'],
-            rawScores: { fulltext: 0.01 },
+            channels: ['vector'],
+            rawScores: { vector: 0.3 },
             chainSiblings: [],
             historyCount: 0,
             lifecycle: 'active',
@@ -164,6 +166,142 @@ describe('RecallService 场景选择', () => {
     )
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.value).toContain('唯一命中')
+    expect(result.value).toContain('无强相关记忆')
+    expect(result.value).toContain('空结果不等于库里没有')
+    expect(result.value).not.toContain('弱命中')
+  })
+
+  it('nonsense query 只有 0.52–0.57 向量和图扩展/结构通道时返回空反馈', async () => {
+    const hit = (entityId: string, vector: number, channels: RecallHit['channels'], raw: RecallHit['rawScores']): RecallHit => ({
+      entityId,
+      kind: 'memory',
+      title: entityId,
+      snippet: 'snippet',
+      category: 'fact',
+      scope: { kind: 'global' },
+      updatedAt: '2026-11-23T00:00:00.000Z',
+      score: 0.02,
+      fusedScore: 0.002,
+      why: ['test'],
+      channels,
+      rawScores: { vector, ...raw },
+      chainSiblings: [],
+      historyCount: 0,
+      lifecycle: 'active',
+    })
+    const engine = {
+      async recall(request: RecallRequest): Promise<RecallResult> {
+        return {
+          traceId: 'trc_nonsense',
+          configVersion: 'test',
+          scenario: request.scenario ?? 'manual',
+          query: request.query,
+          hits: [
+            hit('mem_a', 0.521, ['vector', 'time', 'state_board'], { time: 0.81, state_board: 0.98 }),
+            hit('mem_b', 0.556, ['vector', 'links'], { links: 0.28 }),
+            hit('mem_c', 0.572, ['vector'], {}),
+          ],
+          channelErrors: [],
+          channels: [],
+          expansion: { seeds: 3, expanded: 2, chains: 0 },
+          warnings: [],
+        }
+      },
+    } as unknown as RecallEngine
+    const result = await new RecallService(engine, undefined, undefined, {
+      manualScoreFloor: 0.55,
+      manualVectorStrongFloor: 0.6,
+      manualVectorConsensusFloor: 0.52,
+    }).recall(
+      { query: 'xyzzy_nonexistent_topic_7f3a9' },
+      { sessionId: 'session-1', cwd: '/workspace', projectKey: '/workspace' },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value).toContain('无强相关记忆')
+    expect(result.value).not.toContain('mem_a')
+    expect(result.value).not.toContain('mem_c')
+  })
+
+  it('显式“当前状态”查询保留 state_board 结构命中', async () => {
+    const engine = {
+      async recall(request: RecallRequest): Promise<RecallResult> {
+        return {
+          traceId: 'trc_state_query',
+          configVersion: 'test',
+          scenario: request.scenario ?? 'manual',
+          query: request.query,
+          hits: [{
+            entityId: 'st_current',
+            kind: 'state',
+            title: '当前项目状态',
+            snippet: '进行中',
+            status: 'in_progress',
+            scope: { kind: 'project', projectKey: '/workspace' },
+            updatedAt: '2026-11-23T00:00:00.000Z',
+            score: 0.02,
+            fusedScore: 0.002,
+            why: ['test'],
+            channels: ['state_board'],
+            rawScores: { state_board: 0.98 },
+            chainSiblings: [],
+            historyCount: 0,
+            lifecycle: 'active',
+          }],
+          channelErrors: [],
+          channels: [],
+          expansion: { seeds: 1, expanded: 0, chains: 0 },
+          warnings: [],
+        }
+      },
+    } as unknown as RecallEngine
+    const result = await new RecallService(engine).recall(
+      { query: '当前项目状态' },
+      { sessionId: 'session-1', cwd: '/workspace', projectKey: '/workspace' },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value).toContain('当前项目状态')
+  })
+
+  it('单独的强向量仍可作为手动召回证据', async () => {
+    const engine = {
+      async recall(request: RecallRequest): Promise<RecallResult> {
+        return {
+          traceId: 'trc_strong_vector',
+          configVersion: 'test',
+          scenario: request.scenario ?? 'manual',
+          query: request.query,
+          hits: [{
+            entityId: 'mem_strong',
+            kind: 'memory',
+            title: '强向量命中',
+            snippet: 'snippet',
+            category: 'fact',
+            scope: { kind: 'global' },
+            updatedAt: '2026-11-23T00:00:00.000Z',
+            score: 0.03,
+            fusedScore: 0.002,
+            why: ['test'],
+            channels: ['vector'],
+            rawScores: { vector: 0.61 },
+            chainSiblings: [],
+            historyCount: 0,
+            lifecycle: 'active',
+          }],
+          channelErrors: [],
+          channels: [],
+          expansion: { seeds: 1, expanded: 0, chains: 0 },
+          warnings: [],
+        }
+      },
+    } as unknown as RecallEngine
+    const result = await new RecallService(engine).recall(
+      { query: '强向量查询' },
+      { sessionId: 'session-1', cwd: '/workspace', projectKey: '/workspace' },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value).toContain('强向量命中')
   })
 })

@@ -181,6 +181,14 @@ export interface RetrievalConfig {
    * 与 T1 的多切面严格门不同，它只挡住“同项目/同词”的低分候选，不要求多通道共识。
    */
   readonly manualScoreFloor: number
+  /**
+   * 手动检索的强向量绝对下限：只命中向量、没有全文/锚点共识时，cosine 必须达到该值。
+   * 0.60 高于无关查询上界（0.4483）与真实校准中最低相关 top1（0.5645）之间，
+   * 宁可返回“无强相关记忆”，也不让 nonsense query 靠 0.52–0.57 的向量分混进来。
+   */
+  readonly manualVectorStrongFloor: number
+  /** 手动检索的向量共识下限：向量达到该值且有全文/锚点证据时才保留。 */
+  readonly manualVectorConsensusFloor: number
   /** 融合层相对/一致性门控（全局缺省；场景可覆盖）。 */
   readonly fusionGate: FusionGate
   /**
@@ -267,7 +275,7 @@ function priors(overrides: Partial<RerankPriors> = {}): RerankPriors {
  * 当前项目在做什么不该因为「只出现在 state_board 的第 7 条」被丢掉。
  */
 export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = Object.freeze({
-  version: 'v7-retrieval-5',
+  version: 'v7-retrieval-6',
   rrfK: 60,
   seedLimit: 8,
   channelLimit: 50,
@@ -285,6 +293,8 @@ export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = Object.freeze({
   }),
   fusedFloor: 0.0015,
   manualScoreFloor: 0.55,
+  manualVectorStrongFloor: 0.6,
+  manualVectorConsensusFloor: 0.52,
   fusionGate: DEFAULT_FUSION_GATE,
   strictRecall: DEFAULT_STRICT_RECALL,
   absoluteGate: DEFAULT_ABSOLUTE_GATE,
@@ -403,6 +413,8 @@ export interface RetrievalConfigOverrides {
   readonly channelFloors?: Partial<Record<RecallChannel, number>>
   readonly fusedFloor?: number
   readonly manualScoreFloor?: number
+  readonly manualVectorStrongFloor?: number
+  readonly manualVectorConsensusFloor?: number
   readonly fusionGate?: Partial<FusionGate>
   /** 严格自动召回切面门控参数；只覆盖显式字段。 */
   readonly strictRecall?: Partial<StrictRecallConfig>
@@ -517,6 +529,8 @@ export function createRetrievalConfig(overrides: RetrievalConfigOverrides = {}):
     },
     fusedFloor: overrides.fusedFloor ?? DEFAULT_RETRIEVAL_CONFIG.fusedFloor,
     manualScoreFloor: overrides.manualScoreFloor ?? DEFAULT_RETRIEVAL_CONFIG.manualScoreFloor,
+    manualVectorStrongFloor: overrides.manualVectorStrongFloor ?? DEFAULT_RETRIEVAL_CONFIG.manualVectorStrongFloor,
+    manualVectorConsensusFloor: overrides.manualVectorConsensusFloor ?? DEFAULT_RETRIEVAL_CONFIG.manualVectorConsensusFloor,
     fusionGate,
     strictRecall: {
       ...DEFAULT_RETRIEVAL_CONFIG.strictRecall,

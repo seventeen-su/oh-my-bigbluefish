@@ -43,12 +43,20 @@ function lifecycleNote(hit: RecallHit): string | undefined {
 }
 
 function formatHit(index: number, hit: RecallResult['hits'][number]): string {
-  const label = [hit.category, hit.status].filter(value => value !== undefined).join('/')
+  const labels = [hit.kind === 'chain' ? 'chain' : undefined, hit.category, hit.status]
+    .filter((value): value is string => value !== undefined)
+  const label = labels.join('/')
   const head = hit.title !== undefined && hit.title.length > 0 ? hit.title : hit.snippet
   const lines = [`${index + 1}. ${label.length > 0 ? `[${label}] ` : ''}${head}（${hit.entityId}）`]
   if (hit.snippet.length > 0 && hit.snippet !== head) lines.push(`   ${hit.snippet}`)
   lines.push(`   通道：${hit.channels.join(', ')}；分数：${hit.score.toFixed(3)}`)
   if (hit.why.length > 0) lines.push(`   依据：${hit.why.slice(0, 4).join('；')}`)
+  if (hit.chainMemberships !== undefined && hit.chainMemberships.length > 0) {
+    lines.push(`   所属链：${hit.chainMemberships.map(chain => `${chain.title ?? chain.id}（${chain.id}）`).join('、')}`)
+  }
+  if (hit.sheets !== undefined && hit.sheets.length > 0) {
+    lines.push(`   Sheet：${hit.sheets.slice(0, 3).map(sheet => `${sheet.name}=${sheet.preview}`).join('；')}`)
+  }
   if (hit.chainSiblings.length > 0) lines.push(`   同组：${hit.chainSiblings.join('、')}`)
   if (hit.historyCount > 0) lines.push(`   历史：${hit.historyCount} 个版本`)
   const note = lifecycleNote(hit)
@@ -60,7 +68,10 @@ export function formatRecall(result: RecallResult, extraWarnings: readonly strin
   if (result.hits.length === 0) {
     const reason = result.emptyReason
     const channels = result.channels.map(channel => `${channel.channel}:${channel.status}`).join(', ')
-    return `未命中（trace ${result.traceId}）：${reason?.message ?? '没有通过门控的结果'}；通道=${channels}`
+    return [
+      `无强相关记忆（trace ${result.traceId}）：${reason?.message ?? '没有通过门控的结果'}；通道=${channels}`,
+      '可尝试：换具体名词/路径/错误码；用 scope 缩小；查历史加 includeSuperseded/timeFrom/timeTo。空结果不等于库里没有。',
+    ].join('\n')
   }
   const header = `命中 ${result.hits.length} 条（trace ${result.traceId}，场景 ${result.scenario}，扩展种子 ${result.expansion.seeds}）`
   const body = result.hits.map((hit, index) => formatHit(index, hit)).join('\n')
@@ -85,40 +96,104 @@ export function recallScenarioForQuery(query: string): RecallScenario {
   return LAST_TIME_QUERY.test(query) ? 'last-time' : 'manual'
 }
 
+function clampUnit(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback
+}
+
 export class RecallService {
   private readonly manualScoreFloor: number
+  private readonly manualVectorStrongFloor: number
+  private readonly manualVectorConsensusFloor: number
 
   constructor(
     private readonly engine: RecallEngine,
     private readonly dynamic?: DynamicService,
     private readonly onRecall?: (injection: RecallInjection) => void,
-    options: { readonly manualScoreFloor?: number } = {},
+    options: {
+      readonly manualScoreFloor?: number
+      readonly manualVectorStrongFloor?: number
+      readonly manualVectorConsensusFloor?: number
+    } = {},
   ) {
-    const floor = options.manualScoreFloor
-    this.manualScoreFloor = typeof floor === 'number' && Number.isFinite(floor)
-      ? Math.max(0, Math.min(1, floor))
-      : 0.55
+    this.manualScoreFloor = clampUnit(options.manualScoreFloor, 0.55)
+    this.manualVectorStrongFloor = clampUnit(options.manualVectorStrongFloor, 0.6)
+    this.manualVectorConsensusFloor = clampUnit(options.manualVectorConsensusFloor, 0.52)
   }
 
   /**
-   * 手动检索最低相关度：只保留与本轮最高分相差不超过阈值的命中。
+   * 手动检索的**绝对**证据门：T2 比 T1 宽松，但不等于“任何低分候选都算命中”。
    *
-   * T2 不需要 T1 的多切面严格门，但也不能把“同项目/同词”的低分候选撑满 limit。
-   * 保留第一名，避免一个查询只有一条绝对相关时反而返回空。
+   * 只有下列之一才算强相关：
+   * - 全文/触发/连续单字等词法证据（与绝对相关性门控同一量纲）；
+   * - 向量 cosine 达到手动强下限（单独向量 0.60，避开无关查询的 0.52–0.57 带）；
+   * - 向量达到共识下限且同时有词法通道命中；
+   * - 显式 status/time 结构查询命中对应结构通道。
+   *
+   * 图扩展命中本身不提供语义证据：只有同批存在直接强命中时才保留，避免从一个弱种子
+   * 扩出一串无关邻居。
    */
-  private applyManualFloor(result: RecallResult): RecallResult {
-    if (result.hits.length <= 1 || this.manualScoreFloor <= 0) return result
-    const top = result.hits[0]?.score ?? 0
-    if (!Number.isFinite(top) || top <= 0) return result
-    const floor = top * this.manualScoreFloor
-    const hits = result.hits.filter((hit, index) => index === 0 || hit.score >= floor)
-    if (hits.length === result.hits.length) return result
+  private hasDirectManualEvidence(hit: RecallResult['hits'][number], input: RecallToolInput): boolean {
+    const raw = hit.rawScores
+    const fulltext = raw.fulltext ?? 0
+    const vector = raw.vector ?? 0
+    const trigger = raw.trigger ?? 0
+    const singleChar = raw.single_char ?? 0
+    const lexicalStrong = fulltext >= 0.025 || trigger >= 0.9 || singleChar >= 0.99
+    if (lexicalStrong) return true
+    if (vector >= this.manualVectorStrongFloor) return true
+    const lexicalAny = fulltext > 0 || trigger > 0 || singleChar > 0
+    if (lexicalAny && vector >= this.manualVectorConsensusFloor) return true
+    const statusIntent = (input.status !== undefined && input.status.length > 0)
+      || /(?:当前|进行中|阻塞|等待|状态|进度|做到哪)/u.test(input.query)
+    const timeIntent = input.timeFrom !== undefined || input.timeTo !== undefined
+      || /(?:上次|之前|以前|原来|昨天|今天|前天|最近|last|previous|before)/iu.test(input.query)
+    if (statusIntent && (raw.state_board ?? 0) >= 0.45) return true
+    if (timeIntent && (raw.time ?? 0) >= 0.2) return true
+    return false
+  }
+
+  /**
+   * 手动检索结果过滤：先绝对证据，再相对最高分地板。
+   *
+   * 绝对证据挡住“nonsense query 靠 0.52 向量分 + 时间/状态/链接通道混进来”；
+   * 相对地板继续挡“同项目/同词但明显弱于第一名”的候选。全部被过滤时返回
+   * `weak-relevance` 空原因，由 formatRecall 给出“无强相关记忆”的空反馈。
+   */
+  private applyManualFloor(result: RecallResult, input: RecallToolInput): RecallResult {
+    if (result.hits.length === 0) return result
+    const direct = result.hits.map(hit => this.hasDirectManualEvidence(hit, input))
+    const hasDirect = direct.some(Boolean)
+    const evidenced = result.hits.filter((hit, index) => (
+      direct[index] === true || (hasDirect && (hit.rawScores.links ?? 0) > 0)
+    ))
+    const top = evidenced[0]?.score ?? 0
+    const relative = this.manualScoreFloor <= 0 || !Number.isFinite(top) || top <= 0
+      ? evidenced
+      : evidenced.filter((hit, index) => index === 0 || hit.score >= top * this.manualScoreFloor)
+    const filteredLowEvidence = result.hits.length - evidenced.length
+    const filteredRelative = evidenced.length - relative.length
+    if (relative.length === 0) {
+      const filtered = result.hits.length
+      return {
+        ...result,
+        hits: [],
+        emptyReason: {
+          code: 'weak-relevance',
+          message: `没有强相关证据；已过滤 ${filtered} 条低相关候选（需要全文/锚点/强向量证据）`,
+          details: { filtered, strong: 0 },
+        },
+      }
+    }
+    if (filteredLowEvidence === 0 && filteredRelative === 0) return result
+    const reasons: string[] = []
+    if (filteredLowEvidence > 0) reasons.push(`${filteredLowEvidence} 条缺少绝对证据`)
+    if (filteredRelative > 0) reasons.push(`${filteredRelative} 条低于 ${this.manualScoreFloor.toFixed(2)}×最高分`)
     return {
       ...result,
-      hits,
+      hits: relative,
       warnings: [
         ...result.warnings,
-        `手动检索按最低相关度过滤掉 ${result.hits.length - hits.length} 条低分命中（阈值 ${this.manualScoreFloor.toFixed(2)}×最高分）`,
+        `手动检索过滤掉 ${filteredLowEvidence + filteredRelative} 条低相关命中（${reasons.join('，')}）`,
       ],
     }
   }
@@ -168,7 +243,7 @@ export class RecallService {
       injected: true,
     }
     try {
-      const result = this.applyManualFloor(await this.engine.recall(request))
+      const result = this.applyManualFloor(await this.engine.recall(request), input)
       const dependencyWarnings = new Set<string>()
       if (this.dynamic !== undefined && result.hits.length > 0) {
         await Promise.all(result.hits.slice(0, 5).map(async hit => {
