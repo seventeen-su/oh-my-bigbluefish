@@ -17,10 +17,11 @@ export const MEMORY_PROTOCOL_TEXT = `## 记忆协议（OMB，必须执行）
 OMB 是长期记忆；只说“我会记住”不算，必须调用工具成功。
 
 - 先判形状：问题、过程、结论都可写，不是只写事实；价值在“问题→过程→结论”能被接手。
-- 用户偏好/边界/决定/项目事实/纠正，以及你的根因/阶段结论/版本/链接/未决问题，都要写。
-- 状态机更新带 \`expectedRevision\`；旧结论用 \`omb_update\`/\`omb_link(supersedes)\`；字段与建链顺序见 omb-memory/omb-state。
+- 施工中先建链骨架（title；group 可空），边做边追加过程/歧路；不要最后才建链总结。
+- 画像 → \`omb_remember(kind=chain, profile=user|workspace)\`，链可初始为空；项目事实/决定不要塞画像。偏好 → \`memory(tags=["偏好"])\`，跨项目读取，不按 scope 隔离。
+- 状态机更新带 \`expectedRevision\`；旧结论用 \`omb_update\`/\`omb_link(supersedes)\`；链可嵌套链/多属性 Sheet，引用与嵌套是两套关系。
 - 自主记录/检索是长期授权，除非用户明确拒绝；子代理结果由父会话代写；Timeline 不是长期记忆。
-- 详细规则用 \`skill\` 加载 omb-memory/omb-recall/omb-state/omb-consolidate；catalog 摘要不够。`
+- \`omb_recall\` 空=无强相关记忆，不是库里没有；自动召回为空不注入。细节用 \`skill\` 加载 omb-memory/omb-recall/omb-state/omb-consolidate。`
 
 export interface MemoryProtocolHandle {
   readonly available: boolean
