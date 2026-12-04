@@ -128,7 +128,11 @@ export function apply(ctx: HostContextLike, rawConfig?: unknown): () => Promise<
     engine,
     dynamicService,
     injection => session.rememberPendingRecall(injection),
-    { manualScoreFloor: retrievalConfig.manualScoreFloor },
+    {
+      manualScoreFloor: retrievalConfig.manualScoreFloor,
+      manualVectorStrongFloor: retrievalConfig.manualVectorStrongFloor,
+      manualVectorConsensusFloor: retrievalConfig.manualVectorConsensusFloor,
+    },
   )
 
   const maintenance = new PostgresMaintenance(store.db)
