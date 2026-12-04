@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.4.20 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.5.11 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -1085,13 +1085,14 @@ function resolveJsonPath(document, path2) {
   return resolveJsonPointer(document, pointer);
 }
 
-// packages/v7/src/adapters/dynamic/ref-scan.ts
+// packages/v7/src/domain/code-ref.ts
 function scanCodeRefs(source) {
+  const masked = maskNonCode(source);
   const pattern = /(?:\bctx\s*\.\s*ref|\bref)\s*\(/g;
   const refs = [];
   const seen = /* @__PURE__ */ new Set();
   for (; ; ) {
-    const match = pattern.exec(source);
+    const match = pattern.exec(masked);
     if (match === null) break;
     const parsed = readCallArguments(source, pattern.lastIndex);
     if (parsed === void 0) continue;
@@ -1101,6 +1102,53 @@ function scanCodeRefs(source) {
     refs.push(parsed);
   }
   return refs;
+}
+function maskNonCode(source) {
+  const chars = source.split("");
+  let index = 0;
+  const blank = (from, to) => {
+    for (let at = from; at < to; at += 1) {
+      if (chars[at] !== "\n" && chars[at] !== "\r") chars[at] = " ";
+    }
+  };
+  while (index < source.length) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (char === "/" && next === "/") {
+      const end = source.indexOf("\n", index + 2);
+      const stop = end < 0 ? source.length : end;
+      blank(index, stop);
+      index = stop;
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      const end = source.indexOf("*/", index + 2);
+      const stop = end < 0 ? source.length : end + 2;
+      blank(index, stop);
+      index = stop;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      const quote = char;
+      let at = index + 1;
+      while (at < source.length) {
+        if (source[at] === "\\") {
+          at += 2;
+          continue;
+        }
+        if (source[at] === quote) {
+          at += 1;
+          break;
+        }
+        at += 1;
+      }
+      blank(index, at);
+      index = at;
+      continue;
+    }
+    index += 1;
+  }
+  return chars.join("");
 }
 function readCallArguments(source, start) {
   let index = skipWhitespace(source, start);
@@ -1885,7 +1933,7 @@ var DefaultDynamicResolver = class {
       perEntity[ref.attr ?? ""] = value === void 0 ? null : value;
       refs[ref.entityId] = perEntity;
     }
-    const input2 = { refs, attrs: {}, now: context.now };
+    const input2 = { refs, attrs: context.attrs ?? {}, now: context.now };
     const options = {};
     if (spec.timeoutMs !== void 0) options.timeoutMs = spec.timeoutMs;
     if (spec.memoryMb !== void 0) options.memoryMb = spec.memoryMb;
@@ -2098,6 +2146,64 @@ function isId(value) {
   return ID_PATTERN.test(value);
 }
 
+// packages/v7/src/domain/chain.ts
+var PROFILE_CHAIN_ROLE = "profile";
+var MAX_CHAIN_MEMBERS = 64;
+var MAX_CHAIN_DEPTH = 8;
+var CHAIN_META_ATTRIBUTES = /* @__PURE__ */ new Set([
+  "id",
+  "scope",
+  "title",
+  "group",
+  "chainRole",
+  "profileOwner",
+  "profileKey",
+  "summary"
+]);
+function staticString(value) {
+  const text2 = typeof value === "string" ? value.trim() : "";
+  return text2.length === 0 ? void 0 : text2;
+}
+function profileBindingOf(attrs) {
+  if (staticString(attrs["chainRole"]) !== PROFILE_CHAIN_ROLE) return void 0;
+  const owner = staticString(attrs["profileOwner"]);
+  if (owner !== "user" && owner !== "workspace") return void 0;
+  const key = staticString(attrs["profileKey"]);
+  return key === void 0 ? void 0 : { owner, key };
+}
+function chainSheetsOf(attrs, limit = 6) {
+  const sheets = [];
+  for (const [name, value] of Object.entries(attrs)) {
+    if (sheets.length >= limit) break;
+    if (CHAIN_META_ATTRIBUTES.has(name)) continue;
+    const preview = previewOf(value);
+    if (preview.length === 0) continue;
+    sheets.push({ name, preview });
+  }
+  return sheets;
+}
+function chainSummaryOf(attrs) {
+  const summary = staticString(attrs["summary"]);
+  if (summary !== void 0) return clip(summary, 240);
+  const body = staticString(attrs["body"]);
+  if (body !== void 0) return clip(body, 240);
+  return chainSheetsOf(attrs, 1)[0]?.preview;
+}
+function previewOf(value) {
+  if (typeof value === "string") return clip(value.replace(/\s+/g, " ").trim(), 120);
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value === null) return "";
+  const text2 = JSON.stringify(value);
+  return text2 === void 0 ? "" : clip(text2, 120);
+}
+function clip(value, limit) {
+  if (value.length <= limit) return value;
+  let end = limit;
+  const code = value.charCodeAt(end - 1);
+  if (code >= 55296 && code <= 56319) end -= 1;
+  return `${value.slice(0, end)}…`;
+}
+
 // packages/v7/src/domain/validation.ts
 var MAX_ATTRIBUTES = 128;
 var MAX_ATTRIBUTE_NAME = 120;
@@ -2130,14 +2236,15 @@ function normalizeTitle(input2) {
   return title;
 }
 function normalizeGroup(input2, selfId) {
-  if (!Array.isArray(input2) || input2.length === 0) return void 0;
+  if (!Array.isArray(input2)) return void 0;
+  if (input2.length > MAX_CHAIN_MEMBERS) return void 0;
   const unique = [];
   for (const item of input2) {
     if (typeof item !== "string" || !isId(item)) return void 0;
     if (item === selfId) return void 0;
     if (!unique.includes(item)) unique.push(item);
   }
-  return unique.length > 0 ? unique : void 0;
+  return unique;
 }
 function normalizeDynamicSpec(spec, path2, errors, depth = 0) {
   if (depth > 8) {
@@ -2343,7 +2450,7 @@ function requiredAttributes(input2, id) {
   return [
     ...base,
     { name: "title", value: input2.title },
-    { name: "group", value: input2.group }
+    { name: "group", value: input2.group ?? [] }
   ];
 }
 function validateScope(input2, errors) {
@@ -2357,6 +2464,40 @@ function validateScope(input2, errors) {
     return void 0;
   }
   return scope;
+}
+function validateProfileChain(input2, scope, errors) {
+  const attrs = input2.attrs ?? {};
+  const hasRole = attrs["chainRole"] !== void 0;
+  const hasOwner = attrs["profileOwner"] !== void 0;
+  const hasKey = attrs["profileKey"] !== void 0;
+  if (!hasRole) {
+    if (hasOwner || hasKey) errors.push(issue("attrs", "profileOwner/profileKey 只允许出现在 chainRole=profile 的画像链"));
+    return;
+  }
+  if (attrs["chainRole"] !== PROFILE_CHAIN_ROLE) {
+    errors.push(issue("attrs.chainRole", `目前只支持 ${PROFILE_CHAIN_ROLE}`));
+    return;
+  }
+  const owner = attrs["profileOwner"];
+  const key = attrs["profileKey"];
+  if (owner !== "user" && owner !== "workspace") {
+    errors.push(issue("attrs.profileOwner", "必须是 user 或 workspace"));
+    return;
+  }
+  if (typeof key !== "string" || key.trim().length === 0 || key.length > 1024) {
+    errors.push(issue("attrs.profileKey", "必须是非空、不超过 1024 字符的字符串"));
+    return;
+  }
+  if (profileBindingOf(attrs) === void 0) {
+    errors.push(issue("attrs", "画像链绑定必须是静态字符串"));
+    return;
+  }
+  if (owner === "user" && scope.kind !== "global") {
+    errors.push(issue("scope", "用户画像链必须使用 scope=global"));
+  }
+  if (owner === "workspace" && scope.kind !== "project") {
+    errors.push(issue("scope", "项目/工作区画像链必须使用 scope=project"));
+  }
 }
 function normalizeWrite(input2, generatedId) {
   const errors = [];
@@ -2384,8 +2525,8 @@ function normalizeWrite(input2, generatedId) {
   } else {
     title = normalizeTitle(input2.title);
     if (title === void 0) errors.push(issue("title", `必须是 1-${MAX_TITLE} 字符`));
-    group = normalizeGroup(input2.group, id);
-    if (group === void 0) errors.push(issue("group", "必须是非空、去重、合法的实体 id 列表，且不能包含自己"));
+    group = normalizeGroup(input2.group ?? [], id);
+    if (group === void 0) errors.push(issue("group", "必须是去重、合法的实体 id 列表（允许空数组），且不能包含自己"));
   }
   if (input2.confidence !== void 0 && (typeof input2.confidence !== "number" || input2.confidence < 0 || input2.confidence > 1)) {
     errors.push(issue("confidence", "必须在 0 到 1 之间"));
@@ -2443,6 +2584,7 @@ function normalizeWrite(input2, generatedId) {
     });
     nextOrdinal += 1;
   }
+  if (kind === "chain") validateProfileChain(input2, scope, errors);
   if (totalBytes > MAX_TOTAL_ATTRIBUTE_BYTES) errors.push(issue("attrs", `属性总量超过 ${MAX_TOTAL_ATTRIBUTE_BYTES} 字节`));
   if (kind === "memory" && nonEmpty === 0) errors.push(issue("attrs", "记忆至少需要一个非空可选属性"));
   if (errors.length > 0) return { ok: false, errors };
@@ -2532,9 +2674,8 @@ function deriveReferences(attributes) {
       return;
     }
     if (spec.kind === "code") {
-      for (const match of spec.source.matchAll(/\bref\s*\(\s*['"]([^'"]+)['"]\s*(?:,\s*['"]([^'"]+)['"])?\s*\)/g)) {
-        const id = match[1];
-        if (id !== void 0 && isId(id)) add(attr, id, match[2], "code");
+      for (const ref of scanCodeRefs(spec.source)) {
+        if (isId(ref.entityId)) add(attr, ref.entityId, ref.attr, "code");
       }
     }
   };
@@ -4137,7 +4278,7 @@ function attributeValue2(attributes, name) {
   if (attribute === void 0) return void 0;
   return attribute.value.kind === "static" ? attribute.value.value : attribute.value.cachedValue;
 }
-function previewOf(attributes, title) {
+function previewOf2(attributes, title) {
   const parts = [];
   if (title !== null) parts.push(title);
   for (const attribute of attributes) {
@@ -4205,7 +4346,7 @@ function buildViewValues(input2, _derived, options) {
   }
   const archivedAt = options.archivedAt !== void 0 ? options.archivedAt : autoArchivedAt(kind, attributes, options.now);
   const derivedText = deriveSearchText(attributes);
-  const preview = previewOf(attributes, title);
+  const preview = previewOf2(attributes, title);
   return {
     entityId: input2.id,
     kind,
@@ -4412,17 +4553,14 @@ async function replaceChainMembers(client, chainId, members2) {
   await insertChainMembers(client, chainId, members2);
 }
 async function assertChainMemberKinds(client, members2) {
+  if (members2.length === 0) return;
   const rows = await client.query(
-    "select id, kind from omb.entity where id = any($1::text[])",
+    "select id from omb.entity where id = any($1::text[])",
     [members2]
   );
-  const kinds = new Map(rows.rows.map((row) => [row.id, row.kind]));
+  const found = new Set(rows.rows.map((row) => row.id));
   for (const memberId of members2) {
-    const kind = kinds.get(memberId);
-    if (kind === void 0) throw new OmbFailure(notFound(`思维链成员不存在：${memberId}`));
-    if (kind !== "memory" && kind !== "state" && kind !== "state_version") {
-      throw new OmbFailure(conflict(`思维链成员必须是记忆、状态机或状态历史：${memberId}（${kind}）`));
-    }
+    if (!found.has(memberId)) throw new OmbFailure(notFound(`思维链成员不存在：${memberId}`));
   }
 }
 function asAttributeQuery(client) {
@@ -4681,6 +4819,22 @@ async function insertLinkDependencyEdges(client, link) {
   if (!link.directed) rows.push({ source: link.toId, target: link.fromId, relation: link.relation });
   await insertLinkEdgeRows(asAttributeQuery(client), rows);
 }
+async function replaceChainDependencyEdges(client, chainId, members2) {
+  const db = asAttributeQuery(client);
+  await db.query("delete from omb.dynamic_dependency where source_entity_id = $1 and origin = 'nest'", [chainId]);
+  if (members2.length === 0) return;
+  const rows = members2.filter((memberId) => memberId !== chainId).map((memberId) => ({ target: memberId }));
+  if (rows.length === 0) return;
+  await db.query(
+    `insert into omb.dynamic_dependency (
+       source_entity_id, source_attr_name, source_ordinal, target_entity_id, target_attr_name, origin, relation
+     )
+     select $1, '', 0, e->>'target', '', 'nest', ''
+     from jsonb_array_elements($2::jsonb) as e
+     on conflict do nothing`,
+    [chainId, jsonRecords2(rows)]
+  );
+}
 async function deleteLinkDependencyEdges(client, link) {
   const db = asAttributeQuery(client);
   const pairs = [[link.fromId, link.toId]];
@@ -4711,6 +4865,11 @@ async function rebuildDependencyEdges(client, entity, attributes) {
   const references = deriveReferences(attributes).filter((reference) => dynamicKeys.has(`${reference.sourceAttrName}#${reference.sourceOrdinal}`));
   await replaceReferenceDependencyEdges(client, entity.id, entity.kind, references);
   if (entity.kind === "state_version") return;
+  if (entity.kind === "chain") {
+    const group = attributes.find((attribute) => attribute.name === "group")?.value;
+    const members2 = group?.kind === "static" && Array.isArray(group.value) ? group.value.filter((member) => typeof member === "string") : [];
+    await replaceChainDependencyEdges(client, entity.id, members2);
+  }
   const links = await db.query(
     `select from_id, to_id, relation, directed from omb.link
      where archived_at is null and (from_id = $1 or to_id = $1)`,
@@ -5013,20 +5172,34 @@ var ProjectionReadApi = class {
    * （消费方定义的窄端口，不必 import 本模块的完整类型）。
    */
   async readResidentBoards(query = {}) {
+    const profileLimit = clamp(query.profileLimit ?? 3, 1, MAX_BOARD_LIMIT);
     const preferenceLimit = clamp(query.preferenceLimit ?? 5, 1, MAX_BOARD_LIMIT);
     const stateLimit = clamp(query.stateLimit ?? 5, 1, MAX_BOARD_LIMIT);
-    const preference = this.deps.boards.readBoard({
-      kind: "preference",
-      scope: { kind: "global" },
-      limit: preferenceLimit
-    });
-    const state = query.projectKey === void 0 ? Promise.resolve([]) : this.deps.boards.readBoard({
+    const readState = () => query.projectKey === void 0 ? Promise.resolve([]) : this.deps.boards.readBoard({
       kind: "state",
       scope: { kind: "project", projectKey: query.projectKey },
       limit: stateLimit
     });
-    const [preferenceItems, stateItems] = await Promise.all([preference, state]);
-    return { preference: preferenceItems, state: stateItems };
+    if (query.stateOnly === true) {
+      return { profile: [], preference: [], projectPreference: [], state: await readState() };
+    }
+    const global = this.deps.boards.readBoard({
+      kind: "preference",
+      scope: { kind: "global" },
+      limit: Math.min(MAX_BOARD_LIMIT, profileLimit + preferenceLimit)
+    });
+    const projectPreference = query.projectKey === void 0 ? Promise.resolve([]) : this.deps.boards.readBoard({
+      kind: "preference",
+      scope: { kind: "project", projectKey: query.projectKey },
+      limit: preferenceLimit
+    });
+    const [globalItems, projectPreferenceItems, stateItems] = await Promise.all([global, projectPreference, readState()]);
+    return {
+      profile: globalItems.filter((item) => item.kind === "profile").slice(0, profileLimit),
+      preference: globalItems.filter((item) => item.kind !== "profile").slice(0, preferenceLimit),
+      projectPreference: projectPreferenceItems.filter((item) => item.kind !== "profile"),
+      state: stateItems
+    };
   }
   /**
    * 只等 token，不读看板：供调用方在别处读、或只需要“投影是否追上”的判定。
@@ -5975,13 +6148,13 @@ var REGISTERED_PROJECTIONS = [
 ];
 var BOARD_STATUSES = ["in_progress", "blocked", "waiting"];
 var PREFERENCE_TAG = "偏好";
-var BOARD_RELEVANT_ATTRIBUTES = /* @__PURE__ */ new Set(["tags", "标签", "status", "title", "time"]);
+var BOARD_RELEVANT_ATTRIBUTES = /* @__PURE__ */ new Set(["tags", "标签", "appliesTo", "status", "title", "time"]);
 function boardProjectionsFor(entity, options = {}) {
   const archived = options.archived ?? isArchived(entity);
   if (!entity.isCurrent || archived || entity.lifecycle !== "active") return [];
   const projections = [];
   const scope = scopeOf(entity);
-  if (entity.kind === "memory" && scope.kind === "global" && hasPreferenceTag(entity)) {
+  if (entity.kind === "memory" && hasPreferenceTag(entity)) {
     projections.push(projectionOfBoard("preference"));
   }
   const status = statusOf(entity);
@@ -6091,9 +6264,20 @@ select status, revision::bigint as revision
  where entity_id = $1 and projection = $2
 `;
 var PREFERENCE_BOARD_READ_SQL = `
-select entity_id, title, summary, salience::real as salience, revision::bigint as revision, updated_at
+select entity_id, title, summary, salience::real as salience, kind, scope,
+       project_key, applies_to, revision::bigint as revision, updated_at
   from omb.preference_board
  where scope = $1
+ -- profile 的词序大于 preference；DESC 让画像段先出现，同时匹配 global_order 索引。
+ order by kind desc, salience desc, updated_at desc, entity_id asc
+ limit $2
+`;
+var PREFERENCE_BOARD_PROJECT_READ_SQL = `
+select entity_id, title, summary, salience::real as salience, kind, scope,
+       project_key, applies_to, revision::bigint as revision, updated_at
+  from omb.preference_board
+ where scope = 'project' and kind = 'preference'
+   and ${sameProjectClause("project_key", "$1")}
  order by salience desc, updated_at desc, entity_id asc
  limit $2
 `;
@@ -6126,45 +6310,80 @@ select board.projection,
   ) t on t.projection = board.projection
 `;
 var PREFERENCE_DERIVE_SQL = `
-select e.id as entity_id,
-       case when jsonb_typeof(t.value) = 'string' then t.value #>> '{}' end as title,
-       v.snippet as summary,
-       e.salience::real as salience,
-       null::text as status,
-       null::text as project_key,
-       null::timestamptz as event_time,
-       null::text as task_id,
-       e.revision::bigint as revision,
-       e.updated_at as updated_at
-  from omb.entity e
-  join lateral (
-    select a.value from omb.attribute a
-     where a.entity_id = e.id and a.name = 'scope'
-     order by a.ordinal limit 1
-  ) sc on true
-  left join lateral (
-    select a.value from omb.attribute a
-     where a.entity_id = e.id and a.name = 'title'
-     order by a.ordinal limit 1
-  ) t on true
-  left join omb.entity_view v on v.entity_id = e.id
- where e.kind = 'memory'
-   and e.archived_at is null and e.is_current and e.lifecycle = 'active'
-   and sc.value->>'kind' = 'global'
-   and (
-     exists (
-       select 1 from omb.attribute tg
-        where tg.entity_id = e.id and tg.name = 'tags'
-          and tg.value @> '["偏好"]'::jsonb
-     )
-     or exists (
-       select 1 from omb.attribute tg
-        where tg.entity_id = e.id and tg.name = '标签'
-          and jsonb_typeof(tg.value) = 'string' and tg.value #>> '{}' = '偏好'
-     )
-   )`;
+with candidate as (
+  select e.id as entity_id,
+         case when jsonb_typeof(t.value) = 'string' then t.value #>> '{}' end as title,
+         v.snippet as summary,
+         e.salience::real as salience,
+         sc.value as scope_value,
+         (
+           exists (
+             select 1 from omb.attribute tg
+              where tg.entity_id = e.id and tg.name = 'tags'
+                and tg.value @> '["画像"]'::jsonb
+           )
+           or exists (
+             select 1 from omb.attribute tg
+              where tg.entity_id = e.id and tg.name = '标签'
+                and jsonb_typeof(tg.value) = 'string' and tg.value #>> '{}' = '画像'
+           )
+         ) as is_profile,
+         (
+           exists (
+             select 1 from omb.attribute tg
+              where tg.entity_id = e.id and tg.name = 'tags'
+                and tg.value @> '["偏好"]'::jsonb
+           )
+           or exists (
+             select 1 from omb.attribute tg
+              where tg.entity_id = e.id and tg.name = '标签'
+                and jsonb_typeof(tg.value) = 'string' and tg.value #>> '{}' = '偏好'
+           )
+         ) as is_preference,
+         case
+           when jsonb_typeof(at.value) = 'array'
+             then array(select jsonb_array_elements_text(at.value))
+           else null
+         end as applies_to,
+         e.revision::bigint as revision,
+         e.updated_at as updated_at
+    from omb.entity e
+    join lateral (
+      select a.value from omb.attribute a
+       where a.entity_id = e.id and a.name = 'scope'
+       order by a.ordinal limit 1
+    ) sc on true
+    left join lateral (
+      select a.value from omb.attribute a
+       where a.entity_id = e.id and a.name = 'title'
+       order by a.ordinal limit 1
+    ) t on true
+    left join lateral (
+      select a.value from omb.attribute a
+       where a.entity_id = e.id and a.name = 'appliesTo'
+       order by a.ordinal limit 1
+    ) at on true
+    left join omb.entity_view v on v.entity_id = e.id
+   where e.kind = 'memory'
+     and e.archived_at is null and e.is_current and e.lifecycle = 'active'
+),
+qualified as (
+  select *
+    from candidate
+   where (scope_value->>'kind' = 'global' and (is_profile or is_preference))
+      or (scope_value->>'kind' = 'project' and is_preference and not is_profile)
+)
+select entity_id, title, summary, salience,
+       case when is_profile then 'profile' else 'preference' end as kind,
+       scope_value->>'kind' as scope,
+       case when scope_value->>'kind' = 'project' then scope_value->>'projectKey' end as project_key,
+       applies_to,
+       revision, updated_at
+  from qualified
+ where true`;
 var PREFERENCE_DERIVE_ORDER = `
- order by e.salience desc, e.updated_at desc, e.id asc`;
+ order by (case when is_profile then 0 else 1 end),
+          salience desc, updated_at desc, entity_id asc`;
 var STATE_DERIVE_SQL = `
 select e.id as entity_id,
        case when jsonb_typeof(t.value) = 'string' then t.value #>> '{}' end as title,
@@ -6231,18 +6450,24 @@ var STATE_DERIVE_ORDER = `
           (case when jsonb_typeof(tm.value) = 'string' then (tm.value #>> '{}')::timestamptz end) desc nulls last,
           e.id asc`;
 var PREFERENCE_BOARD_UPSERT_SQL = `
-insert into omb.preference_board as pb (entity_id, scope, title, summary, salience, revision, updated_at)
-values ($1, $2, $3, $4, $5, $6, $7)
+insert into omb.preference_board as pb
+  (entity_id, scope, project_key, kind, title, summary, salience, applies_to, revision, updated_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 on conflict (entity_id) do update
    set scope = excluded.scope,
+       project_key = excluded.project_key,
+       kind = excluded.kind,
        title = excluded.title,
        summary = excluded.summary,
        salience = excluded.salience,
+       applies_to = excluded.applies_to,
        revision = excluded.revision,
        updated_at = excluded.updated_at
- where (pb.scope, pb.title, pb.summary, pb.salience, pb.revision, pb.updated_at)
+ where (pb.scope, pb.project_key, pb.kind, pb.title, pb.summary, pb.salience,
+        pb.applies_to, pb.revision, pb.updated_at)
    is distinct from
-       (excluded.scope, excluded.title, excluded.summary, excluded.salience, excluded.revision, excluded.updated_at)
+       (excluded.scope, excluded.project_key, excluded.kind, excluded.title, excluded.summary,
+        excluded.salience, excluded.applies_to, excluded.revision, excluded.updated_at)
 `;
 var STATE_BOARD_UPSERT_SQL = `
 insert into omb.state_board as sb (entity_id, project_key, title, status, event_time, revision, updated_at)
@@ -6261,7 +6486,8 @@ on conflict (entity_id) do update
 var PREFERENCE_BOARD_DELETE_SQL = "delete from omb.preference_board where entity_id = $1";
 var STATE_BOARD_DELETE_SQL = "delete from omb.state_board where entity_id = $1";
 var PREFERENCE_BOARD_ROW_SQL = `
-select entity_id, title, summary, salience::real as salience, revision::bigint as revision, updated_at
+select entity_id, title, summary, salience::real as salience, kind, scope,
+       project_key, applies_to, revision::bigint as revision, updated_at
   from omb.preference_board
  where entity_id = $1
 `;
@@ -6459,10 +6685,13 @@ var PostgresBoardProjector = class {
       } else if (this.kind === "preference") {
         await client.query(PREFERENCE_BOARD_UPSERT_SQL, [
           row.entity_id,
-          "global",
+          row.scope ?? "global",
+          row.project_key,
+          row.kind ?? "preference",
           row.title,
           row.summary,
           Number(row.salience ?? 0.5),
+          row.applies_to ?? null,
           Number(row.revision),
           row.updated_at
         ]);
@@ -6492,8 +6721,7 @@ var PostgresBoardReader = class {
   async readBoard(query) {
     const limit = clampInt(query.limit, 1, MAX_BOARD_LIMIT2);
     if (query.kind === "preference") {
-      if (query.scope.kind !== "global") return [];
-      const rows2 = await this.db.query(PREFERENCE_BOARD_READ_SQL, ["global", limit]);
+      const rows2 = query.scope.kind === "global" ? await this.db.query(PREFERENCE_BOARD_READ_SQL, ["global", limit]) : await this.db.query(PREFERENCE_BOARD_PROJECT_READ_SQL, [query.scope.projectKey, limit]);
       return rows2.rows.map((row) => this.preferenceItem(row));
     }
     if (query.scope.kind !== "project") return [];
@@ -6510,12 +6738,12 @@ var PostgresBoardReader = class {
     return kind === "preference" ? this.preferenceItem(first) : this.stateItem(first);
   }
   async deriveFromWriteModel(query) {
-    if (query.kind === "preference" && query.scope.kind !== "global") return [];
     if (query.kind === "state" && query.scope.kind !== "project") return [];
     const derivation = boardDerivationSql(query.kind, {
       limit: query.limit,
+      scope: query.scope.kind,
       ...query.entityId !== void 0 ? { entityId: query.entityId } : {},
-      ...query.kind === "state" && query.scope.kind === "project" ? { projectKey: query.scope.projectKey } : {}
+      ...query.scope.kind === "project" ? { projectKey: query.scope.projectKey } : {}
     });
     const rows = await this.db.query(derivation.text, derivation.values);
     return rows.rows.map((row) => query.kind === "preference" ? this.preferenceItem(row) : this.stateItem(row));
@@ -6532,11 +6760,15 @@ var PostgresBoardReader = class {
     };
   }
   preferenceItem(row) {
+    const kind = row.kind === "profile" ? "profile" : "preference";
     return {
       entityId: row.entity_id,
       ...row.title === null ? {} : { title: row.title },
       ...row.summary === void 0 || row.summary === null ? {} : { summary: row.summary },
       ...row.salience === void 0 || row.salience === null ? {} : { salience: Number(row.salience) },
+      kind,
+      ...row.project_key === void 0 || row.project_key === null ? {} : { projectKey: row.project_key },
+      ...row.applies_to === void 0 || row.applies_to === null ? {} : { appliesTo: row.applies_to },
       revision: Number(row.revision),
       updatedAt: iso(row.updated_at)
     };
@@ -6574,11 +6806,18 @@ function boardDerivationSql(kind, filter) {
   const clauses = [];
   if (filter.entityId !== void 0) {
     values.push(filter.entityId);
-    clauses.push(`e.id = $${values.length}`);
+    clauses.push(`${kind === "preference" ? "entity_id" : "e.id"} = $${values.length}`);
   }
-  if (kind === "state" && filter.projectKey !== void 0) {
+  if (filter.scope !== void 0) {
+    values.push(filter.scope);
+    clauses.push(`${kind === "preference" ? `scope_value->>'kind'` : `sc.value->>'kind'`} = $${values.length}`);
+  }
+  if (filter.projectKey !== void 0) {
     values.push(filter.projectKey);
-    clauses.push(sameProjectClause(`sc.value->>'projectKey'`, `$${values.length}`));
+    clauses.push(sameProjectClause(
+      kind === "preference" ? `scope_value->>'projectKey'` : `sc.value->>'projectKey'`,
+      `$${values.length}`
+    ));
   }
   let text2 = kind === "preference" ? PREFERENCE_DERIVE_SQL : STATE_DERIVE_SQL;
   if (clauses.length > 0) text2 += `
@@ -7461,10 +7700,9 @@ async function rollbackAudit(client, auditId, actor, authorization) {
     if (current.kind === "chain") {
       const groupAttr = restored.find((attribute) => attribute.name === "group");
       const group = groupAttr?.value.kind === "static" && Array.isArray(groupAttr.value.value) ? groupAttr.value.value.filter((item) => typeof item === "string") : [];
-      if (group.length > 0) {
-        await assertChainMemberKinds(client, group);
-        await replaceChainMembers(client, entityId, group);
-      }
+      await assertChainMemberKinds(client, group);
+      await replaceChainMembers(client, entityId, group);
+      await replaceChainDependencyEdges(client, entityId, group);
     }
     const view = buildViewValues(normalized, derived2, {
       now: nowIso(),
@@ -7811,6 +8049,7 @@ var AttributeWriter = class {
     if (input2.kind === "chain" && input2.group !== void 0) {
       await assertChainMemberKinds(client, input2.group);
       await insertChainMembers(client, input2.id, input2.group);
+      await replaceChainDependencyEdges(client, input2.id, input2.group);
     }
     const { view } = buildViewFromRows(entityRow, persisted, now, archivedAt);
     await upsertView(client, view);
@@ -7883,6 +8122,7 @@ var AttributeWriter = class {
     if (input2.kind === "chain" && input2.group !== void 0) {
       await assertChainMemberKinds(client, input2.group);
       await replaceChainMembers(client, input2.id, input2.group);
+      await replaceChainDependencyEdges(client, input2.id, input2.group);
     }
     const archivedAt = autoArchivedAt(input2.kind, persisted, now);
     const updatedResult = await client.query(
@@ -8613,6 +8853,13 @@ function tagsOfAttrs(attrs) {
   }
   return [];
 }
+function appliesToOfAttrs(attrs) {
+  if (attrs === null) return void 0;
+  const value = attrs["appliesTo"];
+  if (!Array.isArray(value)) return void 0;
+  const items = value.filter((item) => typeof item === "string" && item.trim().length > 0);
+  return items.length === 0 ? void 0 : items;
+}
 function taskIdOfAttrs(attrs) {
   if (attrs === null) return void 0;
   for (const name of ["taskId", "goalId"]) {
@@ -8652,6 +8899,43 @@ function fulltextQueryTerms(tokens) {
   });
   const selected = candidates.sort((left, right) => right.priority - left.priority || right.term.length - left.term.length || left.index - right.index).slice(0, FULLTEXT_MAX_QUERY_TERMS);
   return selected.sort((left, right) => left.index - right.index).map((item) => item.term);
+}
+function profileOutlineOf(row) {
+  if (row.profile_owner !== "user" && row.profile_owner !== "workspace") return void 0;
+  const summary = chainSummaryOf(row.attrs);
+  return {
+    id: row.entity_id,
+    title: row.title ?? row.entity_id,
+    owner: row.profile_owner,
+    key: row.profile_key,
+    ...summary === void 0 ? {} : { summary },
+    sheets: chainSheetsOf(row.attrs),
+    members: profileMembersOf(row.members),
+    updatedAt: iso(row.updated_at)
+  };
+}
+function profileMembersOf(value) {
+  if (!Array.isArray(value)) return [];
+  const members2 = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const record2 = item;
+    const id = typeof record2["id"] === "string" ? record2["id"] : "";
+    const kind = record2["kind"];
+    const updatedAt = typeof record2["updatedAt"] === "string" ? record2["updatedAt"] : "";
+    if (id.length === 0 || updatedAt.length === 0) continue;
+    if (kind !== "memory" && kind !== "state" && kind !== "chain" && kind !== "state_version") continue;
+    const title = typeof record2["title"] === "string" && record2["title"].trim().length > 0 ? record2["title"] : void 0;
+    const status = typeof record2["status"] === "string" ? record2["status"] : void 0;
+    members2.push({
+      id,
+      kind,
+      ...title === void 0 ? {} : { title },
+      ...status === void 0 ? {} : { status },
+      updatedAt
+    });
+  }
+  return members2;
 }
 var PostgresStore = class {
   db;
@@ -8987,16 +9271,38 @@ var PostgresStore = class {
       );
       const chainRows = await this.searchQuery(
         options,
-        `with target_chains as (
-           select chain_id from omb.chain_member where member_id = any($1::text[])
-           union
-           select id from unnest($1::text[]) as id
+        `with recursive up (seed_id, chain_id, depth, path) as (
+           select seed::text, seed::text, 0, array[seed::text]
+           from unnest($1::text[]) as seed
+           union all
+           select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
+           from up
+           join omb.chain_member cm on cm.member_id = up.chain_id
+           where up.depth < $2 and not (cm.chain_id = any(up.path))
+         ),
+         roots as (
+           select up.seed_id, up.chain_id
+           from up
+           join omb.entity e on e.id = up.chain_id
+           where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'
+         ),
+         walk (seed_id, chain_id, member_id, depth, path) as (
+           select r.seed_id, r.chain_id, cm.member_id, 1, array[r.chain_id, cm.member_id]
+           from roots r
+           join omb.chain_member cm on cm.chain_id = r.chain_id
+           union all
+           select w.seed_id, w.chain_id, cm.member_id, w.depth + 1, w.path || cm.member_id
+           from walk w
+           join omb.chain_member cm on cm.chain_id = w.member_id
+           where w.depth < $2 and not (cm.member_id = any(w.path))
          )
-         select cm.chain_id, cm.member_id, cm.chain_id as seed_id, cm.position
-         from omb.chain_member cm
-         join target_chains tc on tc.chain_id = cm.chain_id
-         where not (cm.member_id = any($1::text[]))`,
-        [seeds],
+         select distinct on (member_id)
+                member_id, chain_id, seed_id, depth as position
+         from walk
+         where not (member_id = any($1::text[]))
+         order by member_id, depth asc, chain_id
+         limit 200`,
+        [seeds, MAX_CHAIN_DEPTH],
         startedAt
       );
       const byId = /* @__PURE__ */ new Map();
@@ -9047,17 +9353,21 @@ var PostgresStore = class {
     if (ids.length === 0) return [];
     const rows = await this.queryWithinOptional(
       timeoutMs,
-      `select cm.chain_id
-         from omb.chain_member cm
-         join omb.entity e on e.id = cm.chain_id
-        where cm.member_id = any($1::text[])
-          and e.archived_at is null and e.lifecycle = 'active'
-        union
-       select e.id
-         from unnest($1::text[]) as seed(id)
-         join omb.entity e on e.id = seed.id
-        where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'`,
-      [ids]
+      `with recursive up (seed_id, chain_id, depth, path) as (
+         select seed::text, seed::text, 0, array[seed::text]
+         from unnest($1::text[]) as seed
+         union all
+         select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
+         from up
+         join omb.chain_member cm on cm.member_id = up.chain_id
+         where up.depth < $2 and not (cm.chain_id = any(up.path))
+       )
+       select distinct up.chain_id
+       from up
+       join omb.entity e on e.id = up.chain_id
+       where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'
+       limit 200`,
+      [ids, MAX_CHAIN_DEPTH]
     );
     return rows.rows.map((row) => row.chain_id);
   }
@@ -9096,6 +9406,7 @@ var PostgresStore = class {
           ...iso(row.valid_to) !== void 0 ? { validTo: iso(row.valid_to) } : {},
           ...row.event_time === null ? {} : { eventTime: iso(row.event_time) },
           ...taskId === void 0 ? {} : { taskId },
+          ...row.kind === "chain" && chainSheetsOf(row.attrs).length > 0 ? { sheets: chainSheetsOf(row.attrs) } : {},
           updatedAt: iso(row.updated_at),
           historyCount: Number(row.history_count)
         };
@@ -9164,6 +9475,154 @@ var PostgresStore = class {
         ...row.category !== null ? { category: row.category } : {},
         ...row.status !== null ? { status: row.status } : {},
         scope: { kind: "global" },
+        snippet: row.snippet,
+        archived: false,
+        isCurrent: true,
+        lifecycle: "active",
+        ...row.event_time === null ? {} : { eventTime: iso(row.event_time) },
+        updatedAt: iso(row.updated_at),
+        historyCount: 0
+      }));
+    });
+  }
+  /**
+   * T0 画像/偏好：一次查询取回全局画像、跨项目偏好与当前项目偏好。
+   *
+   * 谓词与 `projection.ts` 的常驻板派生保持一致；项目偏好复用 legacy_keys 兼容匹配。
+   * 返回按 section 分好，调用方不再根据 tags 猜语义。
+   */
+  async residentMemories(query) {
+    return this.run(async () => {
+      const limit = Math.max(1, Math.min(40, Math.trunc(query.limit)));
+      const rows = await this.db.query(
+        `select v.*,
+                case
+                  when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
+                  else 'preference'
+                end as resident_kind
+           from omb.entity_view v
+           join omb.entity e on e.id = v.entity_id
+          where v.kind = 'memory'
+            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
+            and (
+              (v.scope = 'global' and (
+                v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像'
+                or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+              ))
+              or (v.scope = 'project' and ${sameProjectClause("v.project_key", "$1")} and (
+                v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+              ) and not (v.attrs @> '{"tags":["画像"]}'::jsonb or coalesce(v.attrs->>'标签', '') = '画像'))
+            )
+          order by (case
+                      when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 0
+                      else 1
+                    end),
+                   e.salience desc, v.updated_at desc, v.entity_id asc
+          limit $2`,
+        [query.projectKey ?? "", limit]
+      );
+      const profile = [];
+      const preferences = [];
+      for (const row of rows.rows) {
+        const tags = tagsOfAttrs(row.attrs);
+        const appliesTo = appliesToOfAttrs(row.attrs);
+        const summary = {
+          id: row.entity_id,
+          kind: row.kind,
+          ...row.title !== null ? { title: row.title } : {},
+          ...row.category !== null ? { category: row.category } : {},
+          ...row.status !== null ? { status: row.status } : {},
+          scope: row.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: row.project_key },
+          snippet: row.snippet,
+          archived: false,
+          isCurrent: true,
+          lifecycle: row.lifecycle,
+          ...row.event_time === null ? {} : { eventTime: iso(row.event_time) },
+          updatedAt: iso(row.updated_at),
+          historyCount: 0,
+          ...tags.length === 0 ? {} : { tags },
+          ...appliesTo === void 0 ? {} : { appliesTo }
+        };
+        if (row.resident_kind === "profile") profile.push(summary);
+        else preferences.push(summary);
+      }
+      return { profile, preferences };
+    });
+  }
+  /**
+   * T0 画像链：显式 chainRole/profileOwner/profileKey 绑定，一条 SQL 取用户链 + 当前工作区链，
+   * 成员只取直接子节点标题（详情留给 T2/expand）。项目链跨项目仍可被 T2 召回，但 T0 只注入
+   * 绑定当前工作区的那一条：会话开始时没有工程上下文，绑定比语义猜测更可靠。
+   */
+  async residentProfiles(query) {
+    return this.run(async () => {
+      const userId = query.userId.trim();
+      const workspaceKey = (query.workspaceKey ?? query.projectKey ?? "").trim();
+      if (userId.length === 0) return {};
+      const rows = await this.db.query(
+        `select v.*,
+                v.attrs->>'profileOwner' as profile_owner,
+                v.attrs->>'profileKey' as profile_key,
+                coalesce((
+                  select jsonb_agg(jsonb_build_object(
+                    'id', m.entity_id,
+                    'kind', m.kind,
+                    'title', m.title,
+                    'status', m.status,
+                    'updatedAt', m.updated_at
+                  ) order by cm.position, cm.member_id)
+                  from omb.chain_member cm
+                  join omb.entity_view m on m.entity_id = cm.member_id
+                   and m.archived_at is null and m.is_current
+                  where cm.chain_id = v.entity_id
+                ), '[]'::jsonb) as members
+           from omb.entity_view v
+          where v.kind = 'chain'
+            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
+            and v.attrs->>'chainRole' = 'profile'
+            and (
+              (v.attrs->>'profileOwner' = 'user' and v.attrs->>'profileKey' = $1)
+              or (v.attrs->>'profileOwner' = 'workspace' and v.attrs->>'profileKey' = $2)
+            )
+          order by (case when v.attrs->>'profileOwner' = 'user' then 0 else 1 end),
+                   v.updated_at desc, v.entity_id asc
+          limit 4`,
+        [userId, workspaceKey]
+      );
+      const snapshot = {};
+      for (const row of rows.rows) {
+        const outline = profileOutlineOf(row);
+        if (outline === void 0) continue;
+        if (outline.owner === "user" && snapshot.user !== void 0) continue;
+        if (outline.owner === "workspace" && snapshot.workspace !== void 0) continue;
+        if (outline.owner === "user") snapshot.user = outline;
+        else snapshot.workspace = outline;
+        if (snapshot.user !== void 0 && snapshot.workspace !== void 0) break;
+      }
+      return snapshot;
+    });
+  }
+  /** T0 偏好索引：全部跨项目（不按 scope/project 硬过滤），由 pinned/salience 排序兜底。 */
+  async residentPreferences(limit) {
+    return this.run(async () => {
+      const rows = await this.db.query(
+        `select v.*, 0 as history_count
+           from omb.entity_view v
+           join omb.entity e on e.id = v.entity_id
+          where v.kind = 'memory'
+            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
+            and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好')
+          order by e.pinned desc, e.salience desc, v.updated_at desc, v.entity_id asc
+          limit $1`,
+        [Math.max(1, Math.min(20, Math.trunc(limit)))]
+      );
+      return rows.rows.map((row) => ({
+        id: row.entity_id,
+        kind: row.kind,
+        ...row.title !== null ? { title: row.title } : {},
+        ...row.category !== null ? { category: row.category } : {},
+        ...row.status !== null ? { status: row.status } : {},
+        scope: row.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: row.project_key },
         snippet: row.snippet,
         archived: false,
         isCurrent: true,
@@ -9475,7 +9934,9 @@ var PostgresStore = class {
       );
       const facets = await this.db.query(
         `select category, scope, count(*)::text as count
-         from omb.entity_view where archived_at is null group by category, scope`
+         from omb.entity_view
+         where archived_at is null and is_current and lifecycle = 'active'
+         group by category, scope`
       );
       const categories = { fact: 0, clue: 0, event: 0 };
       const scopes = { global: 0, project: 0 };
@@ -9488,7 +9949,8 @@ var PostgresStore = class {
       const states = await this.db.query(
         `select entity_id as id, title, status
          from omb.entity_view
-         where kind = 'state' and archived_at is null and status is not null
+         where kind = 'state' and archived_at is null and is_current and lifecycle = 'active'
+           and status is not null
          order by updated_at desc limit 3`
       );
       return {
@@ -10056,6 +10518,8 @@ var PostgresMaintenance = class {
             and v.lifecycle = 'active' and e.pinned = false
             and not (v.attrs @> '{"tags":["偏好"]}'::jsonb)
             and coalesce(v.attrs->>'标签', '') <> '偏好'
+            and not (v.attrs @> '{"tags":["画像"]}'::jsonb)
+            and coalesce(v.attrs->>'标签', '') <> '画像'
        ), scored as (
          select entity_id, category, pinned, updated_at, revision,
                 (0.45 * exp(-extract(epoch from (now() - updated_at)) / 86400.0 / 30.0)
@@ -31316,11 +31780,12 @@ var idText = external_exports.string().min(1).max(MAX_ID_CHARS);
 var rememberSchema = external_exports.object({
   kind: external_exports.enum(["memory", "state", "chain"]).describe("memory=事实/线索/事件；state=状态机；chain=思维链/组"),
   category: external_exports.enum(["fact", "clue", "event"]).optional(),
-  scope: external_exports.enum(["global", "project"]).optional().describe("缺省 project；global 用于跨项目偏好"),
+  scope: external_exports.enum(["global", "project"]).optional().describe("缺省 project；global 用于用户画像/跨项目偏好"),
   title: external_exports.string().max(MAX_TITLE).optional().describe("memory 可选；state/chain 必填，必须放顶层，不要放 attrs"),
   status: statusValue2.optional().describe("state 必填，放顶层；更新状态用 omb_update"),
   time: external_exports.string().max(MAX_TIME_CHARS).optional().describe("state 必填，放顶层"),
-  group: external_exports.array(external_exports.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional().describe("chain 必填：成员实体 ID 数组，创建时就要定下来；放顶层，不要放 attrs"),
+  group: external_exports.array(external_exports.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional().describe("chain 成员实体 ID 数组（可为空；可嵌套链）；放顶层，不要放 attrs"),
+  profile: external_exports.enum(["user", "workspace"]).optional().describe("chain 专用：创建用户画像链/工作区画像链；自动补 chainRole/profileOwner/profileKey"),
   attrs: external_exports.record(external_exports.string(), JSON_VALUE).optional().describe('普通静态属性；{"$dynamic":{...}} 是动态属性。title/status/time/group 等必填字段用顶层，不要在这里重复'),
   confidence: external_exports.number().min(0).max(1).optional(),
   pinned: external_exports.boolean().optional(),
@@ -31415,13 +31880,13 @@ function formatError2(error62) {
   const total = scalar("conflictingFieldCount");
   if (total !== void 0) lines.push(`conflictingFieldCount=${total}`);
   if (Array.isArray(fields) && fields.length > 0) {
-    const clip = (value) => {
+    const clip2 = (value) => {
       const text3 = JSON.stringify(value) ?? "null";
       return text3.length <= 120 ? text3 : `${text3.slice(0, 120)}…`;
     };
     const rendered = fields.slice(0, 10).map((item) => {
       if (!isPlainObject(item)) return "";
-      return `${String(item["field"])}: incoming=${clip(item["incoming"])} current=${clip(item["current"])}`;
+      return `${String(item["field"])}: incoming=${clip2(item["incoming"])} current=${clip2(item["current"])}`;
     }).filter((part) => part.length > 0);
     if (rendered.length > 0) lines.push(`conflictingFields=${rendered.join("; ")}`);
   }
@@ -31474,11 +31939,27 @@ function projectScope(context, scope) {
   return projectKey === void 0 ? void 0 : { kind: "project", projectKey };
 }
 function buildRemember(input2, context) {
-  const scope = projectScope(context, input2.scope);
+  if (input2.profile !== void 0 && input2.kind !== "chain") {
+    return { error: "invalid-input: profile 只能用于 kind=chain" };
+  }
+  const profileScope = input2.profile === "user" ? { kind: "global" } : void 0;
+  const scope = profileScope ?? projectScope(context, input2.scope);
   if (scope === void 0) return { error: "invalid-input: 缺少项目作用域（需要 session cwd）" };
   let attrs = input2.attrs;
   if (input2.kind === "memory" && input2.title !== void 0 && attrs?.["title"] === void 0) {
     attrs = { ...attrs ?? {}, title: input2.title };
+  }
+  if (input2.profile !== void 0) {
+    const key = input2.profile === "user" ? "default" : context.projectIdentity?.workspaceId ?? context.projectKey ?? context.cwd;
+    if (key === void 0 || key.trim().length === 0) {
+      return { error: "invalid-input: 无法确定工作区画像绑定（缺少 workspaceId/projectKey/cwd）" };
+    }
+    attrs = {
+      ...attrs ?? {},
+      chainRole: "profile",
+      profileOwner: input2.profile,
+      profileKey: key
+    };
   }
   const base = {
     scope,
@@ -31503,12 +31984,17 @@ function buildRemember(input2, context) {
     }
     return { input: { ...base, kind: "state", title: input2.title, status: input2.status, time: input2.time } };
   }
-  if (input2.title === void 0 || input2.group === void 0 || input2.group.length === 0) {
-    return {
-      error: "invalid-input: kind=chain 需要顶层 title 与 group（成员 ID 数组，创建时必填）；先想清楚整条弧再建"
-    };
+  if (input2.title === void 0) {
+    return { error: "invalid-input: kind=chain 需要顶层 title；group 可为空，施工中再逐步追加成员" };
   }
-  return { input: { ...base, kind: "chain", title: input2.title, group: input2.group } };
+  return {
+    input: {
+      ...base,
+      kind: "chain",
+      title: input2.title,
+      ...input2.group !== void 0 ? { group: input2.group } : {}
+    }
+  };
 }
 function createToolDefinitions(runtime) {
   const definitions = [];
@@ -31529,7 +32015,7 @@ function createToolDefinitions(runtime) {
   };
   add(
     "omb_remember",
-    "记录记忆/状态/思维链。先判形状：memory（category 必填；问题/过程/结论都可写，正文 attrs.body，标题顶层 title 或 attrs.title）；state（title/status/time 放顶层；推进用 omb_update+expectedRevision；只有状态机有历史）；chain（title/group 放顶层；group 创建时必填，先想清楚整条弧，之后 omb_link 补血缘）。顺序：问题→memory(clue)/state；推进→update(state)；结论→memory(fact)+update(completed)+chain(group 含 state)+link。返回相似属性/记忆/归档冲突；先复用/去重/建链再写。细节用 skill 加载 omb-memory/omb-state。",
+    '记录记忆/状态/思维链。先判形状：memory（category 必填；问题/过程/结论都可写，正文 attrs.body，标题顶层 title 或 attrs.title）；state（title/status/time 放顶层；推进用 omb_update+expectedRevision；只有状态机有历史）；chain（title/group 放顶层；group 可为空，可嵌套链；施工中边做边追加，不要最后才建）。画像用 chain(profile=user|workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好用 memory(tags=["偏好"])，跨项目读取。顺序：问题→memory(clue)/state；施工中→建链并追加过程；结论→memory(fact)+update(completed)+link。返回相似属性/记忆/归档冲突；先复用/去重/建链再写。细节用 skill 加载 omb-memory/omb-state。',
     toolParameters(rememberSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(rememberSchema, rawArgs, REMEMBER_ARRAY_LIMITS);
@@ -31545,7 +32031,7 @@ function createToolDefinitions(runtime) {
   );
   add(
     "omb_recall",
-    "用户提到“上次/之前/原来的决定”，或当前任务需要项目状态、旧结论、错误签名、相关链接时调用。默认只返回当前有效（active）条目；问“去年/迁移之前是什么”时给 timeFrom/timeTo 或 includeSuperseded=true 查历史，结果会标注“已被取代/已被证伪”，不能当当前事实。沿链接/思维链展开用 expand；旧事实改用 includeSuperseded。",
+    "用户提到“上次/之前/原来的决定”，或当前任务需要项目状态、旧结论、错误签名、相关链接时调用。默认只返回当前有效（active）条目；问“去年/迁移之前是什么”时给 timeFrom/timeTo 或 includeSuperseded=true 查历史，结果会标注“已被取代/已被证伪”，不能当当前事实。沿链接/思维链展开用 expand；旧事实改用 includeSuperseded。空结果=无强相关记忆，不是库里没有；不要用低相关结果凑答案。",
     toolParameters(recallSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(recallSchema, rawArgs, RECALL_ARRAY_LIMITS);
@@ -31557,7 +32043,7 @@ function createToolDefinitions(runtime) {
   );
   add(
     "omb_update",
-    "实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。归档/取消归档用 omb_admin。",
+    "实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。chain 的 group=[] 可清空成员；追加成员时传完整 group 数组，嵌套链也允许。归档/取消归档用 omb_admin。",
     toolParameters(updateSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(updateSchema, rawArgs, UPDATE_ARRAY_LIMITS);
@@ -31769,7 +32255,7 @@ var DynamicService = class {
       if (options.force !== true && mark === void 0 && due !== void 0 && due > nowMs) continue;
       if (refreshed >= (options.max ?? 4)) break;
       refreshed += 1;
-      const context = this.contextFor(entity.id, effectiveOptions);
+      const context = this.contextFor(entity.id, effectiveOptions, entity.attributes);
       try {
         const value = await this.deps.resolver.resolve(attribute.value.spec, context);
         await this.deps.store.setAttributeCache(entity.id, attribute.name, attribute.ordinal, value, now);
@@ -31808,10 +32294,13 @@ var DynamicService = class {
     }
     return scope.projectKey;
   }
-  contextFor(entityId, options) {
+  contextFor(entityId, options, attributes) {
+    const attrs = {};
+    for (const attribute of attributes ?? []) attrs[attribute.name] = rawValueOf(attribute);
     return {
       depth: 0,
       now: this.deps.clock.iso(),
+      attrs,
       ...options.projectRoot !== void 0 ? { projectRoot: options.projectRoot } : {},
       ...options.signal !== void 0 ? { signal: options.signal } : {},
       getAttribute: async (targetId, attr) => {
@@ -31864,12 +32353,19 @@ function lifecycleNote(hit) {
   return parts.join("；");
 }
 function formatHit(index, hit) {
-  const label = [hit.category, hit.status].filter((value) => value !== void 0).join("/");
+  const labels = [hit.kind === "chain" ? "chain" : void 0, hit.category, hit.status].filter((value) => value !== void 0);
+  const label = labels.join("/");
   const head = hit.title !== void 0 && hit.title.length > 0 ? hit.title : hit.snippet;
   const lines = [`${index + 1}. ${label.length > 0 ? `[${label}] ` : ""}${head}（${hit.entityId}）`];
   if (hit.snippet.length > 0 && hit.snippet !== head) lines.push(`   ${hit.snippet}`);
   lines.push(`   通道：${hit.channels.join(", ")}；分数：${hit.score.toFixed(3)}`);
   if (hit.why.length > 0) lines.push(`   依据：${hit.why.slice(0, 4).join("；")}`);
+  if (hit.chainMemberships !== void 0 && hit.chainMemberships.length > 0) {
+    lines.push(`   所属链：${hit.chainMemberships.map((chain) => `${chain.title ?? chain.id}（${chain.id}）`).join("、")}`);
+  }
+  if (hit.sheets !== void 0 && hit.sheets.length > 0) {
+    lines.push(`   Sheet：${hit.sheets.slice(0, 3).map((sheet) => `${sheet.name}=${sheet.preview}`).join("；")}`);
+  }
   if (hit.chainSiblings.length > 0) lines.push(`   同组：${hit.chainSiblings.join("、")}`);
   if (hit.historyCount > 0) lines.push(`   历史：${hit.historyCount} 个版本`);
   const note = lifecycleNote(hit);
@@ -31880,7 +32376,10 @@ function formatRecall(result, extraWarnings = []) {
   if (result.hits.length === 0) {
     const reason = result.emptyReason;
     const channels = result.channels.map((channel) => `${channel.channel}:${channel.status}`).join(", ");
-    return `未命中（trace ${result.traceId}）：${reason?.message ?? "没有通过门控的结果"}；通道=${channels}`;
+    return [
+      `无强相关记忆（trace ${result.traceId}）：${reason?.message ?? "没有通过门控的结果"}；通道=${channels}`,
+      "可尝试：换具体名词/路径/错误码；用 scope 缩小；查历史加 includeSuperseded/timeFrom/timeTo。空结果不等于库里没有。"
+    ].join("\n");
   }
   const header = `命中 ${result.hits.length} 条（trace ${result.traceId}，场景 ${result.scenario}，扩展种子 ${result.expansion.seeds}）`;
   const body = result.hits.map((hit, index) => formatHit(index, hit)).join("\n");
@@ -31895,34 +32394,88 @@ var LAST_TIME_QUERY = /(?:上次|上回|之前|以前|原来|早先|先前|去�
 function recallScenarioForQuery(query) {
   return LAST_TIME_QUERY.test(query) ? "last-time" : "manual";
 }
+function clampUnit(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
+}
 var RecallService = class {
   constructor(engine, dynamic, onRecall, options = {}) {
     this.engine = engine;
     this.dynamic = dynamic;
     this.onRecall = onRecall;
-    const floor = options.manualScoreFloor;
-    this.manualScoreFloor = typeof floor === "number" && Number.isFinite(floor) ? Math.max(0, Math.min(1, floor)) : 0.55;
+    this.manualScoreFloor = clampUnit(options.manualScoreFloor, 0.55);
+    this.manualVectorStrongFloor = clampUnit(options.manualVectorStrongFloor, 0.6);
+    this.manualVectorConsensusFloor = clampUnit(options.manualVectorConsensusFloor, 0.52);
   }
   manualScoreFloor;
+  manualVectorStrongFloor;
+  manualVectorConsensusFloor;
   /**
-   * 手动检索最低相关度：只保留与本轮最高分相差不超过阈值的命中。
+   * 手动检索的**绝对**证据门：T2 比 T1 宽松，但不等于“任何低分候选都算命中”。
    *
-   * T2 不需要 T1 的多切面严格门，但也不能把“同项目/同词”的低分候选撑满 limit。
-   * 保留第一名，避免一个查询只有一条绝对相关时反而返回空。
+   * 只有下列之一才算强相关：
+   * - 全文/触发/连续单字等词法证据（与绝对相关性门控同一量纲）；
+   * - 向量 cosine 达到手动强下限（单独向量 0.60，避开无关查询的 0.52–0.57 带）；
+   * - 向量达到共识下限且同时有词法通道命中；
+   * - 显式 status/time 结构查询命中对应结构通道。
+   *
+   * 图扩展命中本身不提供语义证据：只有同批存在直接强命中时才保留，避免从一个弱种子
+   * 扩出一串无关邻居。
    */
-  applyManualFloor(result) {
-    if (result.hits.length <= 1 || this.manualScoreFloor <= 0) return result;
-    const top = result.hits[0]?.score ?? 0;
-    if (!Number.isFinite(top) || top <= 0) return result;
-    const floor = top * this.manualScoreFloor;
-    const hits = result.hits.filter((hit, index) => index === 0 || hit.score >= floor);
-    if (hits.length === result.hits.length) return result;
+  hasDirectManualEvidence(hit, input2) {
+    const raw = hit.rawScores;
+    const fulltext = raw.fulltext ?? 0;
+    const vector = raw.vector ?? 0;
+    const trigger = raw.trigger ?? 0;
+    const singleChar = raw.single_char ?? 0;
+    const lexicalStrong = fulltext >= 0.025 || trigger >= 0.9 || singleChar >= 0.99;
+    if (lexicalStrong) return true;
+    if (vector >= this.manualVectorStrongFloor) return true;
+    const lexicalAny = fulltext > 0 || trigger > 0 || singleChar > 0;
+    if (lexicalAny && vector >= this.manualVectorConsensusFloor) return true;
+    const statusIntent = input2.status !== void 0 && input2.status.length > 0 || /(?:当前|进行中|阻塞|等待|状态|进度|做到哪)/u.test(input2.query);
+    const timeIntent = input2.timeFrom !== void 0 || input2.timeTo !== void 0 || /(?:上次|之前|以前|原来|昨天|今天|前天|最近|last|previous|before)/iu.test(input2.query);
+    if (statusIntent && (raw.state_board ?? 0) >= 0.45) return true;
+    if (timeIntent && (raw.time ?? 0) >= 0.2) return true;
+    return false;
+  }
+  /**
+   * 手动检索结果过滤：先绝对证据，再相对最高分地板。
+   *
+   * 绝对证据挡住“nonsense query 靠 0.52 向量分 + 时间/状态/链接通道混进来”；
+   * 相对地板继续挡“同项目/同词但明显弱于第一名”的候选。全部被过滤时返回
+   * `weak-relevance` 空原因，由 formatRecall 给出“无强相关记忆”的空反馈。
+   */
+  applyManualFloor(result, input2) {
+    if (result.hits.length === 0) return result;
+    const direct = result.hits.map((hit) => this.hasDirectManualEvidence(hit, input2));
+    const hasDirect = direct.some(Boolean);
+    const evidenced = result.hits.filter((hit, index) => direct[index] === true || hasDirect && (hit.rawScores.links ?? 0) > 0);
+    const top = evidenced[0]?.score ?? 0;
+    const relative = this.manualScoreFloor <= 0 || !Number.isFinite(top) || top <= 0 ? evidenced : evidenced.filter((hit, index) => index === 0 || hit.score >= top * this.manualScoreFloor);
+    const filteredLowEvidence = result.hits.length - evidenced.length;
+    const filteredRelative = evidenced.length - relative.length;
+    if (relative.length === 0) {
+      const filtered = result.hits.length;
+      return {
+        ...result,
+        hits: [],
+        emptyReason: {
+          code: "weak-relevance",
+          message: `没有强相关证据；已过滤 ${filtered} 条低相关候选（需要全文/锚点/强向量证据）`,
+          details: { filtered, strong: 0 }
+        }
+      };
+    }
+    if (filteredLowEvidence === 0 && filteredRelative === 0) return result;
+    const reasons = [];
+    if (filteredLowEvidence > 0) reasons.push(`${filteredLowEvidence} 条缺少绝对证据`);
+    if (filteredRelative > 0) reasons.push(`${filteredRelative} 条低于 ${this.manualScoreFloor.toFixed(2)}×最高分`);
     return {
       ...result,
-      hits,
+      hits: relative,
       warnings: [
         ...result.warnings,
-        `手动检索按最低相关度过滤掉 ${result.hits.length - hits.length} 条低分命中（阈值 ${this.manualScoreFloor.toFixed(2)}×最高分）`
+        `手动检索过滤掉 ${filteredLowEvidence + filteredRelative} 条低相关命中（${reasons.join("，")}）`
       ]
     };
   }
@@ -31962,7 +32515,7 @@ var RecallService = class {
       injected: true
     };
     try {
-      const result = this.applyManualFloor(await this.engine.recall(request));
+      const result = this.applyManualFloor(await this.engine.recall(request), input2);
       const dependencyWarnings = /* @__PURE__ */ new Set();
       if (this.dynamic !== void 0 && result.hits.length > 0) {
         await Promise.all(result.hits.slice(0, 5).map(async (hit) => {
@@ -33697,7 +34250,61 @@ async function resolveChains(plan, context, warnings) {
     }
     chains.set(chainId, { chainId, members: members2, ...title === void 0 ? {} : { title } });
   });
+  await expandNestedChains(context.store, chains, warnings, context.timeoutMs);
   return chains;
+}
+async function expandNestedChains(store, chains, warnings, timeoutMs) {
+  const maxEntities = 256;
+  for (const [rootId, chain] of chains) {
+    const visited = /* @__PURE__ */ new Set([rootId]);
+    let frontier = [...chain.members].filter((id) => id !== rootId);
+    let depth = 1;
+    let expanded = 0;
+    while (frontier.length > 0 && depth <= MAX_CHAIN_DEPTH && expanded < maxEntities) {
+      const seen = /* @__PURE__ */ new Set();
+      const unique = frontier.filter((id) => {
+        if (seen.has(id) || visited.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+      if (unique.length === 0) break;
+      let summaries;
+      try {
+        summaries = await store.summaries(unique, timeoutMs);
+      } catch (error62) {
+        warnings.push(`读取嵌套链成员失败：${error62 instanceof Error ? error62.message : String(error62)}`);
+        return;
+      }
+      for (const summary of summaries) {
+        if (summary.kind !== "chain") visited.add(summary.id);
+      }
+      const chainIds = summaries.filter((summary) => summary.kind === "chain").map((summary) => summary.id);
+      for (const chainId of chainIds) {
+        if (visited.has(chainId) || expanded >= maxEntities) continue;
+        visited.add(chainId);
+        expanded += 1;
+        let entity;
+        try {
+          entity = await store.get(chainId, { includeArchived: false });
+        } catch (error62) {
+          warnings.push(`读取嵌套链 ${chainId} 失败：${error62 instanceof Error ? error62.message : String(error62)}`);
+          continue;
+        }
+        if (entity === void 0) continue;
+        for (const memberId of groupMembers(attributeValue(entity, "group"))) {
+          chain.members.add(memberId);
+        }
+      }
+      frontier = [...chain.members].filter((id) => id !== rootId && !visited.has(id));
+      depth += 1;
+    }
+    if (depth > MAX_CHAIN_DEPTH) {
+      warnings.push(`思维链 ${rootId} 嵌套超过 ${MAX_CHAIN_DEPTH} 层，已截断`);
+    }
+    if (expanded >= maxEntities) {
+      warnings.push(`思维链 ${rootId} 嵌套成员超过 ${maxEntities} 个，已截断`);
+    }
+  }
 }
 async function runExpansionProviders(plan, services, options) {
   const warnings = [];
@@ -33984,7 +34591,7 @@ function priors(overrides = {}) {
   };
 }
 var DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
-  version: "v7-retrieval-5",
+  version: "v7-retrieval-6",
   rrfK: 60,
   seedLimit: 8,
   channelLimit: 50,
@@ -34002,6 +34609,8 @@ var DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
   }),
   fusedFloor: 15e-4,
   manualScoreFloor: 0.55,
+  manualVectorStrongFloor: 0.6,
+  manualVectorConsensusFloor: 0.52,
   fusionGate: DEFAULT_FUSION_GATE,
   strictRecall: DEFAULT_STRICT_RECALL,
   absoluteGate: DEFAULT_ABSOLUTE_GATE,
@@ -34170,6 +34779,8 @@ function createRetrievalConfig(overrides = {}) {
     },
     fusedFloor: overrides.fusedFloor ?? DEFAULT_RETRIEVAL_CONFIG.fusedFloor,
     manualScoreFloor: overrides.manualScoreFloor ?? DEFAULT_RETRIEVAL_CONFIG.manualScoreFloor,
+    manualVectorStrongFloor: overrides.manualVectorStrongFloor ?? DEFAULT_RETRIEVAL_CONFIG.manualVectorStrongFloor,
+    manualVectorConsensusFloor: overrides.manualVectorConsensusFloor ?? DEFAULT_RETRIEVAL_CONFIG.manualVectorConsensusFloor,
     fusionGate,
     strictRecall: {
       ...DEFAULT_RETRIEVAL_CONFIG.strictRecall,
@@ -34921,6 +35532,17 @@ function collectSiblingIds(hitId, chains, out) {
     for (const memberId of chain.members) if (memberId !== hitId) out.add(memberId);
   }
 }
+function chainMembershipsOf(hitId, chains) {
+  const result = [];
+  for (const chain of chains.values()) {
+    if (!chain.members.has(hitId)) continue;
+    result.push({
+      id: chain.chainId,
+      ...chain.title === void 0 ? {} : { title: chain.title }
+    });
+  }
+  return result.sort((left, right) => (left.title ?? left.id).localeCompare(right.title ?? right.id)).slice(0, 4);
+}
 function chainSiblingTitles(hitId, chains, titles) {
   const result = [];
   const seen = /* @__PURE__ */ new Set();
@@ -35273,7 +35895,21 @@ var RecallEngine = class {
       return features === void 0 ? item : scoreOf(item.candidate, item.summary, features);
     });
     scored.sort(compareScored);
-    const selected = scored.slice(0, plan.limit);
+    const selectedChainIds = /* @__PURE__ */ new Set();
+    for (const item of scored.slice(0, plan.limit)) {
+      if (item.summary.kind === "chain" && expansion.chains.has(item.candidate.entityId)) {
+        selectedChainIds.add(item.candidate.entityId);
+      }
+    }
+    const suppressedMembers = /* @__PURE__ */ new Set();
+    for (const chainId of selectedChainIds) {
+      const chain = expansion.chains.get(chainId);
+      if (chain === void 0) continue;
+      for (const memberId of chain.members) {
+        if (memberId !== chainId) suppressedMembers.add(memberId);
+      }
+    }
+    const selected = scored.filter((item) => !suppressedMembers.has(item.candidate.entityId)).slice(0, plan.limit);
     const titles = /* @__PURE__ */ new Map();
     for (const summary of summaryMap.values()) {
       if (summary.title !== void 0) titles.set(summary.id, summary.title);
@@ -35317,6 +35953,7 @@ var RecallEngine = class {
       if (aspects !== void 0 && strict !== void 0) {
         why.push(`aspect:${aspects.matched.length}/${strict.facets.length} required=${aspects.required}`);
       }
+      const memberships = chainMembershipsOf(candidate.entityId, expansion.chains);
       return {
         entityId: candidate.entityId,
         kind: item.summary.kind,
@@ -35341,6 +35978,8 @@ var RecallEngine = class {
         channels,
         rawScores,
         chainSiblings: chainSiblingTitles(candidate.entityId, expansion.chains, titles),
+        ...memberships.length === 0 ? {} : { chainMemberships: memberships },
+        ...item.summary.sheets === void 0 ? {} : { sheets: item.summary.sheets },
         historyCount: item.summary.historyCount,
         ...candidate.link === void 0 ? {} : { expanded: true },
         ...aspects === void 0 ? {} : {
@@ -36021,10 +36660,11 @@ var MEMORY_PROTOCOL_TEXT = `## 记忆协议（OMB，必须执行）
 OMB 是长期记忆；只说“我会记住”不算，必须调用工具成功。
 
 - 先判形状：问题、过程、结论都可写，不是只写事实；价值在“问题→过程→结论”能被接手。
-- 用户偏好/边界/决定/项目事实/纠正，以及你的根因/阶段结论/版本/链接/未决问题，都要写。
-- 状态机更新带 \`expectedRevision\`；旧结论用 \`omb_update\`/\`omb_link(supersedes)\`；字段与建链顺序见 omb-memory/omb-state。
+- 施工中先建链骨架（title；group 可空），边做边追加过程/歧路；不要最后才建链总结。
+- 画像 → \`omb_remember(kind=chain, profile=user|workspace)\`，链可初始为空；项目事实/决定不要塞画像。偏好 → \`memory(tags=["偏好"])\`，跨项目读取，不按 scope 隔离。
+- 状态机更新带 \`expectedRevision\`；旧结论用 \`omb_update\`/\`omb_link(supersedes)\`；链可嵌套链/多属性 Sheet，引用与嵌套是两套关系。
 - 自主记录/检索是长期授权，除非用户明确拒绝；子代理结果由父会话代写；Timeline 不是长期记忆。
-- 详细规则用 \`skill\` 加载 omb-memory/omb-recall/omb-state/omb-consolidate；catalog 摘要不够。`;
+- \`omb_recall\` 空=无强相关记忆，不是库里没有；自动召回为空不注入。细节用 \`skill\` 加载 omb-memory/omb-recall/omb-state/omb-consolidate。`;
 var EMPTY = { available: false, reason: "宿主没有 systemPrompt.section", dispose: () => {
 } };
 function registerMemoryProtocol(ctx, logger) {
@@ -39805,7 +40445,11 @@ function createRefreshReaction(deps) {
       const entity = await deps.store.get(entityId, { includeArchived: true });
       if (entity === void 0) return;
       if ((event.topic === "EntityCreated" || event.topic === "EntityPatched") && entity.attributes.some((attribute) => attribute.value.kind === "dynamic")) {
-        await deps.queue.enqueue("omb.refresh", { entityId }, { singletonKey: "refresh:event", retryLimit: 3 });
+        await deps.queue.enqueue(
+          "omb.refresh",
+          { entityId },
+          { singletonKey: `refresh:event:${entityId}`, retryLimit: 3 }
+        );
       }
       const invalidation = dependencyInvalidationOf(event.payload);
       if (invalidation !== void 0) {
@@ -40739,11 +41383,16 @@ function keptEntityIds(receipt) {
 
 // packages/v7/src/recall/resident.ts
 var DEFAULT_RESIDENT_BUDGET = 600;
+var RESIDENT_PROFILE_MAX = 2;
+var RESIDENT_PREFERENCE_MAX = 6;
+var RESIDENT_STATE_MAX = 12;
+var RESIDENT_SECTION_SHARES = Object.freeze({
+  profile: 0.3,
+  preferences: 0.28,
+  states: 0.39
+});
 var DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS = 250;
 var DEFAULT_BOARDS_WATERMARK_MAX_AGE_MS = 3e4;
-var RESIDENT_PREFERENCE_MAX = 12;
-var RESIDENT_STATE_MAX = 12;
-var RESIDENT_SECTION_SHARE = 0.45;
 var RESIDENT_RECENT_STATE_WINDOW_MS = 7 * 864e5;
 var STATE_PRIORITY = {
   in_progress: 0,
@@ -40768,6 +41417,7 @@ function candidateSource(candidate) {
   return candidate.name === "tool-hint" ? "system" : "memory";
 }
 function candidateOrigin(candidate) {
+  if (candidate.name === "profile") return "profile";
   if (candidate.name === "preferences") return "preference";
   if (candidate.name === "states") return "state";
   if (candidate.name === "index") return "stats";
@@ -40804,7 +41454,9 @@ function compactHit(hit) {
   const title = (hit.title ?? "").trim();
   const head = compactHitText(title.length > 0 ? title : hit.snippet);
   if (head.length === 0) return "";
-  return `${label.length > 0 ? `[${label}] ` : ""}${head}（${hit.entityId}）`;
+  const chain = hit.chainMemberships?.[0];
+  const membership = chain === void 0 ? "" : `｜属链：${chain.title ?? chain.id}`;
+  return `${label.length > 0 ? `[${label}] ` : ""}${head}（${hit.entityId}${membership}）`;
 }
 function residentEntity(id, title, updatedAt) {
   const trimmed = title?.trim();
@@ -40814,8 +41466,8 @@ function residentEntity(id, title, updatedAt) {
     ...updatedAt === void 0 ? {} : { updatedAt }
   };
 }
-function sectionTokenBudget(budgetTokens) {
-  return Math.max(80, Math.floor(Math.max(1, budgetTokens) * RESIDENT_SECTION_SHARE));
+function sectionTokenBudget(budgetTokens, share) {
+  return Math.max(80, Math.floor(Math.max(1, budgetTokens) * share));
 }
 function budgetDerivedLimit(budgetTokens, max) {
   return Math.max(3, Math.min(max, Math.floor(Math.max(1, budgetTokens) / 60)));
@@ -40865,9 +41517,42 @@ function selectCurrentTaskItems(items, explicitTaskId, max) {
   });
   return selected.slice(0, Math.max(1, max));
 }
-function compactSummaries(items, prefix, max, budgetTokens) {
+function compactProfiles(snapshot, budgetTokens, max) {
+  const outlines = [snapshot.user, snapshot.workspace].filter((outline) => outline !== void 0).slice(0, Math.max(1, max));
+  if (outlines.length === 0) return void 0;
+  const limit = sectionTokenBudget(budgetTokens, RESIDENT_SECTION_SHARES.profile);
+  const parts = [];
+  const entities = [];
+  for (const outline of outlines) {
+    const memberTitles = outline.members.slice(0, 6).map((member) => `${member.title ?? member.id}（${member.id}）`).join("、");
+    const sheetTitles = outline.sheets.slice(0, 2).map((sheet) => `${sheet.name}=${sheet.preview}`).join("；");
+    const hasContent = outline.summary !== void 0 || memberTitles.length > 0 || sheetTitles.length > 0;
+    if (!hasContent) continue;
+    const label = outline.owner === "user" ? "用户画像" : "工作区画像";
+    const head = (outline.summary ?? outline.title).replace(/\s+/g, " ").trim();
+    const details = [
+      memberTitles.length > 0 ? `索引：${memberTitles}` : "",
+      sheetTitles.length > 0 ? `Sheet：${sheetTitles}` : ""
+    ].filter((part) => part.length > 0).join("；");
+    const line = `${label}：${head}（${outline.id}）${details.length > 0 ? `；${details}` : ""}`;
+    const next = parts.length === 0 ? line : `${parts.join("；")}；${line}`;
+    if (parts.length > 0 && estimateTokens(next) > limit) break;
+    parts.push(line);
+    entities.push(residentEntity(outline.id, outline.title, outline.updatedAt));
+    for (const member of outline.members.slice(0, 6)) {
+      entities.push(residentEntity(member.id, member.title, member.updatedAt));
+    }
+  }
+  if (parts.length === 0) return void 0;
+  return {
+    name: "profile",
+    text: `画像：${parts.join("；")}`,
+    entities
+  };
+}
+function compactSummaries(items, prefix, max, budgetTokens, name, share) {
   if (items.length === 0) return void 0;
-  const limit = sectionTokenBudget(budgetTokens);
+  const limit = sectionTokenBudget(budgetTokens, share);
   const kept = [];
   const parts = [];
   for (const item of items) {
@@ -40880,14 +41565,14 @@ function compactSummaries(items, prefix, max, budgetTokens) {
   }
   if (kept.length === 0) return void 0;
   return {
-    name: "preferences",
+    name,
     text: `${prefix}${parts.join("；")}`,
     entities: kept.map((item) => residentEntity(item.id, item.title, item.updatedAt))
   };
 }
-function compactHits(hits, prefix, max, budgetTokens) {
+function compactHits(hits, prefix, max, budgetTokens, share) {
   if (hits.length === 0) return void 0;
-  const limit = sectionTokenBudget(budgetTokens);
+  const limit = sectionTokenBudget(budgetTokens, share);
   const kept = [];
   const seen = /* @__PURE__ */ new Set();
   for (const hit of hits) {
@@ -40909,8 +41594,8 @@ function compactHits(hits, prefix, max, budgetTokens) {
     entities: kept.map((item) => item.hit)
   };
 }
-function compactBoardSummaries(items, prefix, max, budgetTokens) {
-  const limit = sectionTokenBudget(budgetTokens);
+function compactBoardSummaries(items, prefix, max, budgetTokens, name, share) {
+  const limit = sectionTokenBudget(budgetTokens, share);
   const kept = [];
   const parts = [];
   const seen = /* @__PURE__ */ new Set();
@@ -40932,12 +41617,12 @@ function compactBoardSummaries(items, prefix, max, budgetTokens) {
   }
   if (kept.length === 0) return void 0;
   return {
-    name: "preferences",
+    name,
     text: `${prefix}${parts.join("；")}`,
     entities: kept
   };
 }
-function compactBoardStates(items, prefix, max, budgetTokens, taskId) {
+function compactBoardStates(items, prefix, max, budgetTokens, share, taskId) {
   const focusable = items.map((item) => ({
     id: item.entityId,
     ...item.status === void 0 ? {} : { status: item.status },
@@ -40947,7 +41632,7 @@ function compactBoardStates(items, prefix, max, budgetTokens, taskId) {
   }));
   const selected = selectCurrentTaskItems(focusable, taskId, max);
   const byId = new Map(items.map((item) => [item.entityId, item]));
-  const limit = sectionTokenBudget(budgetTokens);
+  const limit = sectionTokenBudget(budgetTokens, share);
   const kept = [];
   const parts = [];
   for (const focus of selected) {
@@ -40992,7 +41677,7 @@ async function readBoardsWithTimeout(reader, query, timeoutMs) {
     if (result.kind === "timeout") return { reason: "timeout" };
     if (result.kind === "error") return { reason: "error", message: errorText5(result.error) };
     const { snapshot } = result;
-    if (snapshot.preference.length === 0 && snapshot.state.length === 0) return { reason: "empty" };
+    if ((snapshot.profile?.length ?? 0) === 0 && snapshot.preference.length === 0 && (snapshot.projectPreference?.length ?? 0) === 0 && snapshot.state.length === 0) return { reason: "empty" };
     return { snapshot };
   } finally {
     if (timer !== void 0) clearTimeout(timer);
@@ -41008,12 +41693,11 @@ function fallbackReasonOf(outcome) {
   if (outcome.reason === "timeout") return "read-model-timeout";
   return "read-model-empty";
 }
-function watermarkStaleReason(snapshot, maxWatermarkAgeMs) {
+function watermarkStaleReason(snapshot, maxWatermarkAgeMs, includePreference = false) {
   const limit = Number.isFinite(maxWatermarkAgeMs) ? Math.max(1, Math.trunc(maxWatermarkAgeMs)) : DEFAULT_BOARDS_WATERMARK_MAX_AGE_MS;
-  const boards = [
-    ["preference_board", snapshot.preferenceFreshness],
-    ["state_board", snapshot.stateFreshness]
-  ];
+  const boards = [];
+  if (includePreference) boards.push(["preference_board", snapshot.preferenceFreshness]);
+  boards.push(["state_board", snapshot.stateFreshness]);
   for (const [projection, freshness] of boards) {
     if (freshness === void 0) continue;
     if (freshness.unprojected <= 0) continue;
@@ -41023,32 +41707,21 @@ function watermarkStaleReason(snapshot, maxWatermarkAgeMs) {
   }
   return void 0;
 }
-function indexCandidates(index) {
+function legacyIndexCandidates(index) {
   if (index === void 0) return [];
   const candidates = [{
     name: "index",
     text: `库索引：memory ${index.memory}、state ${index.state}、chain ${index.chain}、archived ${index.archived}`,
     entities: []
   }];
-  if (index.categories !== void 0) {
-    candidates.push({
-      name: "index",
-      text: `分类：fact ${index.categories.fact}、clue ${index.categories.clue}、event ${index.categories.event}`,
-      entities: []
-    });
-  }
-  if (index.scopes !== void 0) {
-    candidates.push({
-      name: "index",
-      text: `作用域：global ${index.scopes.global}、project ${index.scopes.project}`,
-      entities: []
-    });
-  }
   if (index.recentStates !== void 0 && index.recentStates.length > 0) {
     candidates.push({
       name: "index",
       text: `最近状态：${index.recentStates.map((item) => `${item.title ?? item.id}(${item.status})`).join("；")}`,
-      entities: index.recentStates.map((item) => residentEntity(item.id, item.title))
+      entities: index.recentStates.map((item) => ({
+        id: item.id,
+        ...item.title === void 0 ? {} : { title: item.title }
+      }))
     });
   }
   if (index.attrNames.length > 0) {
@@ -41095,7 +41768,13 @@ function residentEntityReceipts(traceId, candidates, blocks, receipt) {
   return items;
 }
 async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BUDGET, stats, onRecall, preferences, boards, options = {}) {
+  void stats;
   const projectKey = context.projectKey ?? context.cwd;
+  const workspaceKey = context.projectIdentity?.workspaceId ?? projectKey;
+  const profileLimit = Math.max(
+    1,
+    Math.min(RESIDENT_PROFILE_MAX, options.profileLimit ?? budgetDerivedLimit(budgetTokens, RESIDENT_PROFILE_MAX))
+  );
   const preferenceLimit = Math.max(
     1,
     Math.min(RESIDENT_PREFERENCE_MAX, options.preferenceLimit ?? budgetDerivedLimit(budgetTokens, RESIDENT_PREFERENCE_MAX))
@@ -41108,11 +41787,58 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
   const excluded = options.excludeEntityIds ?? /* @__PURE__ */ new Set();
   const visible = (items) => excluded.size === 0 ? [...items] : items.filter((item) => !excluded.has(item.entityId));
   const visibleSummaries = (items) => excluded.size === 0 ? [...items] : items.filter((item) => !excluded.has(item.id));
-  const toolHint = {
+  const legacyToolHint = {
     name: "tool-hint",
-    text: "需要细节用 omb_recall；长期结论用 omb_remember；状态更新用 omb_update。",
+    text: "需要细节用 omb_recall（空=无强相关，不是没有记忆）；长期结论用 omb_remember；状态更新用 omb_update。",
     entities: []
   };
+  const loadProfiles = async () => {
+    if (options.residentProfiles === void 0) return void 0;
+    const query = {
+      userId: "default",
+      ...workspaceKey === void 0 ? {} : { workspaceKey },
+      ...projectKey === void 0 ? {} : { projectKey }
+    };
+    const snapshot = await options.residentProfiles(query).catch(() => void 0);
+    if (snapshot === void 0 || excluded.size === 0) return snapshot;
+    const filter = (outline) => {
+      if (outline === void 0 || excluded.has(outline.id)) return void 0;
+      return {
+        ...outline,
+        members: outline.members.filter((member) => !excluded.has(member.id))
+      };
+    };
+    const user = filter(snapshot.user);
+    const workspace = filter(snapshot.workspace);
+    return {
+      ...user === void 0 ? {} : { user },
+      ...workspace === void 0 ? {} : { workspace }
+    };
+  };
+  const loadPreferences = async () => {
+    if (options.residentPreferences !== void 0) {
+      const items2 = await options.residentPreferences(preferenceLimit).catch(() => void 0);
+      return items2 === void 0 || excluded.size === 0 ? items2 : items2.filter((item) => !excluded.has(item.id));
+    }
+    if (boards !== void 0 || preferences === void 0) return void 0;
+    const items = await preferences(preferenceLimit).catch(() => void 0);
+    return items === void 0 || excluded.size === 0 ? items : items.filter((item) => !excluded.has(item.id));
+  };
+  const loadMemories = async () => {
+    if (options.residentMemories !== void 0) {
+      const query = {
+        ...projectKey === void 0 ? {} : { projectKey },
+        limit: profileLimit + preferenceLimit
+      };
+      return options.residentMemories(query).catch(() => void 0);
+    }
+    return void 0;
+  };
+  const [directProfiles, directPreferences] = await Promise.all([loadProfiles(), loadPreferences()]);
+  const legacyMode = options.residentProfiles === void 0 && options.residentPreferences === void 0;
+  const profileSnapshot = directProfiles;
+  const legacy = legacyMode ? await loadMemories() : void 0;
+  const fallbackPreferenceItems = legacyMode ? directPreferences ?? (legacy === void 0 ? void 0 : visibleSummaries(legacy.preferences)) : directPreferences;
   let candidates;
   let recalledStates;
   let fallbackReason;
@@ -41122,39 +41848,58 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
     {
       ...projectKey === void 0 ? {} : { projectKey },
       ...taskId === void 0 ? {} : { taskId },
+      profileLimit,
       preferenceLimit,
-      stateLimit
+      stateLimit,
+      // 生产路径画像链/偏好已由 store 直读，只查状态板；旧 fake 保留三块读取。
+      stateOnly: !legacyMode
     },
     boards.timeoutMs ?? DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS
   );
   const staleReason = boardOutcome?.snapshot === void 0 ? void 0 : watermarkStaleReason(
     boardOutcome.snapshot,
-    boards?.maxWatermarkAgeMs ?? DEFAULT_BOARDS_WATERMARK_MAX_AGE_MS
+    boards?.maxWatermarkAgeMs ?? DEFAULT_BOARDS_WATERMARK_MAX_AGE_MS,
+    legacyMode
   );
   if (boardOutcome?.snapshot !== void 0 && staleReason === void 0) {
     usedBoards = true;
-    const preferenceCandidate2 = compactBoardSummaries(
-      visible(boardOutcome.snapshot.preference),
+    const profileCandidate2 = profileSnapshot !== void 0 ? compactProfiles(profileSnapshot, budgetTokens, profileLimit) : legacyMode ? compactBoardSummaries(
+      visible(boardOutcome.snapshot.profile ?? []),
+      "画像：",
+      profileLimit,
+      budgetTokens,
+      "profile",
+      RESIDENT_SECTION_SHARES.profile
+    ) : void 0;
+    const preferenceCandidate2 = legacyMode ? boardOutcome.snapshot.preference.length > 0 || (boardOutcome.snapshot.projectPreference?.length ?? 0) > 0 ? compactBoardSummaries(
+      // 旧读模型兼容：不再按项目/适用性过滤，偏好索引一次取当前可见行。
+      visible([...boardOutcome.snapshot.projectPreference ?? [], ...boardOutcome.snapshot.preference]),
       "偏好：",
       preferenceLimit,
-      budgetTokens
-    );
+      budgetTokens,
+      "preferences",
+      RESIDENT_SECTION_SHARES.preferences
+    ) : fallbackPreferenceItems === void 0 ? void 0 : compactSummaries(fallbackPreferenceItems, "偏好：", preferenceLimit, budgetTokens, "preferences", RESIDENT_SECTION_SHARES.preferences) : fallbackPreferenceItems !== void 0 ? compactSummaries(fallbackPreferenceItems, "偏好：", preferenceLimit, budgetTokens, "preferences", RESIDENT_SECTION_SHARES.preferences) : void 0;
     const stateCandidate2 = compactBoardStates(
       visible(boardOutcome.snapshot.state),
       "当前状态：",
       stateLimit,
       budgetTokens,
+      RESIDENT_SECTION_SHARES.states,
       taskId
     );
+    const profileSource = directProfiles === void 0 ? "read-model" : "write-model";
+    const preferenceSource = directPreferences === void 0 ? "read-model" : "write-model";
     candidates = [
-      ...preferenceCandidate2 === void 0 ? [] : [{ ...preferenceCandidate2, source: "read-model" }],
+      ...profileCandidate2 === void 0 ? [] : [{ ...profileCandidate2, source: profileSource }],
+      ...preferenceCandidate2 === void 0 ? [] : [{ ...preferenceCandidate2, source: preferenceSource }],
       ...stateCandidate2 === void 0 ? [] : [{ ...stateCandidate2, source: "read-model" }],
-      toolHint
+      ...legacyMode ? [legacyToolHint] : []
     ];
   } else {
     if (boardOutcome !== void 0) fallbackReason = staleReason ?? fallbackReasonOf(boardOutcome);
-    const [preferenceItems, states, index] = await Promise.all([
-      preferences === void 0 ? Promise.resolve(void 0) : preferences(preferenceLimit).catch(() => void 0),
+    const [memories, states, index] = await Promise.all([
+      legacy,
       projectKey === void 0 ? Promise.resolve(void 0) : engine.recall({
         query: "当前项目 进行中 阻塞中 等待中",
         scenario: "session-start",
@@ -41170,10 +41915,9 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
         sessionId: context.sessionId,
         injected: true
       }).catch(() => void 0),
-      stats === void 0 ? Promise.resolve(void 0) : stats().catch(() => void 0)
+      legacyMode && stats !== void 0 ? stats().catch(() => void 0) : Promise.resolve(void 0)
     ]);
     recalledStates = states;
-    const indexForResident = index === void 0 || index.recentStates === void 0 ? index : { ...index, recentStates: index.recentStates.filter((item) => !excluded.has(item.id)) };
     const stateHits2 = visible((states?.hits ?? []).map((hit) => ({ ...hit, entityId: hit.entityId })));
     const stateById = new Map(stateHits2.map((hit) => [hit.entityId, hit]));
     const selectedStates = selectCurrentTaskItems(
@@ -41190,18 +41934,23 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
       const hit = stateById.get(item.id);
       return hit === void 0 ? [] : [hit];
     });
+    const profileCandidate2 = profileSnapshot !== void 0 ? compactProfiles(profileSnapshot, budgetTokens, profileLimit) : legacyMode && memories !== void 0 && memories.profile.length > 0 ? compactSummaries(memories.profile, "画像：", profileLimit, budgetTokens, "profile", RESIDENT_SECTION_SHARES.profile) : void 0;
+    const lazyPreferences = legacyMode && fallbackPreferenceItems === void 0 && preferences !== void 0 ? await preferences(preferenceLimit).catch(() => void 0) : void 0;
+    const fallbackPreferences = fallbackPreferenceItems ?? lazyPreferences ?? (memories === void 0 ? void 0 : visibleSummaries(memories.preferences));
+    const preferenceCandidate2 = fallbackPreferences === void 0 ? void 0 : compactSummaries(fallbackPreferences, "偏好：", preferenceLimit, budgetTokens, "preferences", RESIDENT_SECTION_SHARES.preferences);
     candidates = [
-      ...preferenceItems === void 0 ? [] : [compactSummaries(visibleSummaries(preferenceItems), "偏好：", preferenceLimit, budgetTokens)],
-      compactHits(selectedStates, "当前状态：", stateLimit, budgetTokens),
-      ...indexCandidates(indexForResident),
-      toolHint
-    ].filter((candidate) => candidate !== void 0).map((candidate) => candidate.name === "tool-hint" ? candidate : {
+      profileCandidate2,
+      preferenceCandidate2,
+      compactHits(selectedStates, "当前状态：", stateLimit, budgetTokens, RESIDENT_SECTION_SHARES.states),
+      ...legacyMode ? legacyIndexCandidates(index) : [],
+      ...legacyMode ? [legacyToolHint] : []
+    ].filter((candidate) => candidate !== void 0).map((candidate) => ({
       ...candidate,
       source: "write-model",
       ...fallbackReason === void 0 ? {} : { fallbackReason }
-    });
+    }));
   }
-  if (!candidates.some((candidate) => candidate.name === "preferences" || candidate.name === "states")) {
+  if (!candidates.some((candidate) => candidate.name === "profile" || candidate.name === "preferences" || candidate.name === "states")) {
     candidates = [];
   }
   const traceId = newId("trace");
@@ -41258,14 +42007,18 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
     text: JSON.stringify(receipt),
     entityIds: receiptEntityIds
   });
+  const profileBlock = candidates.findIndex((candidate) => candidate.name === "profile");
   const preferenceBlock = candidates.findIndex((candidate) => candidate.name === "preferences");
   const stateBlock = candidates.findIndex((candidate) => candidate.name === "states");
+  const profileBlockId = profileBlock < 0 ? void 0 : residentBlockId(candidates[profileBlock], profileBlock);
   const preferenceBlockId = preferenceBlock < 0 ? void 0 : residentBlockId(candidates[preferenceBlock], preferenceBlock);
   const stateBlockId = stateBlock < 0 ? void 0 : residentBlockId(candidates[stateBlock], stateBlock);
   const blockVisible = (blockId) => blockId !== void 0 && keptBlockIds.has(blockId) && !receipt.quarantinedIds.includes(blockId);
   if (recalledStates !== void 0 && blockVisible(stateBlockId)) notify(recalledStates, onRecall);
+  const profileCandidate = profileBlock < 0 ? void 0 : candidates[profileBlock];
   const preferenceCandidate = preferenceBlock < 0 ? void 0 : candidates[preferenceBlock];
   const stateCandidate = stateBlock < 0 ? void 0 : candidates[stateBlock];
+  const profileHits = blockVisible(profileBlockId) && profileCandidate !== void 0 ? profileCandidate.entities : [];
   const preferenceHits = blockVisible(preferenceBlockId) && preferenceCandidate !== void 0 ? preferenceCandidate.entities : [];
   const stateHits = usedBoards && blockVisible(stateBlockId) && stateCandidate !== void 0 ? stateCandidate.entities : [];
   return {
@@ -41281,6 +42034,7 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
       droppedSections
     },
     receipt,
+    profileHits,
     preferenceHits,
     stateHits
   };
@@ -41940,6 +42694,7 @@ import { createHash as createHash8 } from "node:crypto";
 // packages/v7/src/domain/memory-signal.ts
 var DURABLE_SIGNAL_LABELS = {
   preference: "偏好/习惯",
+  profile: "用户画像/环境",
   decision: "决定/结论",
   fact: "事实",
   constraint: "约束/边界",
@@ -41960,7 +42715,7 @@ var DECISION = /(?:我们决定|我决定|已经决定|决定(?:用|采用|选|�
 var CORRECTION = /(?:纠正|更正|说错|收回|其实不是|不是[^。！？!?\n]{1,40}而是|更正一下|\bcorrection\b|\bactually\b)/i;
 var CONSTRAINT_STRONG = /(?:以后|今后|每次|永远|千万不要|不要再|别再|禁止|不允许|只能|不要(?:再|在|把|让))/i;
 var CONSTRAINT_WEAK = /(?:必须|务必|一定要|只能|不要|不能|禁止|不允许|约束|限制|规则|标准|规范|约定|默认)/i;
-var SELF_FACT = /(?:我是|我的|我在|我用|我用的是|我们用的是|本机|这台|这个项目|我的项目|仓库是|路径是|端口是|版本是|环境是|数据库是|部署在|\bworkspace\b|\bmy\s+(?:machine|repo|project)\b|\bi\s+(?:use|am\s+using)\b)/i;
+var SELF_FACT = /(?:我是|我的|我在|我用|我用的是|我们用的是|本机|这台|\bworkspace\b|\bmy\s+(?:machine|repo|project)\b|\bi\s+(?:use|am\s+using)\b)/i;
 var PROJECT_FACT = /(?:仓库|项目|路径|端口|版本|环境|数据库|生产|repo(?:sitory)?|\bpath\b|\bport\b|\bversion\b|\bdatabase\b|\benvironment\b)/i;
 var PROJECT_ASSERTION = /(?:是|用|在|为|：|:)/;
 var ROOT_CAUSE = /(?:根因|根本原因|原因是|问题出在|问题在于|定位到|定位在|导致(?:了)?|触发(?:了)?|root\s+cause|caused\s+by|the\s+(?:issue|problem|bug)\s+(?:is|was))/i;
@@ -42006,7 +42761,7 @@ function classify(sentence) {
   if (PREFERENCE.test(sentence)) return { kind: "preference", strength: "strong" };
   if (DECISION.test(sentence)) return { kind: "decision", strength: "strong" };
   if (CONSTRAINT_STRONG.test(sentence)) return { kind: "constraint", strength: "strong" };
-  if (SELF_FACT.test(sentence)) return { kind: "fact", strength: "strong" };
+  if (SELF_FACT.test(sentence)) return { kind: "profile", strength: "strong" };
   if (PROJECT_FACT.test(sentence) && PROJECT_ASSERTION.test(sentence)) return { kind: "fact", strength: "strong" };
   if (CONSTRAINT_WEAK.test(sentence)) return { kind: "constraint", strength: "weak" };
   return void 0;
@@ -42224,15 +42979,18 @@ var LAST_ASSISTANT_LIMIT = 2e3;
 var COMPACTION_SUBSTANTIVE_CHARS = 120;
 var HYDRATE_WAIT_MS = 300;
 var PENDING_EVENT_LIMIT = 512;
+var CHECKPOINT_EXPIRY_TURNS = 3;
+var CHECKPOINT_EXPIRY_STEPS = 12;
+var CHECKPOINT_BUDGET_CHARS = 800;
 var ONBOARDING_TEXT = [
   "[OMB 记忆协议｜会话开始]",
-  "OMB 是长期记忆。价值在问题→过程→结论能被接手；只写结论会丢过程。先判断这次工作是什么形状，按形状写：",
-  "1. 刚发现问题：omb_remember(kind=memory, category=clue)（问题+现象+复现+未验证）或 kind=state(in_progress/blocked)。",
-  "2. 探索中：omb_update 状态机（expectedRevision），过程/证据写 attrs.body；过程可标未验证。",
-  "3. 有结论：omb_remember(kind=memory, category=fact)（结论+证据+未决）+ update(state completed) + chain(group 含 state) + link。",
-  "字段：state 的 title/status/time、chain 的 title/group 放顶层；只有状态机有历史。",
-  "自主记录/检索是长期授权，除非用户明确拒绝。",
-  "细节在 omb-memory/omb-recall/omb-state/omb-consolidate；动手前用 `skill` 加载，catalog 摘要不够。"
+  "OMB 是长期记忆：问题→过程→结论能被接手；尝试/歧路也要留，只写结论会丢过程。",
+  "1. 发现问题：memory(category=clue) 或 state(in_progress/blocked)。",
+  "2. 施工中：先建链骨架（title；group 可空），每写一条过程/歧路就追加为成员；不要最后才总结。",
+  "3. 有结论：memory(fact)+证据+未决，update(state completed)，再 omb_link 补血缘。",
+  '画像：omb_remember(kind=chain, profile=user/workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好：memory(tags=["偏好"])，跨项目读取。',
+  "自主记录/检索是长期授权，除非用户明确拒绝；omb_recall 空=无强相关记忆；自动召回为空不注入。",
+  "细节用 skill 加载 omb-memory/omb-recall/omb-state。"
 ].join("\n");
 var OMB_ECHO = /(?:^|\n)\s*\[OMB (?:记忆上下文|事件召回|常驻|记忆检查点|记忆协议)|（trace trc_[a-z0-9]+）|已写入 (?:memory|state|chain) (?:mem|st|chn)_/mu;
 function isOmbEcho(text2) {
@@ -42386,7 +43144,8 @@ var MemoryCheckpointLedger = class {
       text: text2,
       ...position.turn === void 0 ? {} : { turn: position.turn },
       ...position.step === void 0 ? {} : { step: position.step },
-      ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
+      ...position.turn === void 0 ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS },
+      ...position.step === void 0 ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS },
       renders: 0
     });
   }
@@ -42407,7 +43166,8 @@ var MemoryCheckpointLedger = class {
       matchText: `${observation.taskId} ${detail}`,
       ...position.turn === void 0 ? {} : { turn: position.turn },
       ...position.step === void 0 ? {} : { step: position.step },
-      ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
+      ...position.turn === void 0 ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS },
+      ...position.step === void 0 ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS },
       renders: 0
     });
   }
@@ -42441,7 +43201,8 @@ var MemoryCheckpointLedger = class {
       matchText: `${observation.childSessionId ?? ""} ${detail}`,
       ...position.turn === void 0 ? {} : { turn: position.turn },
       ...position.step === void 0 ? {} : { step: position.step },
-      ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
+      ...position.turn === void 0 ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS },
+      ...position.step === void 0 ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS },
       renders: 0
     });
   }
@@ -42477,7 +43238,7 @@ var MemoryCheckpointLedger = class {
   /**
    * 生成本次 pre-step 的检查点文本；空串表示不显示，并应覆盖写空以清掉旧文本。
    *
-   * 显示策略：首次/信号变化/跨轮立即显示；同一轮最多两次，第二次至少隔 12 步。
+   * 显示策略：每个检查点只展示一次；过期只清理未展示项，不做二次催促。
    * 强制检查点（压缩/任务完成/子代理结算）首次立即显示，最多再显示一次。
    *
    * 同步版本不等待持久化恢复；生产 pre-step 用 `renderAsync`。
@@ -42572,7 +43333,8 @@ var MemoryCheckpointLedger = class {
         ...originText === void 0 ? {} : { originText },
         ...position.turn === void 0 ? {} : { turn: position.turn },
         ...position.step === void 0 ? {} : { step: position.step },
-        ...position.turn === void 0 ? {} : { expiresTurn: position.turn + 3 },
+        ...position.turn === void 0 ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS },
+        ...position.step === void 0 ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS },
         seq: state.seq,
         renders: 0
       };
@@ -42705,27 +43467,19 @@ var MemoryCheckpointLedger = class {
   }
   renderNow(sessionId, position) {
     const state = this.stateOf(sessionId);
-    const turn = position.turn;
-    if (turn !== void 0) {
-      const keptPending = [];
-      for (const item of state.pending) {
-        if (item.expiresTurn !== void 0 && turn >= item.expiresTurn) {
-          this.emitExpired(state, item, "signal");
-        } else {
-          keptPending.push(item);
-        }
-      }
-      state.pending.splice(0, state.pending.length, ...keptPending);
-      const keptForced = [];
-      for (const item of state.forced) {
-        if (item.expiresTurn !== void 0 && turn >= item.expiresTurn) {
-          this.emitExpired(state, item, "forced");
-        } else {
-          keptForced.push(item);
-        }
-      }
-      state.forced.splice(0, state.forced.length, ...keptForced);
+    const expired = (item) => item.expiresTurn !== void 0 && position.turn !== void 0 && position.turn >= item.expiresTurn || item.expiresStep !== void 0 && position.step !== void 0 && position.step >= item.expiresStep;
+    const keptPending = [];
+    for (const item of state.pending) {
+      if (expired(item)) this.emitExpired(state, item, "signal");
+      else keptPending.push(item);
     }
+    state.pending.splice(0, state.pending.length, ...keptPending);
+    const keptForced = [];
+    for (const item of state.forced) {
+      if (expired(item)) this.emitExpired(state, item, "forced");
+      else keptForced.push(item);
+    }
+    state.forced.splice(0, state.forced.length, ...keptForced);
     const card = state.onboarded === true ? "" : ONBOARDING_TEXT;
     if (card.length > 0) state.onboarded = true;
     const pendingText = this.pendingText(state, position);
@@ -42781,14 +43535,16 @@ var MemoryCheckpointLedger = class {
     return this.textOf(fresh);
   }
   textOf(items) {
+    const kinds = new Set(items.map((item) => item.kind));
+    const followup = kinds.has("stage") || kinds.has("finding") || kinds.has("project-state") ? "用 omb_remember 写结论/证据/未决；施工中先把当前链骨架建好并追加，不要留到最后再补。" : kinds.has("profile") ? "画像写进绑定的画像链；项目事实/决定不要混入画像。" : kinds.has("preference") || kinds.has("constraint") || kinds.has("correction") ? "稳定的写记忆或链成员；只适用当前项目的写 project。" : "问题记问题，过程边做边记；有结论再写结论+证据。";
     const lines = [
       "[OMB 记忆检查点]",
       `新增 ${items.length} 条可记录内容（问题也算，不只写事实）：`,
       ...items.map((item, index) => `${index + 1}. ${kindLabel(item.kind)}：${excerpt2(item.text)}`),
-      "按形状写：问题记问题，推进更新状态机，有结论写结论+证据+未决。",
-      "成熟时在最终回答前写；未成熟就继续，不要打断当前步骤。"
+      followup
     ];
-    return lines.join("\n");
+    const text2 = lines.join("\n");
+    return text2.length <= CHECKPOINT_BUDGET_CHARS ? text2 : `${text2.slice(0, CHECKPOINT_BUDGET_CHARS - 1)}…`;
   }
   stateOf(sessionId) {
     const existing = this.sessions.get(sessionId);
@@ -42910,6 +43666,7 @@ var MemoryCheckpointLedger = class {
       ...numberOrUndefined(raw.turn) === void 0 ? {} : { turn: numberOrUndefined(raw.turn) },
       ...numberOrUndefined(raw.step) === void 0 ? {} : { step: numberOrUndefined(raw.step) },
       ...numberOrUndefined(raw.expiresTurn) === void 0 ? {} : { expiresTurn: numberOrUndefined(raw.expiresTurn) },
+      ...numberOrUndefined(raw.expiresStep) === void 0 ? {} : { expiresStep: numberOrUndefined(raw.expiresStep) },
       seq: numberOrUndefined(raw.seq) ?? 0,
       renders: typeof raw.renders === "number" ? Math.max(0, Math.trunc(raw.renders)) : 0,
       ...typeof raw.originText === "string" && raw.originText.length > 0 ? { originText: raw.originText.slice(0, MAX_ORIGIN_CHARS2) } : {}
@@ -42928,6 +43685,7 @@ var MemoryCheckpointLedger = class {
       ...numberOrUndefined(raw.turn) === void 0 ? {} : { turn: numberOrUndefined(raw.turn) },
       ...numberOrUndefined(raw.step) === void 0 ? {} : { step: numberOrUndefined(raw.step) },
       ...numberOrUndefined(raw.expiresTurn) === void 0 ? {} : { expiresTurn: numberOrUndefined(raw.expiresTurn) },
+      ...numberOrUndefined(raw.expiresStep) === void 0 ? {} : { expiresStep: numberOrUndefined(raw.expiresStep) },
       renders: typeof raw.renders === "number" ? Math.max(0, Math.trunc(raw.renders)) : 0,
       ...numberOrUndefined(raw.lastRenderTurn) === void 0 ? {} : { lastRenderTurn: numberOrUndefined(raw.lastRenderTurn) },
       ...numberOrUndefined(raw.lastRenderStep) === void 0 ? {} : { lastRenderStep: numberOrUndefined(raw.lastRenderStep) }
@@ -43834,7 +44592,8 @@ function createHostHooks(deps) {
       session.pendingT1.delete(sessionId);
       session.residentCache.delete(sessionId);
     }
-    const cached2 = session.residentCache.get(sessionId);
+    const cacheable = turn !== void 0;
+    const cached2 = cacheable ? session.residentCache.get(sessionId) : void 0;
     let resident = cached2 !== void 0 && cached2.turn === turn ? cached2.text : "";
     if (resident.length === 0) {
       const cooled = await cooledEntityIds(sessionId, turn);
@@ -43852,7 +44611,10 @@ function createHostHooks(deps) {
           deps.boards(),
           {
             ...session.currentTaskId(sessionId) === void 0 ? {} : { taskId: session.currentTaskId(sessionId) },
-            ...excludeEntityIds === void 0 ? {} : { excludeEntityIds }
+            ...excludeEntityIds === void 0 ? {} : { excludeEntityIds },
+            ...store.residentProfiles === void 0 ? {} : { residentProfiles: (query) => store.residentProfiles(query) },
+            ...store.residentPreferences === void 0 ? {} : { residentPreferences: (limit) => store.residentPreferences(limit) },
+            ...store.residentMemories === void 0 ? {} : { residentMemories: (query) => store.residentMemories(query) }
           }
         ),
         1500
@@ -43868,12 +44630,13 @@ function createHostHooks(deps) {
           logger.warn("T0 常驻 trace 写入失败", messageOf8(error62));
         });
         await Promise.all([
+          session.recordResidentHits(sessionId, turn, built.trace.traceId, "T0 常驻画像", built.profileHits),
           session.recordResidentHits(sessionId, turn, built.trace.traceId, "T0 常驻偏好", built.preferenceHits),
           session.recordResidentHits(sessionId, turn, built.trace.traceId, "T0 常驻状态", built.stateHits)
         ]);
         await session.flushEvidence(sessionId);
       }
-      rememberSessionState(session.residentCache, sessionId, { turn, text: resident });
+      if (cacheable) rememberSessionState(session.residentCache, sessionId, { turn, text: resident });
     }
     const toolText = lastToolText(record2["messages"]);
     const failure2 = lastToolFailure.get(sessionId);
@@ -44860,7 +45623,11 @@ function apply(ctx, rawConfig) {
     engine,
     dynamicService,
     (injection) => session.rememberPendingRecall(injection),
-    { manualScoreFloor: retrievalConfig.manualScoreFloor }
+    {
+      manualScoreFloor: retrievalConfig.manualScoreFloor,
+      manualVectorStrongFloor: retrievalConfig.manualVectorStrongFloor,
+      manualVectorConsensusFloor: retrievalConfig.manualVectorConsensusFloor
+    }
   );
   const maintenance = new PostgresMaintenance(store.db);
   const timerStore = new PostgresTimerStore(store.db);
