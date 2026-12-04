@@ -208,7 +208,8 @@ export class DefaultDynamicResolver implements DynamicResolver {
       perEntity[ref.attr ?? ''] = value === undefined ? null : value
       refs[ref.entityId] = perEntity
     }
-    const input: JsonValue = { refs, attrs: {}, now: context.now }
+    // ctx.attrs 是当前实体自有属性，不是外部引用；缺省空对象只用于旧测试替身。
+    const input: JsonValue = { refs, attrs: context.attrs ?? {}, now: context.now }
     const options: { timeoutMs?: number; memoryMb?: number } = {}
     if (spec.timeoutMs !== undefined) options.timeoutMs = spec.timeoutMs
     if (spec.memoryMb !== undefined) options.memoryMb = spec.memoryMb

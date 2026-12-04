@@ -859,17 +859,20 @@ describe('plugin：loop 删除后的巩固调度（真实 PostgreSQL + pg-boss�
         'EntityCreated 被 relay 投递',
       )
       expect(outboxStatus).toBe('done')
-      // refresh:event 这个 singletonKey 只有事件 reaction 会用（timer 驱动的是 <job>:<bucket>）。
+      // refresh:event:<entityId> 只有事件 reaction 会用（timer 驱动的是 <job>:<bucket>）；
+      // 逐实体 key 避免同一窗口内多个实体被一个全局 singleton 吞掉。
+      const eventKey = `refresh:event:${written}`
       const queued = await waitFor(
         async () => {
           const rows = await db.db.query<{ singleton_key: string | null }>(
-            "select singleton_key from pgboss.job where name = 'omb.refresh' and singleton_key = 'refresh:event'",
+            "select singleton_key from pgboss.job where name = 'omb.refresh' and singleton_key = $1",
+            [eventKey],
           )
           return rows.rows[0]
         },
         'EntityCreated → enqueue-refresh',
       )
-      expect(queued.singleton_key).toBe('refresh:event')
+      expect(queued.singleton_key).toBe(eventKey)
       // 任务真的执行：动态属性被刷新出缓存值（不是只入队不消费）。
       const refreshed = await waitFor(
         async () => {
