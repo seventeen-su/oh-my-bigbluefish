@@ -1,6 +1,6 @@
 # OMB 当前架构
 
-本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.4.20。
+本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.5.11。
 
 ## 目标与边界
 
@@ -35,8 +35,13 @@ domain <- ports <- app / retrieval / recall / jobs <- adapters <- plugin/v7
 - `omb.entity_view` 在写事务内从属性派生；检索、投影、审计读取派生结果。
 - 归档是软删除：不物理删除，已有链接/组仍可解析，普通检索默认排除。
 - 项目身份拆为 `projectId`、`workspaceId`、`repositoryId`、`branchId`；worktree 共享项目知识，分支身份独立。
-- 记忆、状态和思维链都支持历史版本；状态推进必须携带 `expectedRevision`。
+- 只有状态机自动保存历史快照；状态推进必须携带 `expectedRevision`，记忆/思维链的原地更新会覆盖旧正文。
 - `supersedes` 是生命周期：`active / superseded / retracted / archived`，带 `valid_from / valid_to`。当前召回排除历史事实，历史检索和显式时间窗仍可读到。
+- 思维链的 `group` 是**嵌套/包含**关系（派生 `chain_member`），可以为空、可以包含 memory/state/state_version/chain；多父与环合法，遍历端用 visited + 深度 8 截断。它和 `link`、动态 `reference` 是不同关系：`reference` 是计算依赖，解析栈检测环并限制深度；嵌套不建立依赖边。
+- chain 除 `title/group` 外的每个非保留属性都是一张 Sheet（多属性/多 Sheet）；召回只给短预览，不把整条链的正文一次搬入上下文。
+- 召回显示链时，链成员不再作为独立命中重复展示；单独召回成员时在命中行标注 `所属链`。检查点提醒有轮次与步数双时效（3 轮/12 步先到者），过期后不再注入。
+
+动态代码的 `ref` 扫描跳过字符串/注释，写事务派生依赖边与解析器预加载共用同一扫描器；`ctx.attrs` 注入当前实体自有属性，不再恒为空。引用、链接与嵌套共用事件失效：chain 成员变更写 `origin='nest'` 依赖边，成员更新在同一写事务标记链的动态属性，由同一条 outbox 事件立即触发 `omb.refresh`，不等周期兜底。事件 reaction 的自身刷新 singletonKey 带 entityId，避免同一窗口内多个实体被一个全局 key 吞掉。
 
 ## 写路径
 
@@ -63,7 +68,7 @@ trigger / fulltext / single_char / vector / time / state_board
 
 整条召回管线有**统一总预算**（默认 1500ms，其中阶段一/图扩展 1200ms、后处理保留 300ms）：摘要、精排富化、通道错误审计、`recall_event` 与访问计数只能用剩余预算；预算不足的步骤直接跳过，超时写入可解释的 warning / `deadline` emptyReason，不返回半成品。
 
-T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除，查询切面少于 3 个时至少命中 n-1 个；切面更多时按 `spanCoverage=0.6` 计算（5 个切面至少 3 个、8 个至少 5 个），且必须有路径/错误码/版本/ID/引号锚点或至少 3 个内容切面；无强证据返回 `insufficient-aspect-coverage` 空结果。T2 手动检索不走这道严格门，但有最低相关度：只保留分数 ≥ 本轮最高分 × 0.55 的命中，第一名始终保留，不用不相干条目凑满 limit。
+T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除，查询切面少于 3 个时至少命中 n-1 个；切面更多时按 `spanCoverage=0.6` 计算（5 个切面至少 3 个、8 个至少 5 个），且必须有路径/错误码/版本/ID/引号锚点或至少 3 个内容切面；无强证据返回 `insufficient-aspect-coverage` 空结果。T2 手动检索不走这道严格门，但有**绝对证据门**：全文/触发/连续单字命中，或向量 cosine ≥0.60；向量 0.52–0.60 只有在同一条命中上还有词法通道时才保留；时间/状态通道只在显式 `timeFrom/timeTo` 或 `status` 查询时算证据。通过后再按 0.55×最高分的相对地板过滤；全部被过滤时返回 `weak-relevance` 与“无强相关记忆”空反馈，不用低分条目凑满 limit。T1 为空时不注入任何 header/空壳。
 
 融合使用 RRF，常数固定为 60。融合分不是概率：门控同时看原始分、多通道排名共识、单通道排名、相对分与**绝对相关性**。绝对证据来自精确 trigger/错误码/路径命中、真实语料校准的全文下限（ts_rank_cd/ts_rank 0.025）、真实 BGE 余弦下限（0.52）或连续单字子串；没有绝对证据的候选不返回，整批都没有时返回 `no-absolute-evidence` 空结果。query 侧向量走 `embedQuery()`（BGE 推荐指令前缀），文档侧仍走 `embed()`。显式 channels 限定的结构查询（T0 状态看板）与查询自带“昨天/最近 N 天”的纯时间查询分别按结构/时间证据放行。全部候选先做摘要特征初排，再对 Top K 一次批量富化精排；缺失富化按中性处理，避免只给前 24 条证据。
 
@@ -71,7 +76,7 @@ T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除�
 
 召回层：
 
-- **T0**：长期偏好与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有偏好/状态内容时整段为空（不注入只有 header 的空壳）。状态看板的 `taskId` 来自 `attrs.taskId`（其次 `attrs.goalId`）：`state_board` 表本身没有该列（008 迁移已发布，不改），读查询从同事务派生的 `entity_view.attrs` 取，写模型回退从 `attribute` 现读；宿主 `team:<id>`/`goal:<id>` 与属性里的裸 id 按同一任务匹配，不同前缀不混同。属性里没有任务键的行无法证明归属，显式任务过滤下退化为“最近状态窗口”（7 天），不会伪造任务匹配。
+- **T0**：绑定当前用户的画像链、绑定当前工作区的画像链与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有画像/偏好/状态内容时整段为空（不注入只有 header 的空壳），也不再注入库索引/固定工具提示。画像不新增实体 kind，而是显式 `chain`：`attrs.chainRole=profile`、`profileOwner=user|workspace`、`profileKey`（用户 `default`，工作区为 `workspaceId`）；用户链 `scope=global`，工作区链 `scope=project`，允许初始空链。T0 只注入链摘要、直接成员索引与 Sheet 预览，成员正文留给 T1/T2；其它工作区的画像链不被 T0 绑定注入，但仍可跨项目召回。`025_chain_nesting.sql` 为 `(profileOwner, profileKey)` 建唯一部分索引，同一 binding 只保留一条当前链。偏好仍是普通 `memory` + `tags=["偏好"]`，跨项目读取，不按 scope/`appliesTo` 硬隔离；T0 只取少量索引，详情由强相关召回提供。状态看板的 `taskId` 来自 `attrs.taskId`（其次 `attrs.goalId`）：`state_board` 表本身没有该列（008 迁移已发布，不改），读查询从同事务派生的 `entity_view.attrs` 取，写模型回退从 `attribute` 现读；宿主 `team:<id>`/`goal:<id>` 与属性里的裸 id 按同一任务匹配，不同前缀不混同。属性里没有任务键的行无法证明归属，显式任务过滤下退化为“最近状态窗口”（7 天），不会伪造任务匹配。
 - **T1**：用户消息、工具结果、错误和路径等事件触发；内容窗口在 90 步/7 轮内去重；绝对相关性不达标时返回空，不注入 header/空壳。
 - **T2**：`omb_recall` 主动检索。
 
@@ -82,7 +87,7 @@ T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除�
 - outbox 使用 LISTEN/NOTIFY 唤醒，带退避、死信、重连 reconcile；不靠固定轮询。
 - 10 个巩固任务都有真实 workflow definition；timer 到点只 `startRun`，step 调用与 pg-boss handler 共用 runner，保留 commandId 幂等、重试、人工 retry 和崩溃恢复。
 - timer 承担 durable schedule；事件反应触发定向工作流，不新增固定轮询。
-- 投影只做 `preference_board` / `state_board` 增量投影；水位超龄时 T0 回退写模型并记录原因。
+- 投影仍保留 `preference_board`（偏好兼容）与 `state_board` 增量投影；7.5.11 的 T0 生产路径只读状态板，画像链/偏好索引由 store 直读，水位超龄时状态回退写模型并记录原因。
 - 状态更新和自动刷新都用 revision CAS；冲突返回完整差异，自动刷新不得覆盖人工修改。
 - 动态属性建立有向依赖图；目标更新只标记依赖闭包 stale，按深度定向刷新，深度上限 4。
 - `managePostgres` 生命周期用进程级引用计数和串行状态机；`dispose` 等待后台任务、监听器、连接池和宿主钩子收尾。
@@ -98,7 +103,7 @@ Retrieved -> Referenced -> Utilized -> Validated
 
 记录会话刚写的实体在 y=3 轮内不进入该会话的 T1/T0 自动注入；compaction 清该会话冷却，其他会话和子代理按独立 session 计数。T0/T1/T2 每次真实注入都写逐实体 receipt：`kept` 或 `quarantined`，未展示无条目。adoption 的 Retrieved 与后续三层只从 receipt 的 `kept` 派生；`recall_event` 只是事件审计，不能伪造采用。
 
-主动记忆不只看用户消息：助手可见正文里的根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点；`reasoning` 块、OMB 自己的注入/工具回显和 `plugin:*`/`skill-catalog` 消息不参与。每个检查点只展示一次，跨轮不重复、没有“上一轮未记录”的二次催促；新信号只补报新增项。会话首次 pre-step 与压缩后首次还会注入 OMB 能力卡，说明问题/过程/结论三种形状、工具顺序与四个 skill；DSH 的 skill catalog 只注入 name+description，模型不加载就看不到完整规则，所以静态协议和能力卡都点名 `omb-memory`/`omb-recall`/`omb-state`/`omb-consolidate` 并要求真正动手前用 `skill` 加载。
+主动记忆不只看用户消息：助手可见正文里的根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点；`reasoning` 块、OMB 自己的注入/工具回显和 `plugin:*`/`skill-catalog` 消息不参与。每个检查点只展示一次，跨轮不重复、没有“上一轮未记录”的二次催促；新信号只补报新增项。会话首次 pre-step 与压缩后首次还会注入 OMB 能力卡，说明问题/过程/结论三种形状、画像链 binding/偏好约定、边做边建链的顺序与四个 skill；待办/强制提醒带轮次和步数双时效；DSH 的 skill catalog 只注入 name+description，模型不加载就看不到完整规则，所以静态协议和能力卡都点名 `omb-memory`/`omb-recall`/`omb-state`/`omb-consolidate` 并要求真正动手前用 `skill` 加载。用户第一人称/本机事实识别为 `profile` 信号，提醒时写入绑定用户的画像链，不再混成项目 fact，也不再用 `tags=["画像"]` 旁路。
 
 compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命周期事件（另有 `compaction/summary-error` 仅用于摘要失败恢复），最早能在 `compaction/start` 入队，下一次 pre-step 才展示，因此无法保证“压缩前一定已落库”；检查点文案明确说明压缩已发生、关键结论没落库现在补写。子代理没有 omb_* 工具，父会话负责代写；但 DSH 只有 `delivery=parent` 才产生 `subagent-settled` 通知，`delivery=caller`（workflow/team 等调用方）只把结果返回给调用方，OMB 父会话不会自动收到结算检查点，必须由调用方把结论带回并显式写入。
 

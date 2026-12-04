@@ -8,6 +8,7 @@ user-invocable: false
 
 ## 什么时候写
 
+- 用户给出用户画像/环境/工具链（身份、操作系统、Shell、编辑器、长期目标、沟通方式）；
 - 用户给出长期偏好、已确认事实、项目决定、稳定约束；
 - 任务中出现了一条尚未证实、但以后可能有用的线索；
 - 需要记录一条日志类事件（不必证实，但以后可能要追溯）；
@@ -38,11 +39,26 @@ user-invocable: false
 
 - `memory`：必填 `category`（fact/clue/event）；至少一个非空可选属性。`fact` 是已证实稳定内容，`clue` 是未证实内容，`event` 是日志类非知识内容。标题可用顶层 `title` 或 `attrs.title`，正文放 `attrs.body`，摘要放 `attrs.summary`。
 - `state`：必填 `title`、`status`、`time`，**放顶层**，不要放 `attrs`；不要给 `category`。
-- `chain`：必填 `title`、`group`，**放顶层**；`group` 是记忆、状态机或状态历史 id 列表，创建时就要定下来（先想清楚整条弧），不要求它们之间已有链接。
+- `chain`：必填 `title`，**放顶层**；`group` 是成员 id 列表，可为空，可包含记忆、状态机、状态历史或另一条链（嵌套/多父/环都允许，遍历端有深度与 visited 截断）。施工开始先建空链/骨架，过程中边做边追加，不要最后才总结；链的其它非保留属性就是多 Sheet。
 
 字段放错位置会得到 `invalid-input`：`state` 的 `title/status/time`、`chain` 的 `title/group` 都不允许在 `attrs` 里重复。只有状态机会自动保存历史快照，`memory`/`chain` 没有历史版本。
 
-`scope` 缺省是 project（由会话 cwd 推项目键）；没有 cwd 时项目作用域无法确定，写入会被拒绝（`invalid-input`）；跨项目偏好显式给 `scope=global`。
+`scope` 缺省是 project（由会话 cwd 推项目键）；没有 cwd 时项目作用域无法确定，写入会被拒绝（`invalid-input`）。用户画像与跨项目偏好显式给 `scope=global`；项目内偏好用 `scope=project`，不要写到全局。
+
+## 画像链与偏好（T0 常驻）
+
+T0 只注入三类内容：**绑定当前用户的画像链**、**绑定当前工作区的画像链**、**当前任务状态**。普通项目事实、决定、bug 记录不进 T0，靠 T1/T2 召回。
+
+| 内容 | 写法 | T0 行为 |
+|---|---|---|
+| 用户画像/环境/工具链 | `chain(profile="user", title="用户画像")` | 注入链摘要 + 直接成员索引 + Sheet 预览；不注入成员正文 |
+| 工作区画像 | `chain(profile="workspace", title="工作区画像")` | 只注入当前 `workspaceId` 绑定的链；其它工作区链仍可被 T2 跨项目召回 |
+| 偏好 | `memory(tags=["偏好"])` | 跨项目读取，按 pinned/salience 取前几条；不按 scope 硬隔离 |
+
+- 画像链可以初始为空（`group=[]`）；先建链，再在施工中把身份/环境/工具/工作方式写成记忆或状态并追加为成员。建链前先 `omb_recall` 查「用户画像/工作区画像」，已有链用 `omb_update` 追加，不重复建（同一 binding 有唯一索引）。
+- 画像链的 `chainRole/profileOwner/profileKey` 由 `profile` 参数自动补全；不要手写标签旁路，也不要让后台抽取合并画像。
+- 用户画像只允许 `scope=global`；工作区画像只允许 `scope=project`。项目事实/决定不要塞画像。
+- 偏好与画像分开：偏好是行为规则，仍然可以按普通记忆检索；不再有 `appliesTo` 项目白名单，T0 只做少量索引，详情用 `omb_recall`。
 
 ## 属性
 
@@ -79,10 +95,12 @@ user-invocable: false
 ## 关系与组
 
 - `omb_link`：`from`/`to`/`relation` 必填，`relation` 1–64 字符；`directed` 缺省 true，`strength` 缺省 0.5；已归档端点默认拒绝，`allowArchived=true` 才放行。取消链接用 `unlinkId`。
-- 建组用 `omb_remember kind=chain`，不要把组当链接。
+- 建组用 `omb_remember kind=chain`；`group=[]` 创建空链，之后 `omb_update(id, expectedRevision, group=[...])` 追加/重排。链可以嵌套链；嵌套只是 group 属性层，不是 link/reference。
+- 链的 `attrs` 除 `group`/`title` 外可写多个 Sheet；召回只显示短预览，正文按需 `omb_recall`。
 
 ## 不要做
 
 - 不要把用户原话改写成有损摘要；需要摘要时放可选属性 `summary`，保留原文。
+- 不要把项目事实/决定塞进 `画像`/`偏好`；T0 会按跨项目内容注入，污染其它项目。
 - 不要为了「看起来完整」编造属性值；没有值就不写。
 - 不要在没有 id 的情况下声称更新了某条记忆。
