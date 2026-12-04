@@ -87,6 +87,8 @@ interface PendingSignal extends DurableSignal {
   readonly step?: number
   /** 超过这个轮次仍没有写入就过期，避免误判永久刷屏；新用户消息会重新入队。 */
   readonly expiresTurn?: number
+  /** 超过这个步数仍没有写入就过期；与轮次取先到者。 */
+  readonly expiresStep?: number
   readonly seq: number
   /** 已经真正展示给模型的次数；0 表示模型在提醒前就自己写了（自动兜底）。 */
   renders: number
@@ -108,7 +110,8 @@ interface ForcedCheckpoint {
   readonly turn?: number
   readonly step?: number
   readonly expiresTurn?: number
-  /** 已展示次数；最多 2 次（首次 + 隔 12 步/跨轮的一次升级），避免每步刷屏。 */
+  readonly expiresStep?: number
+  /** 已展示次数；展示一次后不再重复。 */
   renders: number
   lastRenderTurn?: number
   lastRenderStep?: number
@@ -167,6 +170,13 @@ const COMPACTION_SUBSTANTIVE_CHARS = 120
 const HYDRATE_WAIT_MS = 300
 /** 数据库长时间不可用时，待写事件不能无限占内存；保留最近一批，旧事件由失败日志暴露。 */
 const PENDING_EVENT_LIMIT = 512
+/**
+ * 提醒时效只按会话位置，不按墙钟：3 轮 / 12 步先到者过期。
+ * 与 T1 的 7 轮/90 步、检查点二次升级的 12 步参考同一量纲；没有位置时靠只展示一次兜底。
+ */
+const CHECKPOINT_EXPIRY_TURNS = 3
+const CHECKPOINT_EXPIRY_STEPS = 12
+const CHECKPOINT_BUDGET_CHARS = 800
 
 /**
  * 会话能力卡：只在会话第一次 pre-step 与压缩后第一次 pre-step 注入。
@@ -176,13 +186,13 @@ const PENDING_EVENT_LIMIT = 512
  */
 const ONBOARDING_TEXT = [
   '[OMB 记忆协议｜会话开始]',
-  'OMB 是长期记忆。价值在问题→过程→结论能被接手；只写结论会丢过程。先判断这次工作是什么形状，按形状写：',
-  '1. 刚发现问题：omb_remember(kind=memory, category=clue)（问题+现象+复现+未验证）或 kind=state(in_progress/blocked)。',
-  '2. 探索中：omb_update 状态机（expectedRevision），过程/证据写 attrs.body；过程可标未验证。',
-  '3. 有结论：omb_remember(kind=memory, category=fact)（结论+证据+未决）+ update(state completed) + chain(group 含 state) + link。',
-  '字段：state 的 title/status/time、chain 的 title/group 放顶层；只有状态机有历史。',
-  '自主记录/检索是长期授权，除非用户明确拒绝。',
-  '细节在 omb-memory/omb-recall/omb-state/omb-consolidate；动手前用 `skill` 加载，catalog 摘要不够。',
+  'OMB 是长期记忆：问题→过程→结论能被接手；尝试/歧路也要留，只写结论会丢过程。',
+  '1. 发现问题：memory(category=clue) 或 state(in_progress/blocked)。',
+  '2. 施工中：先建链骨架（title；group 可空），每写一条过程/歧路就追加为成员；不要最后才总结。',
+  '3. 有结论：memory(fact)+证据+未决，update(state completed)，再 omb_link 补血缘。',
+  '画像：omb_remember(kind=chain, profile=user/workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好：memory(tags=["偏好"])，跨项目读取。',
+  '自主记录/检索是长期授权，除非用户明确拒绝；omb_recall 空=无强相关记忆；自动召回为空不注入。',
+  '细节用 skill 加载 omb-memory/omb-recall/omb-state。',
 ].join('\n')
 
 /** OMB 自己的注入/工具回显：这些文本不能反过来被当成助手结论。 */
@@ -379,7 +389,8 @@ export class MemoryCheckpointLedger {
       text,
       ...(position.turn === undefined ? {} : { turn: position.turn }),
       ...(position.step === undefined ? {} : { step: position.step }),
-      ...(position.turn === undefined ? {} : { expiresTurn: position.turn + 3 }),
+      ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
+      ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
       renders: 0,
     })
   }
@@ -410,7 +421,8 @@ export class MemoryCheckpointLedger {
       matchText: `${observation.taskId} ${detail}`,
       ...(position.turn === undefined ? {} : { turn: position.turn }),
       ...(position.step === undefined ? {} : { step: position.step }),
-      ...(position.turn === undefined ? {} : { expiresTurn: position.turn + 3 }),
+      ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
+      ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
       renders: 0,
     })
   }
@@ -451,7 +463,8 @@ export class MemoryCheckpointLedger {
       matchText: `${observation.childSessionId ?? ''} ${detail}`,
       ...(position.turn === undefined ? {} : { turn: position.turn }),
       ...(position.step === undefined ? {} : { step: position.step }),
-      ...(position.turn === undefined ? {} : { expiresTurn: position.turn + 3 }),
+      ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
+      ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
       renders: 0,
     })
   }
@@ -494,7 +507,7 @@ export class MemoryCheckpointLedger {
   /**
    * 生成本次 pre-step 的检查点文本；空串表示不显示，并应覆盖写空以清掉旧文本。
    *
-   * 显示策略：首次/信号变化/跨轮立即显示；同一轮最多两次，第二次至少隔 12 步。
+   * 显示策略：每个检查点只展示一次；过期只清理未展示项，不做二次催促。
    * 强制检查点（压缩/任务完成/子代理结算）首次立即显示，最多再显示一次。
    *
    * 同步版本不等待持久化恢复；生产 pre-step 用 `renderAsync`。
@@ -612,7 +625,8 @@ export class MemoryCheckpointLedger {
         ...(originText === undefined ? {} : { originText }),
         ...(position.turn === undefined ? {} : { turn: position.turn }),
         ...(position.step === undefined ? {} : { step: position.step }),
-        ...(position.turn === undefined ? {} : { expiresTurn: position.turn + 3 }),
+        ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
+        ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
         seq: state.seq,
         renders: 0,
       }
@@ -772,27 +786,22 @@ export class MemoryCheckpointLedger {
     // 即使这个会话还没有任何信号，首次 pre-step 也要拿到能力卡：这是模型知道 OMB
     // 存在、知道问题/过程/结论都可以写的唯一时机。
     const state = this.stateOf(sessionId)
-    const turn = position.turn
-    if (turn !== undefined) {
-      const keptPending: PendingSignal[] = []
-      for (const item of state.pending) {
-        if (item.expiresTurn !== undefined && turn >= item.expiresTurn) {
-          this.emitExpired(state, item, 'signal')
-        } else {
-          keptPending.push(item)
-        }
-      }
-      state.pending.splice(0, state.pending.length, ...keptPending)
-      const keptForced: ForcedCheckpoint[] = []
-      for (const item of state.forced) {
-        if (item.expiresTurn !== undefined && turn >= item.expiresTurn) {
-          this.emitExpired(state, item, 'forced')
-        } else {
-          keptForced.push(item)
-        }
-      }
-      state.forced.splice(0, state.forced.length, ...keptForced)
+    // 轮次/步数先到者过期；没有位置时靠“只展示一次”自然退场，不引入墙钟。
+    const expired = (item: PendingSignal | ForcedCheckpoint): boolean =>
+      (item.expiresTurn !== undefined && position.turn !== undefined && position.turn >= item.expiresTurn)
+      || (item.expiresStep !== undefined && position.step !== undefined && position.step >= item.expiresStep)
+    const keptPending: PendingSignal[] = []
+    for (const item of state.pending) {
+      if (expired(item)) this.emitExpired(state, item, 'signal')
+      else keptPending.push(item)
     }
+    state.pending.splice(0, state.pending.length, ...keptPending)
+    const keptForced: ForcedCheckpoint[] = []
+    for (const item of state.forced) {
+      if (expired(item)) this.emitExpired(state, item, 'forced')
+      else keptForced.push(item)
+    }
+    state.forced.splice(0, state.forced.length, ...keptForced)
     const card = state.onboarded === true ? '' : ONBOARDING_TEXT
     if (card.length > 0) state.onboarded = true
     const pendingText = this.pendingText(state, position)
@@ -852,14 +861,24 @@ export class MemoryCheckpointLedger {
   }
 
   private textOf(items: readonly PendingSignal[]): string {
+    const kinds = new Set(items.map(item => item.kind))
+    const followup = kinds.has('stage') || kinds.has('finding') || kinds.has('project-state')
+      ? '用 omb_remember 写结论/证据/未决；施工中先把当前链骨架建好并追加，不要留到最后再补。'
+      : kinds.has('profile')
+        ? '画像写进绑定的画像链；项目事实/决定不要混入画像。'
+        : kinds.has('preference') || kinds.has('constraint') || kinds.has('correction')
+          ? '稳定的写记忆或链成员；只适用当前项目的写 project。'
+          : '问题记问题，过程边做边记；有结论再写结论+证据。'
     const lines = [
       '[OMB 记忆检查点]',
       `新增 ${items.length} 条可记录内容（问题也算，不只写事实）：`,
       ...items.map((item, index) => `${index + 1}. ${kindLabel(item.kind)}：${excerpt(item.text)}`),
-      '按形状写：问题记问题，推进更新状态机，有结论写结论+证据+未决。',
-      '成熟时在最终回答前写；未成熟就继续，不要打断当前步骤。',
+      followup,
     ]
-    return lines.join('\n')
+    const text = lines.join('\n')
+    return text.length <= CHECKPOINT_BUDGET_CHARS
+      ? text
+      : `${text.slice(0, CHECKPOINT_BUDGET_CHARS - 1)}…`
   }
 
   private stateOf(sessionId: string): SessionMemory {
@@ -994,6 +1013,7 @@ export class MemoryCheckpointLedger {
       ...(numberOrUndefined(raw.turn) === undefined ? {} : { turn: numberOrUndefined(raw.turn) }),
       ...(numberOrUndefined(raw.step) === undefined ? {} : { step: numberOrUndefined(raw.step) }),
       ...(numberOrUndefined(raw.expiresTurn) === undefined ? {} : { expiresTurn: numberOrUndefined(raw.expiresTurn) }),
+      ...(numberOrUndefined(raw.expiresStep) === undefined ? {} : { expiresStep: numberOrUndefined(raw.expiresStep) }),
       seq: numberOrUndefined(raw.seq) ?? 0,
       renders: typeof raw.renders === 'number' ? Math.max(0, Math.trunc(raw.renders)) : 0,
       ...(typeof raw.originText === 'string' && raw.originText.length > 0
@@ -1015,6 +1035,7 @@ export class MemoryCheckpointLedger {
       ...(numberOrUndefined(raw.turn) === undefined ? {} : { turn: numberOrUndefined(raw.turn) }),
       ...(numberOrUndefined(raw.step) === undefined ? {} : { step: numberOrUndefined(raw.step) }),
       ...(numberOrUndefined(raw.expiresTurn) === undefined ? {} : { expiresTurn: numberOrUndefined(raw.expiresTurn) }),
+      ...(numberOrUndefined(raw.expiresStep) === undefined ? {} : { expiresStep: numberOrUndefined(raw.expiresStep) }),
       renders: typeof raw.renders === 'number' ? Math.max(0, Math.trunc(raw.renders)) : 0,
       ...(numberOrUndefined(raw.lastRenderTurn) === undefined ? {} : { lastRenderTurn: numberOrUndefined(raw.lastRenderTurn) }),
       ...(numberOrUndefined(raw.lastRenderStep) === undefined ? {} : { lastRenderStep: numberOrUndefined(raw.lastRenderStep) }),

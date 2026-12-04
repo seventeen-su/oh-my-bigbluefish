@@ -3,13 +3,21 @@ import { MemoryCheckpointLedger } from '../../../plugin/v7/memory-check.js'
 import type { CheckpointEventInput } from '../../../packages/v7/src/ports/checkpoints.js'
 
 describe('主动记忆检查点账本', () => {
+  it('无 turn 时按步数过期，不使用墙钟', () => {
+    const ledger = new MemoryCheckpointLedger()
+    ledger.observeCompaction('s-step', 'auto', 'cmp-step', { step: 1 })
+    expect(ledger.render('s-step', { step: 1 })).toContain('[OMB 记忆检查点｜压缩前]')
+    expect(ledger.render('s-step', { step: 12 })).toBe('')
+    expect(ledger.render('s-step', { step: 13 })).toBe('')
+    expect(ledger.forcedCount('s-step')).toBe(0)
+  })
+
   it('首次 pre-step 注入能力卡与检查点，之后同一批信号不再重复提醒', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeUserMessage('s1', '以后不要在我电脑生产端做实验', { turn: 1, step: 1 })
 
     const text = ledger.render('s1', { turn: 1, step: 1 })
     expect(text).toContain('[OMB 记忆协议｜会话开始]')
-    expect(text).toContain('先判断这次工作是什么形状')
     expect(text).toContain('问题→过程→结论')
     expect(text).toContain('自主记录/检索是长期授权')
     expect(text).toContain('omb-memory')

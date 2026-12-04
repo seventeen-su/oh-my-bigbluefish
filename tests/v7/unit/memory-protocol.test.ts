@@ -40,6 +40,8 @@ describe('常驻记忆协议', () => {
     expect(section.text).toContain('先判形状')
     expect(section.text).toContain('自主记录/检索是长期授权')
     expect(section.text).toContain('问题、过程、结论都可写')
+    expect(section.text).toContain('profile=user|workspace')
+    expect(section.text).toContain('空=无强相关记忆')
     expect(section.text).toContain('omb-memory/omb-recall/omb-state/omb-consolidate')
   })
 
