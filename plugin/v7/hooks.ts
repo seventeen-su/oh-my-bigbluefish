@@ -26,6 +26,7 @@ import type { EventCaptureHandle } from '../../packages/v7/src/adapters/dsh/even
 import type { PostgresStore } from '../../packages/v7/src/adapters/postgres/store.js'
 import type { RecallEngine } from '../../packages/v7/src/retrieval/engine.js'
 import type { RecallScenario } from '../../packages/v7/src/retrieval/types.js'
+import type { ResidentMemoryQuery, ResidentProfileQuery } from '../../packages/v7/src/ports/store.js'
 import type { ResidentBoardsOptions, RecallNotice } from '../../packages/v7/src/recall/resident.js'
 import { buildEventRecallText, buildResident } from '../../packages/v7/src/recall/resident.js'
 import { recallScenarioForQuery } from '../../packages/v7/src/app/recall.js'
@@ -590,7 +591,9 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       // 压缩/子任务切换后常驻层必须重建，不能吃同一 turn 的旧文本。
       session.residentCache.delete(sessionId)
     }
-    const cached = session.residentCache.get(sessionId)
+    // 没有 turn 的宿主不能把“undefined===undefined”当成同一轮：否则整个会话只建一次 T0。
+    const cacheable = turn !== undefined
+    const cached = cacheable ? session.residentCache.get(sessionId) : undefined
     let resident = cached !== undefined && cached.turn === turn ? cached.text : ''
     if (resident.length === 0) {
       const cooled = await cooledEntityIds(sessionId, turn)
@@ -609,6 +612,15 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
           {
             ...(session.currentTaskId(sessionId) === undefined ? {} : { taskId: session.currentTaskId(sessionId) }),
             ...(excludeEntityIds === undefined ? {} : { excludeEntityIds }),
+            ...(store.residentProfiles === undefined
+              ? {}
+              : { residentProfiles: (query: ResidentProfileQuery) => store.residentProfiles!(query) }),
+            ...(store.residentPreferences === undefined
+              ? {}
+              : { residentPreferences: (limit: number) => store.residentPreferences!(limit) }),
+            ...(store.residentMemories === undefined
+              ? {}
+              : { residentMemories: (query: ResidentMemoryQuery) => store.residentMemories!(query) }),
           },
         ),
         1_500,
@@ -633,13 +645,14 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         // 偏好与（读模型路径的）状态都必须写 recall_event，后续才能记录引用/验证。
         // 等待落库再返回：这不是轮询，而是让“本次注入的候选”在下一步事件到达前已可查。
         await Promise.all([
+          session.recordResidentHits(sessionId, turn, built.trace.traceId, 'T0 常驻画像', built.profileHits),
           session.recordResidentHits(sessionId, turn, built.trace.traceId, 'T0 常驻偏好', built.preferenceHits),
           session.recordResidentHits(sessionId, turn, built.trace.traceId, 'T0 常驻状态', built.stateHits),
         ])
         // T0 的 Exposure 也是事件驱动写入；等它落库后本步才返回（不是轮询）。
         await session.flushEvidence(sessionId)
       }
-      rememberSessionState(session.residentCache, sessionId, { turn, text: resident })
+      if (cacheable) rememberSessionState(session.residentCache, sessionId, { turn, text: resident })
     }
     // 聚焦查询：只取“本步当前”的事件、用户消息、工具结果；最近两轮不再拼进查询。
     const toolText = lastToolText(record['messages'])

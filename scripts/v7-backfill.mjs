@@ -30,8 +30,21 @@ const MAX_BATCH_SIZE = 5_000
 /** 空库初始水位：固定 epoch，保证空库两次回填摘要一致。 */
 const EPOCH_ISO = '1970-01-01T00:00:00.000Z'
 
-/** T0 偏好 = 全局记忆中 `tags` 含“偏好”或 `标签=偏好`（与 store.preferenceSummaries 同义）。 */
-const PREFERENCE_PREDICATE = `(v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好')`
+/**
+ * T0 常驻板 = 全局画像/偏好，或当前项目内偏好。
+ * 与 projection.ts 的 PREFERENCE_DERIVE_SQL 同义；项目画像不进 T0。
+ */
+const PREFERENCE_PREDICATE = `(
+  (v.scope = 'global' and (
+    v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像'
+    or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+  ))
+  or (v.scope = 'project' and (
+    v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+  ) and not (
+    v.attrs @> '{"tags":["画像"]}'::jsonb or coalesce(v.attrs->>'标签', '') = '画像'
+  ))
+)`
 
 function normalizeBatchSize(value) {
   const parsed = Number.parseInt(String(value), 10)
@@ -106,10 +119,20 @@ async function runBatches(client, { fetchPage, applyPage, batchSize }) {
 // ---------------------------------------------------------------------------
 async function fetchPreferencePage(client, after, limit) {
   const result = await client.query(
-    `select v.entity_id, v.scope, v.title, v.snippet as summary, e.salience, e.revision, v.updated_at
+    `select v.entity_id, v.scope, v.project_key,
+            case
+              when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
+              else 'preference'
+            end as kind,
+            v.title, v.snippet as summary, e.salience, e.revision, v.updated_at,
+            case
+              when jsonb_typeof(v.attrs->'appliesTo') = 'array'
+                then array(select jsonb_array_elements_text(v.attrs->'appliesTo'))
+              else null
+            end as applies_to
        from omb.entity_view v
        join omb.entity e on e.id = v.entity_id
-      where v.kind = 'memory' and v.scope = 'global'
+      where v.kind = 'memory'
         and v.archived_at is null and v.is_current
         and ${PREFERENCE_PREDICATE}
         and v.entity_id > $1
@@ -123,30 +146,38 @@ async function fetchPreferencePage(client, after, limit) {
 async function applyPreferenceBoard(client, rows) {
   const result = await client.query(
     `insert into omb.preference_board as pb
-       (entity_id, scope, title, summary, salience, revision, updated_at)
-     select * from unnest(
-       $1::text[], $2::text[], $3::text[], $4::text[], $5::real[], $6::bigint[], $7::timestamptz[]
+       (entity_id, scope, project_key, kind, title, summary, salience, applies_to, revision, updated_at)
+     select * from jsonb_to_recordset($1::jsonb) as x(
+       entity_id text, scope text, project_key text, kind text, title text, summary text,
+       salience real, applies_to text[], revision bigint, updated_at timestamptz
      )
      on conflict (entity_id) do update
         set scope = excluded.scope,
+            project_key = excluded.project_key,
+            kind = excluded.kind,
             title = excluded.title,
             summary = excluded.summary,
             salience = excluded.salience,
+            applies_to = excluded.applies_to,
             revision = excluded.revision,
             updated_at = excluded.updated_at
-      where (pb.scope, pb.title, pb.summary, pb.salience, pb.revision, pb.updated_at)
+      where (pb.scope, pb.project_key, pb.kind, pb.title, pb.summary, pb.salience,
+             pb.applies_to, pb.revision, pb.updated_at)
         is distinct from
-            (excluded.scope, excluded.title, excluded.summary, excluded.salience,
-             excluded.revision, excluded.updated_at)`,
-    [
-      rows.map(row => row.entity_id),
-      rows.map(row => row.scope),
-      rows.map(row => row.title ?? null),
-      rows.map(row => row.summary ?? null),
-      rows.map(row => row.salience),
-      rows.map(row => String(row.revision)),
-      rows.map(row => row.updated_at),
-    ],
+            (excluded.scope, excluded.project_key, excluded.kind, excluded.title, excluded.summary,
+             excluded.salience, excluded.applies_to, excluded.revision, excluded.updated_at)`,
+    [JSON.stringify(rows.map(row => ({
+      entity_id: row.entity_id,
+      scope: row.scope,
+      project_key: row.project_key ?? null,
+      kind: row.kind,
+      title: row.title ?? null,
+      summary: row.summary ?? null,
+      salience: row.salience,
+      applies_to: row.applies_to ?? null,
+      revision: Number(row.revision),
+      updated_at: row.updated_at,
+    })))],
   )
   return result.rowCount ?? 0
 }
@@ -158,7 +189,7 @@ async function prunePreferenceBoard(client) {
         select 1
           from omb.entity_view v
          where v.entity_id = pb.entity_id
-           and v.kind = 'memory' and v.scope = 'global'
+           and v.kind = 'memory'
            and v.archived_at is null and v.is_current
            and ${PREFERENCE_PREDICATE}
       )`,

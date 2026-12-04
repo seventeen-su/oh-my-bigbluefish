@@ -88,8 +88,9 @@ const PREFERENCE_TAG = '偏好'
 /**
  * 改名会改变看板成员判定的属性：
  * `tags`/`标签` 决定偏好谓词，`status`/`title`/`time` 决定状态看板行与派生列。
+ * 画像已改为 chain binding，不再进入 preference_board。
  */
-const BOARD_RELEVANT_ATTRIBUTES: ReadonlySet<string> = new Set(['tags', '标签', 'status', 'title', 'time'])
+const BOARD_RELEVANT_ATTRIBUTES: ReadonlySet<string> = new Set(['tags', '标签', 'appliesTo', 'status', 'title', 'time'])
 
 /**
  * 当前写模型状态需要哪些已注册投影。
@@ -111,7 +112,8 @@ export function boardProjectionsFor(
   if (!entity.isCurrent || archived || entity.lifecycle !== 'active') return []
   const projections: ProjectionName[] = []
   const scope = scopeOf(entity)
-  if (entity.kind === 'memory' && scope.kind === 'global' && hasPreferenceTag(entity)) {
+  if (entity.kind === 'memory' && hasPreferenceTag(entity)) {
+    // 偏好仍保留派生看板兼容旧读取器；画像已改为显式 chain binding，不再从 tags 投影。
     projections.push(projectionOfBoard('preference'))
   }
   const status = statusOf(entity)
@@ -202,8 +204,11 @@ interface DeriveRow extends QueryResultRow {
   title: string | null
   summary: string | null
   salience: number | null
+  kind?: string | null
+  scope?: string | null
   status: string | null
   project_key: string | null
+  applies_to?: string[] | null
   event_time: Date | string | null
   /** 任务收敛键（`attrs.taskId`/`goalId`）；preference 行为 null。 */
   task_id: string | null
@@ -216,8 +221,11 @@ interface BoardRow extends QueryResultRow {
   title: string | null
   summary?: string | null
   salience?: number | null
+  kind?: string | null
+  scope?: string | null
   status?: string | null
   project_key?: string | null
+  applies_to?: string[] | null
   event_time?: Date | string | null
   task_id?: string | null
   revision: string | number
@@ -340,9 +348,22 @@ select status, revision::bigint as revision
 // ---------------------------------------------------------------------------
 
 export const PREFERENCE_BOARD_READ_SQL = `
-select entity_id, title, summary, salience::real as salience, revision::bigint as revision, updated_at
+select entity_id, title, summary, salience::real as salience, kind, scope,
+       project_key, applies_to, revision::bigint as revision, updated_at
   from omb.preference_board
  where scope = $1
+ -- profile 的词序大于 preference；DESC 让画像段先出现，同时匹配 global_order 索引。
+ order by kind desc, salience desc, updated_at desc, entity_id asc
+ limit $2
+`
+
+/** 项目内偏好：复用 legacy_keys 兼容匹配，旧 projectKey 的行在迁移后仍命中。 */
+export const PREFERENCE_BOARD_PROJECT_READ_SQL = `
+select entity_id, title, summary, salience::real as salience, kind, scope,
+       project_key, applies_to, revision::bigint as revision, updated_at
+  from omb.preference_board
+ where scope = 'project' and kind = 'preference'
+   and ${sameProjectClause('project_key', '$1')}
  order by salience desc, updated_at desc, entity_id asc
  limit $2
 `
@@ -411,52 +432,89 @@ select board.projection,
 `
 
 /**
- * 从写模型派生偏好看板行。
+ * 从写模型派生常驻画像/偏好行。
  *
- * 谓词与 `scripts/v7-backfill.mjs` 的 T0 语义一致：全局记忆且 `tags` 含“偏好”或
- * `标签=偏好`；`title` 取属性行，`summary` 用同事务派生的 `entity_view.snippet`（只做展示）。
+ * 谓词与 `scripts/v7-backfill.mjs` 的 T0 语义一致：
+ * - 全局记忆且 `tags` 含“画像/偏好”（或 `标签=画像/偏好`）：画像或跨项目偏好；
+ * - 项目记忆且 `tags` 含“偏好”（非画像）：仅本项目偏好。
+ * `title` 取属性行，`summary` 用同事务派生的 `entity_view.snippet`（只做展示）。
  */
 const PREFERENCE_DERIVE_SQL = `
-select e.id as entity_id,
-       case when jsonb_typeof(t.value) = 'string' then t.value #>> '{}' end as title,
-       v.snippet as summary,
-       e.salience::real as salience,
-       null::text as status,
-       null::text as project_key,
-       null::timestamptz as event_time,
-       null::text as task_id,
-       e.revision::bigint as revision,
-       e.updated_at as updated_at
-  from omb.entity e
-  join lateral (
-    select a.value from omb.attribute a
-     where a.entity_id = e.id and a.name = 'scope'
-     order by a.ordinal limit 1
-  ) sc on true
-  left join lateral (
-    select a.value from omb.attribute a
-     where a.entity_id = e.id and a.name = 'title'
-     order by a.ordinal limit 1
-  ) t on true
-  left join omb.entity_view v on v.entity_id = e.id
- where e.kind = 'memory'
-   and e.archived_at is null and e.is_current and e.lifecycle = 'active'
-   and sc.value->>'kind' = 'global'
-   and (
-     exists (
-       select 1 from omb.attribute tg
-        where tg.entity_id = e.id and tg.name = 'tags'
-          and tg.value @> '["偏好"]'::jsonb
-     )
-     or exists (
-       select 1 from omb.attribute tg
-        where tg.entity_id = e.id and tg.name = '标签'
-          and jsonb_typeof(tg.value) = 'string' and tg.value #>> '{}' = '偏好'
-     )
-   )`
+with candidate as (
+  select e.id as entity_id,
+         case when jsonb_typeof(t.value) = 'string' then t.value #>> '{}' end as title,
+         v.snippet as summary,
+         e.salience::real as salience,
+         sc.value as scope_value,
+         (
+           exists (
+             select 1 from omb.attribute tg
+              where tg.entity_id = e.id and tg.name = 'tags'
+                and tg.value @> '["画像"]'::jsonb
+           )
+           or exists (
+             select 1 from omb.attribute tg
+              where tg.entity_id = e.id and tg.name = '标签'
+                and jsonb_typeof(tg.value) = 'string' and tg.value #>> '{}' = '画像'
+           )
+         ) as is_profile,
+         (
+           exists (
+             select 1 from omb.attribute tg
+              where tg.entity_id = e.id and tg.name = 'tags'
+                and tg.value @> '["偏好"]'::jsonb
+           )
+           or exists (
+             select 1 from omb.attribute tg
+              where tg.entity_id = e.id and tg.name = '标签'
+                and jsonb_typeof(tg.value) = 'string' and tg.value #>> '{}' = '偏好'
+           )
+         ) as is_preference,
+         case
+           when jsonb_typeof(at.value) = 'array'
+             then array(select jsonb_array_elements_text(at.value))
+           else null
+         end as applies_to,
+         e.revision::bigint as revision,
+         e.updated_at as updated_at
+    from omb.entity e
+    join lateral (
+      select a.value from omb.attribute a
+       where a.entity_id = e.id and a.name = 'scope'
+       order by a.ordinal limit 1
+    ) sc on true
+    left join lateral (
+      select a.value from omb.attribute a
+       where a.entity_id = e.id and a.name = 'title'
+       order by a.ordinal limit 1
+    ) t on true
+    left join lateral (
+      select a.value from omb.attribute a
+       where a.entity_id = e.id and a.name = 'appliesTo'
+       order by a.ordinal limit 1
+    ) at on true
+    left join omb.entity_view v on v.entity_id = e.id
+   where e.kind = 'memory'
+     and e.archived_at is null and e.is_current and e.lifecycle = 'active'
+),
+qualified as (
+  select *
+    from candidate
+   where (scope_value->>'kind' = 'global' and (is_profile or is_preference))
+      or (scope_value->>'kind' = 'project' and is_preference and not is_profile)
+)
+select entity_id, title, summary, salience,
+       case when is_profile then 'profile' else 'preference' end as kind,
+       scope_value->>'kind' as scope,
+       case when scope_value->>'kind' = 'project' then scope_value->>'projectKey' end as project_key,
+       applies_to,
+       revision, updated_at
+  from qualified
+ where true`
 
 const PREFERENCE_DERIVE_ORDER = `
- order by e.salience desc, e.updated_at desc, e.id asc`
+ order by (case when is_profile then 0 else 1 end),
+          salience desc, updated_at desc, entity_id asc`
 
 /**
  * 从写模型派生状态看板行：项目内、未归档、当前版本、状态属于看板关注的三类。
@@ -530,18 +588,24 @@ const STATE_DERIVE_ORDER = `
           e.id asc`
 
 const PREFERENCE_BOARD_UPSERT_SQL = `
-insert into omb.preference_board as pb (entity_id, scope, title, summary, salience, revision, updated_at)
-values ($1, $2, $3, $4, $5, $6, $7)
+insert into omb.preference_board as pb
+  (entity_id, scope, project_key, kind, title, summary, salience, applies_to, revision, updated_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 on conflict (entity_id) do update
    set scope = excluded.scope,
+       project_key = excluded.project_key,
+       kind = excluded.kind,
        title = excluded.title,
        summary = excluded.summary,
        salience = excluded.salience,
+       applies_to = excluded.applies_to,
        revision = excluded.revision,
        updated_at = excluded.updated_at
- where (pb.scope, pb.title, pb.summary, pb.salience, pb.revision, pb.updated_at)
+ where (pb.scope, pb.project_key, pb.kind, pb.title, pb.summary, pb.salience,
+        pb.applies_to, pb.revision, pb.updated_at)
    is distinct from
-       (excluded.scope, excluded.title, excluded.summary, excluded.salience, excluded.revision, excluded.updated_at)
+       (excluded.scope, excluded.project_key, excluded.kind, excluded.title, excluded.summary,
+        excluded.salience, excluded.applies_to, excluded.revision, excluded.updated_at)
 `
 
 const STATE_BOARD_UPSERT_SQL = `
@@ -563,7 +627,8 @@ const PREFERENCE_BOARD_DELETE_SQL = 'delete from omb.preference_board where enti
 const STATE_BOARD_DELETE_SQL = 'delete from omb.state_board where entity_id = $1'
 
 const PREFERENCE_BOARD_ROW_SQL = `
-select entity_id, title, summary, salience::real as salience, revision::bigint as revision, updated_at
+select entity_id, title, summary, salience::real as salience, kind, scope,
+       project_key, applies_to, revision::bigint as revision, updated_at
   from omb.preference_board
  where entity_id = $1
 `
@@ -809,10 +874,13 @@ class PostgresBoardProjector implements ProjectionProjector {
       } else if (this.kind === 'preference') {
         await client.query(PREFERENCE_BOARD_UPSERT_SQL, [
           row.entity_id,
-          'global',
+          row.scope ?? 'global',
+          row.project_key,
+          row.kind ?? 'preference',
           row.title,
           row.summary,
           Number(row.salience ?? 0.5),
+          row.applies_to ?? null,
           Number(row.revision),
           row.updated_at,
         ])
@@ -844,9 +912,9 @@ class PostgresBoardReader implements BoardReader {
   async readBoard(query: BoardQuery): Promise<readonly BoardItem[]> {
     const limit = clampInt(query.limit, 1, MAX_BOARD_LIMIT)
     if (query.kind === 'preference') {
-      // 偏好看板按 T0 语义只存全局偏好；项目 scope 查询必然为空。
-      if (query.scope.kind !== 'global') return []
-      const rows = await this.db.query<BoardRow>(PREFERENCE_BOARD_READ_SQL, ['global', limit])
+      const rows = query.scope.kind === 'global'
+        ? await this.db.query<BoardRow>(PREFERENCE_BOARD_READ_SQL, ['global', limit])
+        : await this.db.query<BoardRow>(PREFERENCE_BOARD_PROJECT_READ_SQL, [query.scope.projectKey, limit])
       return rows.rows.map(row => this.preferenceItem(row))
     }
     if (query.scope.kind !== 'project') return []
@@ -865,12 +933,12 @@ class PostgresBoardReader implements BoardReader {
   }
 
   async deriveFromWriteModel(query: BoardQuery & { readonly entityId?: string }): Promise<readonly BoardItem[]> {
-    if (query.kind === 'preference' && query.scope.kind !== 'global') return []
     if (query.kind === 'state' && query.scope.kind !== 'project') return []
     const derivation = boardDerivationSql(query.kind, {
       limit: query.limit,
+      scope: query.scope.kind,
       ...(query.entityId !== undefined ? { entityId: query.entityId } : {}),
-      ...(query.kind === 'state' && query.scope.kind === 'project' ? { projectKey: query.scope.projectKey } : {}),
+      ...(query.scope.kind === 'project' ? { projectKey: query.scope.projectKey } : {}),
     })
     const rows = await this.db.query<DeriveRow>(derivation.text, derivation.values)
     return rows.rows.map(row => (query.kind === 'preference' ? this.preferenceItem(row) : this.stateItem(row)))
@@ -889,11 +957,15 @@ class PostgresBoardReader implements BoardReader {
   }
 
   private preferenceItem(row: DeriveRow | BoardRow): BoardItem {
+    const kind = row.kind === 'profile' ? 'profile' as const : 'preference' as const
     return {
       entityId: row.entity_id,
       ...(row.title === null ? {} : { title: row.title }),
       ...(row.summary === undefined || row.summary === null ? {} : { summary: row.summary }),
       ...(row.salience === undefined || row.salience === null ? {} : { salience: Number(row.salience) }),
+      kind,
+      ...(row.project_key === undefined || row.project_key === null ? {} : { projectKey: row.project_key }),
+      ...(row.applies_to === undefined || row.applies_to === null ? {} : { appliesTo: row.applies_to }),
       revision: Number(row.revision),
       updatedAt: iso(row.updated_at) as string,
     }
@@ -942,17 +1014,31 @@ function freshnessOf(rows: readonly FreshnessRow[], projection: ProjectionName):
  */
 export function boardDerivationSql(
   kind: BoardKind,
-  filter: { readonly entityId?: string; readonly projectKey?: string; readonly limit?: number },
+  filter: {
+    readonly entityId?: string
+    readonly projectKey?: string
+    readonly scope?: 'global' | 'project'
+    readonly limit?: number
+  },
 ): { text: string; values: unknown[] } {
   const values: unknown[] = []
   const clauses: string[] = []
   if (filter.entityId !== undefined) {
     values.push(filter.entityId)
-    clauses.push(`e.id = $${values.length}`)
+    // 偏好派生是 CTE，最终 select 只有 entity_id 别名；状态派生仍直接读 e.id。
+    clauses.push(`${kind === 'preference' ? 'entity_id' : 'e.id'} = $${values.length}`)
   }
-  if (kind === 'state' && filter.projectKey !== undefined) {
+  if (filter.scope !== undefined) {
+    values.push(filter.scope)
+    // 偏好的最终 select 只有 scope 别名，WHERE 不能用别名；用 qualified 里的原始属性。
+    clauses.push(`${kind === 'preference' ? `scope_value->>'kind'` : `sc.value->>'kind'`} = $${values.length}`)
+  }
+  if (filter.projectKey !== undefined) {
     values.push(filter.projectKey)
-    clauses.push(sameProjectClause(`sc.value->>'projectKey'`, `$${values.length}`))
+    clauses.push(sameProjectClause(
+      kind === 'preference' ? `scope_value->>'projectKey'` : `sc.value->>'projectKey'`,
+      `$${values.length}`,
+    ))
   }
   let text = kind === 'preference' ? PREFERENCE_DERIVE_SQL : STATE_DERIVE_SQL
   if (clauses.length > 0) text += `\n   and ${clauses.join('\n   and ')}`

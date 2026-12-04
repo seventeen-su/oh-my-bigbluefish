@@ -16,6 +16,7 @@ import { normalizeText, tokenize } from './text.js'
 
 export const DURABLE_SIGNAL_KINDS = [
   'preference',
+  'profile',
   'decision',
   'fact',
   'constraint',
@@ -30,6 +31,7 @@ export type DurableSignalKind = (typeof DURABLE_SIGNAL_KINDS)[number]
 
 export const DURABLE_SIGNAL_LABELS: Record<DurableSignalKind, string> = {
   preference: '偏好/习惯',
+  profile: '用户画像/环境',
   decision: '决定/结论',
   fact: '事实',
   constraint: '约束/边界',
@@ -77,8 +79,13 @@ const CONSTRAINT_STRONG = /(?:以后|今后|每次|永远|千万不要|不要再
 /** 弱边界：单独出现时可能只是当前任务指令，需要至少两个弱信号才提醒。 */
 const CONSTRAINT_WEAK = /(?:必须|务必|一定要|只能|不要|不能|禁止|不允许|约束|限制|规则|标准|规范|约定|默认)/i
 
-/** 第一人称/环境事实：通常值得跨会话保留。 */
-const SELF_FACT = /(?:我是|我的|我在|我用|我用的是|我们用的是|本机|这台|这个项目|我的项目|仓库是|路径是|端口是|版本是|环境是|数据库是|部署在|\bworkspace\b|\bmy\s+(?:machine|repo|project)\b|\bi\s+(?:use|am\s+using)\b)/i
+/**
+ * 第一人称/本机事实：用户画像，不是项目事实。
+ *
+ * 刻意不含「这个项目/仓库/路径/端口/版本/环境/数据库」：这些是项目断言，
+ * 由 PROJECT_FACT 判成 fact；否则“这个仓库用 pnpm”会被误写成跨项目画像。
+ */
+const SELF_FACT = /(?:我是|我的|我在|我用|我用的是|我们用的是|本机|这台|\bworkspace\b|\bmy\s+(?:machine|repo|project)\b|\bi\s+(?:use|am\s+using)\b)/i
 
 /** 项目事实：需要“是/用/在/为”这类断言，避免“路径不对”“版本切换”这种普通描述。 */
 const PROJECT_FACT = /(?:仓库|项目|路径|端口|版本|环境|数据库|生产|repo(?:sitory)?|\bpath\b|\bport\b|\bversion\b|\bdatabase\b|\benvironment\b)/i
@@ -166,7 +173,9 @@ function classify(sentence: string): { kind: DurableSignalKind; strength: 'stron
   if (PREFERENCE.test(sentence)) return { kind: 'preference', strength: 'strong' }
   if (DECISION.test(sentence)) return { kind: 'decision', strength: 'strong' }
   if (CONSTRAINT_STRONG.test(sentence)) return { kind: 'constraint', strength: 'strong' }
-  if (SELF_FACT.test(sentence)) return { kind: 'fact', strength: 'strong' }
+  // 第一人称/环境事实是用户画像，不是项目事实：提醒时写绑定用户的画像链（profile=user），
+  // 不要混进项目记忆，也不要再用 tags=["画像"] 旁路。
+  if (SELF_FACT.test(sentence)) return { kind: 'profile', strength: 'strong' }
   if (PROJECT_FACT.test(sentence) && PROJECT_ASSERTION.test(sentence)) return { kind: 'fact', strength: 'strong' }
   // 弱信号不进入主动提醒，但仍返回给诊断/测试；避免“必须完成这个任务”这类当前指令刷屏。
   if (CONSTRAINT_WEAK.test(sentence)) return { kind: 'constraint', strength: 'weak' }

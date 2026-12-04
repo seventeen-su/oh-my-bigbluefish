@@ -223,17 +223,20 @@ describe('投影接线：writer 同事务入队（真实 PostgreSQL）', () => {
     expect(committed.rows[0]).toEqual({ entity: 1, audit: 1, outbox: 1 })
   })
 
-  it('给定非偏好/项目内偏好记忆当创建则不产生投影任务（避免无意义任务）', async () => {
+  it('给定非偏好/项目内偏好记忆当创建则普通记忆不入队、项目偏好进项目偏好板', async () => {
     const plain = await create(memory('普通全局记忆', { body: '没有偏好标签' }))
     const projectPreference = await create({
       kind: 'memory',
       category: 'fact',
       scope: { kind: 'project', projectKey: 'D:/proj/x' },
-      attrs: { title: '项目偏好', body: '项目内偏好不进全局看板', tags: ['偏好'] },
+      attrs: { title: '项目偏好', body: '项目内偏好只进当前项目板', tags: ['偏好'] },
     })
     expect(await taskOf(plain.id, 'preference_board')).toBeUndefined()
-    expect(await taskOf(projectPreference.id, 'preference_board')).toBeUndefined()
-    expect(await countRows('projection_task')).toBe(0)
+    expect(await taskOf(projectPreference.id, 'preference_board')).toMatchObject({
+      revision: '1',
+      status: 'pending',
+    })
+    expect(await countRows('projection_task')).toBe(1)
   })
 
   it('给定状态机当创建则只对看板三类状态入队，completed 自动归档不入队', async () => {

@@ -263,14 +263,28 @@ describe('v7 工具输入上限与校验失败摘要', () => {
     expect(stub.calls).toEqual([])
   })
 
-  it('给定 chain 缺 group 当调用 remember 则提示创建时必填并先想清楚整条弧', async () => {
+  it('给定 chain 缺 group 当调用 remember 则允许初始空链，施工中再追加', async () => {
     const stub = stubRuntime()
     const result = await runRemember(stub, { kind: 'chain', title: '一条弧' })
-    expect(result.ok).toBe(false)
-    expect(result.text).toContain('kind=chain')
-    expect(result.text).toContain('顶层 title 与 group')
-    expect(result.text).toContain('创建时必填')
-    expect(stub.calls).toEqual([])
+    expect(result.ok).toBe(true)
+    expect(stub.calls).toHaveLength(1)
+  })
+
+  it('给定 profile=user 当调用 remember 则自动补全局画像链 binding', async () => {
+    const stub = stubRuntime()
+    const result = await runRemember(stub, { kind: 'chain', title: '用户画像', profile: 'user' })
+    expect(result.ok).toBe(true)
+    const input = stub.remembered[0]
+    expect(input?.kind).toBe('chain')
+    expect(input?.scope).toEqual({ kind: 'global' })
+    if (input?.kind === 'chain') {
+      expect(input.attrs).toMatchObject({
+        chainRole: 'profile',
+        profileOwner: 'user',
+        profileKey: 'default',
+      })
+      expect(input.group).toBeUndefined()
+    }
   })
 
   it('给定 memory 缺 category 当调用 remember 则提示问题/过程/结论写 body', async () => {
@@ -288,7 +302,7 @@ describe('v7 工具输入上限与校验失败摘要', () => {
     const definition = toolOf(stub.runtime, 'omb_remember')
     expect(definition.description).toContain('state（title/status/time 放顶层')
     expect(definition.description).toContain('chain（title/group 放顶层')
-    expect(definition.description).toContain('先想清楚整条弧')
-    expect(definition.description).toContain('chain(group 含 state)')
+    expect(definition.description).toContain('施工中边做边追加')
+    expect(definition.description).toContain('链可初始为空')
   })
 })

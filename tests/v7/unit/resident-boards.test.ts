@@ -263,8 +263,8 @@ describe('T0 读投影看板', () => {
     }])
     expect(built.stateHits.map(hit => hit.id)).toEqual(['st_in_progress', 'st_blocked', 'st_waiting'])
 
-    // 读模型命中时：两块看板各读一次，不跑六通道、不查 stats、不查 lag。
-    expect(boards.reads.map(query => query.kind)).toEqual(['preference', 'state'])
+    // 读模型命中时：全局偏好、当前项目偏好、状态各读一次；不跑六通道、不查 stats/lag。
+    expect(boards.reads.map(query => query.kind)).toEqual(['preference', 'preference', 'state'])
     expect(engine.calls).toBe(0)
     expect(statsCalls).toBe(0)
     expect(preferenceCalls).toBe(0)
@@ -533,10 +533,11 @@ describe('T0 读投影看板', () => {
     })
 
     const snapshot = await api.readResidentBoards({ projectKey: '/workspace', preferenceLimit: 5, stateLimit: 5 })
-    expect(queries).toHaveLength(2)
+    expect(queries).toHaveLength(3)
     expect(queries.filter(text => text.includes('projection_task') || text.includes('projection_watermark'))).toEqual([])
     expect(lagCalls).toBe(0)
     expect(snapshot.preference[0]).toMatchObject({ entityId: 'mem_board_pref', revision: 3 })
+    expect(snapshot.projectPreference?.[0]).toMatchObject({ entityId: 'mem_board_pref', revision: 3 })
     expect(snapshot.state[0]).toMatchObject({ entityId: 'st_board_state', status: 'in_progress' })
 
     // 没有项目键时只需一条偏好 SQL：不发明知为空的“当前项目状态”查询。
@@ -546,7 +547,7 @@ describe('T0 读投影看板', () => {
     expect(queries[0]).toContain('preference_board')
     expect(preferenceOnly.state).toEqual([])
 
-    // 同一条读路径接进 buildResident：T0 全程仍是两条 SQL，不跑 engine/stats。
+    // 同一条读路径接进 buildResident：T0 全程仍是看板 SQL（全局偏好/项目偏好/状态），不跑 engine/stats。
     const engine = engineProbe(undefined)
     queries.length = 0
     const built = await buildResident(
@@ -562,7 +563,7 @@ describe('T0 读投影看板', () => {
       },
       { reader: api },
     )
-    expect(queries).toHaveLength(2)
+    expect(queries).toHaveLength(3)
     expect(built.text).toContain(PREFERENCE_BOARD_TITLE)
     expect(engine.calls).toBe(0)
   })

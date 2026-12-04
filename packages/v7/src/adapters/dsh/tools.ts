@@ -43,12 +43,14 @@ const idText = z.string().min(1).max(MAX_ID_CHARS)
 const rememberSchema = z.object({
   kind: z.enum(['memory', 'state', 'chain']).describe('memory=事实/线索/事件；state=状态机；chain=思维链/组'),
   category: z.enum(['fact', 'clue', 'event']).optional(),
-  scope: z.enum(['global', 'project']).optional().describe('缺省 project；global 用于跨项目偏好'),
+  scope: z.enum(['global', 'project']).optional().describe('缺省 project；global 用于用户画像/跨项目偏好'),
   title: z.string().max(MAX_TITLE).optional().describe('memory 可选；state/chain 必填，必须放顶层，不要放 attrs'),
   status: statusValue.optional().describe('state 必填，放顶层；更新状态用 omb_update'),
   time: z.string().max(MAX_TIME_CHARS).optional().describe('state 必填，放顶层'),
   group: z.array(z.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional()
-    .describe('chain 必填：成员实体 ID 数组，创建时就要定下来；放顶层，不要放 attrs'),
+    .describe('chain 成员实体 ID 数组（可为空；可嵌套链）；放顶层，不要放 attrs'),
+  profile: z.enum(['user', 'workspace']).optional()
+    .describe('chain 专用：创建用户画像链/工作区画像链；自动补 chainRole/profileOwner/profileKey'),
   attrs: z.record(z.string(), JSON_VALUE).optional()
     .describe('普通静态属性；{"$dynamic":{...}} 是动态属性。title/status/time/group 等必填字段用顶层，不要在这里重复'),
   confidence: z.number().min(0).max(1).optional(),
@@ -275,13 +277,33 @@ interface BuiltRemember {
 }
 
 function buildRemember(input: z.infer<typeof rememberSchema>, context: ToolContext): BuiltRemember {
-  const scope = projectScope(context, input.scope)
+  if (input.profile !== undefined && input.kind !== 'chain') {
+    return { error: 'invalid-input: profile 只能用于 kind=chain' }
+  }
+  // 画像链的 binding 由工具按当前上下文补全，模型不需要知道 workspaceId：
+  // user → global 单用户画像；workspace → 当前 project 下的具体工作区。
+  const profileScope = input.profile === 'user' ? { kind: 'global' as const } : undefined
+  const scope = profileScope ?? projectScope(context, input.scope)
   if (scope === undefined) return { error: 'invalid-input: 缺少项目作用域（需要 session cwd）' }
   let attrs = input.attrs as Record<string, RawAttributeValue> | undefined
   // memory 的 title 是可选属性：模型常把标题放在顶层（与 state/chain 一致），
   // 这里映射到 attrs.title，避免“调用成功但标题被静默丢弃”。
   if (input.kind === 'memory' && input.title !== undefined && attrs?.['title'] === undefined) {
     attrs = { ...(attrs ?? {}), title: input.title }
+  }
+  if (input.profile !== undefined) {
+    const key = input.profile === 'user'
+      ? 'default'
+      : context.projectIdentity?.workspaceId ?? context.projectKey ?? context.cwd
+    if (key === undefined || key.trim().length === 0) {
+      return { error: 'invalid-input: 无法确定工作区画像绑定（缺少 workspaceId/projectKey/cwd）' }
+    }
+    attrs = {
+      ...(attrs ?? {}),
+      chainRole: 'profile',
+      profileOwner: input.profile,
+      profileKey: key,
+    }
   }
   const base = {
     scope,
@@ -306,12 +328,17 @@ function buildRemember(input: z.infer<typeof rememberSchema>, context: ToolConte
     }
     return { input: { ...base, kind: 'state', title: input.title, status: input.status, time: input.time } }
   }
-  if (input.title === undefined || input.group === undefined || input.group.length === 0) {
-    return {
-      error: 'invalid-input: kind=chain 需要顶层 title 与 group（成员 ID 数组，创建时必填）；先想清楚整条弧再建',
-    }
+  if (input.title === undefined) {
+    return { error: 'invalid-input: kind=chain 需要顶层 title；group 可为空，施工中再逐步追加成员' }
   }
-  return { input: { ...base, kind: 'chain', title: input.title, group: input.group } }
+  return {
+    input: {
+      ...base,
+      kind: 'chain',
+      title: input.title,
+      ...(input.group !== undefined ? { group: input.group } : {}),
+    },
+  }
 }
 
 export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[] {
@@ -342,8 +369,9 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
     'omb_remember',
     '记录记忆/状态/思维链。先判形状：memory（category 必填；问题/过程/结论都可写，正文 attrs.body，标题顶层 title 或 attrs.title）；'
       + 'state（title/status/time 放顶层；推进用 omb_update+expectedRevision；只有状态机有历史）；'
-      + 'chain（title/group 放顶层；group 创建时必填，先想清楚整条弧，之后 omb_link 补血缘）。'
-      + '顺序：问题→memory(clue)/state；推进→update(state)；结论→memory(fact)+update(completed)+chain(group 含 state)+link。'
+      + 'chain（title/group 放顶层；group 可为空，可嵌套链；施工中边做边追加，不要最后才建）。'
+      + '画像用 chain(profile=user|workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好用 memory(tags=["偏好"])，跨项目读取。'
+      + '顺序：问题→memory(clue)/state；施工中→建链并追加过程；结论→memory(fact)+update(completed)+link。'
       + '返回相似属性/记忆/归档冲突；先复用/去重/建链再写。细节用 skill 加载 omb-memory/omb-state。',
     toolParameters(rememberSchema),
     async (rawArgs, exec) => {
@@ -361,7 +389,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_recall',
-    '用户提到“上次/之前/原来的决定”，或当前任务需要项目状态、旧结论、错误签名、相关链接时调用。默认只返回当前有效（active）条目；问“去年/迁移之前是什么”时给 timeFrom/timeTo 或 includeSuperseded=true 查历史，结果会标注“已被取代/已被证伪”，不能当当前事实。沿链接/思维链展开用 expand；旧事实改用 includeSuperseded。',
+    '用户提到“上次/之前/原来的决定”，或当前任务需要项目状态、旧结论、错误签名、相关链接时调用。默认只返回当前有效（active）条目；问“去年/迁移之前是什么”时给 timeFrom/timeTo 或 includeSuperseded=true 查历史，结果会标注“已被取代/已被证伪”，不能当当前事实。沿链接/思维链展开用 expand；旧事实改用 includeSuperseded。空结果=无强相关记忆，不是库里没有；不要用低相关结果凑答案。',
     toolParameters(recallSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(recallSchema, rawArgs, RECALL_ARRAY_LIMITS)
@@ -374,7 +402,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_update',
-    '实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。归档/取消归档用 omb_admin。',
+    '实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。chain 的 group=[] 可清空成员；追加成员时传完整 group 数组，嵌套链也允许。归档/取消归档用 omb_admin。',
     toolParameters(updateSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(updateSchema, rawArgs, UPDATE_ARRAY_LIMITS)

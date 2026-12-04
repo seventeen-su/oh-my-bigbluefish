@@ -114,7 +114,7 @@ describe('T0 任务感知与动态条数', () => {
     expect(built.text).not.toContain('st_ancient')
   })
 
-  it('给定预算 600 当构建常驻则偏好条数按预算推导为 10（不再固定 5）', async () => {
+  it('给定预算 600 当构建常驻则偏好条数按预算上限取 6（避免一股脑）', async () => {
     let requestedLimit: number | undefined
     const engine = engineWith([])
     const items = Array.from({ length: 12 }, (_, index) => preference(index + 1))
@@ -131,11 +131,11 @@ describe('T0 任务感知与动态条数', () => {
       },
     )
 
-    expect(requestedLimit).toBe(10)
-    expect(built.preferenceHits).toHaveLength(10)
+    expect(requestedLimit).toBe(6)
+    expect(built.preferenceHits).toHaveLength(6)
     expect(built.text).toContain('偏好 1')
-    expect(built.text).toContain('偏好 10')
-    expect(built.text).not.toContain('偏好 11')
+    expect(built.text).toContain('偏好 6')
+    expect(built.text).not.toContain('偏好 7')
   })
 
   it('给定预算 200 当构建常驻则偏好条数下界为 3 且仍真实注入', async () => {
