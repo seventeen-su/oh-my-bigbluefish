@@ -116,7 +116,7 @@ describe('依赖失效 outbox reaction', () => {
     )
 
     expect(enqueued).toEqual([
-      { name: 'omb.refresh', payload: { entityId: ROOT }, singletonKey: 'refresh:event' },
+      { name: 'omb.refresh', payload: { entityId: ROOT }, singletonKey: `refresh:event:${ROOT}` },
       {
         name: 'omb.refresh',
         payload: { dependencyRoot: ROOT },

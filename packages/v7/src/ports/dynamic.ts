@@ -23,6 +23,8 @@ export interface DynamicContext {
   readonly now: string
   readonly projectRoot?: string
   readonly signal?: AbortSignal
+  /** 当前实体自有属性（按属性名拍平）；动态代码里的 `ctx.attrs` 取这份值。 */
+  readonly attrs?: Readonly<Record<string, JsonValue>>
   getAttribute(entityId: string, attr?: string): Promise<JsonValue | undefined>
   readFile(path: string): Promise<string>
   readTask(source: 'subagent' | 'team' | 'job', id: string, field?: string): Promise<JsonValue | undefined>

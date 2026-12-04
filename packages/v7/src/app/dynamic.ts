@@ -130,7 +130,7 @@ export class DynamicService {
       if (options.force !== true && mark === undefined && due !== undefined && due > nowMs) continue
       if (refreshed >= (options.max ?? 4)) break
       refreshed += 1
-      const context = this.contextFor(entity.id, effectiveOptions)
+      const context = this.contextFor(entity.id, effectiveOptions, entity.attributes)
       try {
         const value = await this.deps.resolver.resolve(attribute.value.spec, context)
         await this.deps.store.setAttributeCache(entity.id, attribute.name, attribute.ordinal, value, now)
@@ -175,10 +175,17 @@ export class DynamicService {
     return scope.projectKey
   }
 
-  private contextFor(entityId: string, options: DynamicRefreshOptions): DynamicContext {
+  private contextFor(
+    entityId: string,
+    options: DynamicRefreshOptions,
+    attributes?: readonly Attribute[],
+  ): DynamicContext {
+    const attrs: Record<string, JsonValue> = {}
+    for (const attribute of attributes ?? []) attrs[attribute.name] = rawValueOf(attribute)
     return {
       depth: 0,
       now: this.deps.clock.iso(),
+      attrs,
       ...(options.projectRoot !== undefined ? { projectRoot: options.projectRoot } : {}),
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
       getAttribute: async (targetId: string, attr?: string): Promise<JsonValue | undefined> => {

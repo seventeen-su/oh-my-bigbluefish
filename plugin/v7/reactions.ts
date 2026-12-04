@@ -202,7 +202,11 @@ export function createRefreshReaction(deps: {
       // 归档实体自身不再刷新；只有 Created/Patched 需要把新 spec/缺失缓存补上。
       if ((event.topic === 'EntityCreated' || event.topic === 'EntityPatched')
         && entity.attributes.some(attribute => attribute.value.kind === 'dynamic')) {
-        await deps.queue.enqueue('omb.refresh', { entityId }, { singletonKey: 'refresh:event', retryLimit: 3 })
+        await deps.queue.enqueue(
+          'omb.refresh',
+          { entityId },
+          { singletonKey: `refresh:event:${entityId}`, retryLimit: 3 },
+        )
       }
       const invalidation = dependencyInvalidationOf(event.payload)
       if (invalidation !== undefined) {
