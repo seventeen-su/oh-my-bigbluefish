@@ -26,6 +26,7 @@ import {
   invalidateDependencies,
   pruneDependencyMarks,
   rebuildDependencyEdges,
+  replaceChainDependencyEdges,
   replaceReferenceDependencyEdges,
 } from './dependency.js'
 import { boardProjectionsFor, boardProjectionsForRename, PostgresProjectionTaskStore } from './projection.js'
@@ -343,6 +344,7 @@ export class AttributeWriter implements CommandWriter {
     if (input.kind === 'chain' && input.group !== undefined) {
       await assertChainMemberKinds(client, input.group)
       await insertChainMembers(client, input.id, input.group)
+      await replaceChainDependencyEdges(client, input.id, input.group)
     }
     const { view } = buildViewFromRows(entityRow, persisted, now, archivedAt)
     await upsertView(client, view)
@@ -430,6 +432,7 @@ export class AttributeWriter implements CommandWriter {
     if (input.kind === 'chain' && input.group !== undefined) {
       await assertChainMemberKinds(client, input.group)
       await replaceChainMembers(client, input.id, input.group)
+      await replaceChainDependencyEdges(client, input.id, input.group)
     }
     // 自动归档由状态机 status 决定；先落 entity 再按最终行派生视图，版本号与归档列保持一致。
     const archivedAt = autoArchivedAt(input.kind, persisted, now)

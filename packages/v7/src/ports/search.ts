@@ -1,4 +1,5 @@
 import type { Category, EntityKind, Scope, StateStatus } from '../domain/entity.js'
+import type { ChainSheet } from '../domain/chain.js'
 import type { JsonValue } from '../domain/json.js'
 import type { EntityLifecycle } from '../domain/lifecycle.js'
 
@@ -97,6 +98,12 @@ export interface EntitySummary {
   readonly taskId?: string
   readonly updatedAt: string
   readonly historyCount: number
+  /** chain 的多属性 Sheet 预览；其它 kind 缺省。 */
+  readonly sheets?: readonly ChainSheet[]
+  /** 读模型/常驻查表带出的标签；T0 用它区分画像与偏好。 */
+  readonly tags?: readonly string[]
+  /** 全局偏好的适用项目白名单；空/缺省 = 跨项目。 */
+  readonly appliesTo?: readonly string[]
   readonly score?: number
   /**
    * 完整检索文本（`entity_view.search_text`：写入时 tokenize 后的空格分隔词袋）。

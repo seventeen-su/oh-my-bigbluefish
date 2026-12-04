@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { tokenize } from '../../../packages/v7/src/domain/text.js'
 import type { WriteEntityInput } from '../../../packages/v7/src/domain/entity.js'
+import type { RawAttributeValue } from '../../../packages/v7/src/domain/dynamic-spec.js'
 import { attributeValue } from '../../../packages/v7/src/domain/entity-access.js'
 import { DefaultDynamicResolver } from '../../../packages/v7/src/adapters/dynamic/index.js'
 import { DynamicService } from '../../../packages/v7/src/app/dynamic.js'
@@ -115,6 +116,40 @@ describe('PostgresStore', () => {
     await db.close()
   })
 
+  it('T0 常驻查询分画像/全局偏好/项目偏好，且旧偏好摘要不混入画像', async () => {
+    const db = store()
+    const projectKey = 'D:/proj/resident'
+    const write = async (attrs: Record<string, RawAttributeValue>, scope: WriteEntityInput['scope']): Promise<string> => {
+      const input: WriteEntityInput = {
+        kind: 'memory', category: 'fact', scope, attrs,
+      }
+      const written = await db.write(normalized(input), derived(input))
+      return written.entity.id
+    }
+    const profileId = await write({ title: '用户环境：Windows 11', tags: ['画像'] }, { kind: 'global' })
+    const globalPrefId = await write({ title: '回复用中文', tags: ['偏好'], appliesTo: ['all'] }, { kind: 'global' })
+    const projectPrefId = await write({ title: '本项目用 pnpm', tags: ['偏好'] }, { kind: 'project', projectKey })
+    const otherProjectPrefId = await write(
+      { title: '其它项目偏好', tags: ['偏好'] },
+      { kind: 'project', projectKey: 'D:/proj/other' },
+    )
+    await write({ title: '普通项目事实' }, { kind: 'project', projectKey })
+
+    const resident = await db.residentMemories({ projectKey, limit: 20 })
+    expect(resident.profile.map(item => item.id)).toEqual([profileId])
+    expect(resident.profile[0]?.tags).toContain('画像')
+    expect(resident.preferences.map(item => item.id).sort()).toEqual([globalPrefId, projectPrefId].sort())
+    expect(resident.preferences.map(item => item.id)).toContain(globalPrefId)
+    expect(resident.preferences.find(item => item.id === globalPrefId)?.appliesTo).toEqual(['all'])
+    expect(resident.preferences.map(item => item.id)).not.toContain(otherProjectPrefId)
+    expect(resident.preferences.some(item => item.id === projectPrefId)).toBe(true)
+
+    // 旧接口保持 global+偏好 语义，不会把画像/项目偏好混进来。
+    const legacy = await db.preferenceSummaries(20)
+    expect(legacy.map(item => item.id)).toEqual([globalPrefId])
+    await db.close()
+  })
+
   it('recall_event 只有 injected=true 才写 injected_at', async () => {
     const db = store()
     const input: WriteEntityInput = {
@@ -179,6 +214,65 @@ describe('PostgresStore', () => {
     })
     expect(rows.rows[0]?.sections.find(section => section.name === 'states')?.entityIds).toEqual(['st_1'])
     expect(rows.rows[0]?.text).toContain('当前状态')
+    await db.close()
+  })
+
+  it('画像链按 binding 读取，偏好跨项目索引不按 scope 硬过滤', async () => {
+    const db = store()
+    const userProfile: WriteEntityInput = {
+      kind: 'chain',
+      scope: { kind: 'global' },
+      title: '测试用户画像',
+      group: [],
+      attrs: {
+        chainRole: 'profile',
+        profileOwner: 'user',
+        profileKey: 'profile-test-user',
+        summary: 'Windows + PowerShell',
+        identity: '苏拾柒',
+      },
+    }
+    const workspaceProfile: WriteEntityInput = {
+      kind: 'chain',
+      scope: { kind: 'project', projectKey: '/workspace/profile-test' },
+      title: '测试工作区画像',
+      group: [],
+      attrs: {
+        chainRole: 'profile',
+        profileOwner: 'workspace',
+        profileKey: 'profile-test-workspace',
+        summary: 'OMB 工作区',
+      },
+    }
+    await db.write(normalized(userProfile), derived(userProfile))
+    await db.write(normalized(workspaceProfile), derived(workspaceProfile))
+
+    const globalPreference: WriteEntityInput = {
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '中文回答', body: '跨项目偏好', tags: ['偏好'] },
+    }
+    const projectPreference: WriteEntityInput = {
+      kind: 'memory', category: 'fact', scope: { kind: 'project', projectKey: '/workspace/other' },
+      attrs: { title: '其它项目命令', body: '仍然可跨项目召回', tags: ['偏好'] },
+    }
+    await db.write(normalized(globalPreference), derived(globalPreference))
+    await db.write(normalized(projectPreference), derived(projectPreference))
+
+    const profiles = await db.residentProfiles({
+      userId: 'profile-test-user',
+      workspaceKey: 'profile-test-workspace',
+      projectKey: '/workspace/profile-test',
+    })
+    expect(profiles.user?.summary).toBe('Windows + PowerShell')
+    expect(profiles.user?.sheets).toEqual(expect.arrayContaining([
+      { name: 'identity', preview: '苏拾柒' },
+    ]))
+    expect(profiles.workspace?.key).toBe('profile-test-workspace')
+
+    const preferences = await db.residentPreferences(10)
+    expect(preferences.map(item => item.title)).toEqual(
+      expect.arrayContaining(['中文回答', '其它项目命令']),
+    )
     await db.close()
   })
 
@@ -321,7 +415,9 @@ describe('PostgresStore', () => {
     const nested: WriteEntityInput = {
       kind: 'chain', scope: { kind: 'global' }, title: '嵌套链', group: [chain.entity.id],
     }
-    await expect(db.write(normalized(nested), derived(nested))).rejects.toThrow(/必须/)
+    // 7.5.11 起链可以嵌套链；旧断言“必须拒绝”已失效。
+    const nestedEntity = await db.write(normalized(nested), derived(nested))
+    expect(nestedEntity.entity.kind).toBe('chain')
     await db.close()
   })
 

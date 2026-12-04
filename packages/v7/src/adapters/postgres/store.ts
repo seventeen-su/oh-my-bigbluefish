@@ -8,6 +8,7 @@ import type { JsonValue } from '../../domain/json.js'
 import type { Expansion } from '../../domain/link.js'
 import type { RetractInput, RetractResult, SupersedeInput, SupersedeResult } from '../../domain/lifecycle.js'
 import { normalizeWrite, decodeRegexTriggerKey, type NormalizedWrite } from '../../domain/validation.js'
+import { MAX_CHAIN_DEPTH, chainSheetsOf, chainSummaryOf } from '../../domain/chain.js'
 import { validationError } from '../../domain/validation-result.js'
 import { defaultRegexService } from '../../security/regex.js'
 import { REGEX_TIMEOUT_MS } from '../../security/regex-limits.js'
@@ -18,6 +19,12 @@ import type {
   LinkResult,
   PatchResult,
   ReadOptions,
+  ProfileChainMember,
+  ProfileChainOutline,
+  ResidentMemoryQuery,
+  ResidentMemorySnapshot,
+  ResidentProfileQuery,
+  ResidentProfileSnapshot,
   Store,
   WriteOptions,
   WriteResult,
@@ -115,6 +122,15 @@ function tagsOfAttrs(attrs: Record<string, JsonValue> | null): string[] {
   return []
 }
 
+/** 全局偏好的适用范围；非数组/空数组一律按“旧语义=跨项目”处理。 */
+function appliesToOfAttrs(attrs: Record<string, JsonValue> | null): string[] | undefined {
+  if (attrs === null) return undefined
+  const value = attrs['appliesTo']
+  if (!Array.isArray(value)) return undefined
+  const items = value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+  return items.length === 0 ? undefined : items
+}
+
 /** 任务的收敛键：与后台 consolidate 的语义一致（`taskId` 优先，其次 `goalId`）。 */
 function taskIdOfAttrs(attrs: Record<string, JsonValue> | null): string | undefined {
   if (attrs === null) return undefined
@@ -190,6 +206,47 @@ export function fulltextQueryTerms(tokens: readonly string[]): string[] {
       || left.index - right.index)
     .slice(0, FULLTEXT_MAX_QUERY_TERMS)
   return selected.sort((left, right) => left.index - right.index).map(item => item.term)
+}
+
+function profileOutlineOf(
+  row: ViewRow & { profile_owner: string; profile_key: string; members: JsonValue | null },
+): ProfileChainOutline | undefined {
+  if (row.profile_owner !== 'user' && row.profile_owner !== 'workspace') return undefined
+  const summary = chainSummaryOf(row.attrs)
+  return {
+    id: row.entity_id,
+    title: row.title ?? row.entity_id,
+    owner: row.profile_owner,
+    key: row.profile_key,
+    ...(summary === undefined ? {} : { summary }),
+    sheets: chainSheetsOf(row.attrs),
+    members: profileMembersOf(row.members),
+    updatedAt: iso(row.updated_at) as string,
+  }
+}
+
+function profileMembersOf(value: JsonValue | null): ProfileChainMember[] {
+  if (!Array.isArray(value)) return []
+  const members: ProfileChainMember[] = []
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const record = item as Record<string, JsonValue>
+    const id = typeof record['id'] === 'string' ? record['id'] : ''
+    const kind = record['kind']
+    const updatedAt = typeof record['updatedAt'] === 'string' ? record['updatedAt'] : ''
+    if (id.length === 0 || updatedAt.length === 0) continue
+    if (kind !== 'memory' && kind !== 'state' && kind !== 'chain' && kind !== 'state_version') continue
+    const title = typeof record['title'] === 'string' && record['title'].trim().length > 0 ? record['title'] : undefined
+    const status = typeof record['status'] === 'string' ? record['status'] as StateStatus : undefined
+    members.push({
+      id,
+      kind,
+      ...(title === undefined ? {} : { title }),
+      ...(status === undefined ? {} : { status }),
+      updatedAt,
+    })
+  }
+  return members
 }
 
 export class PostgresStore implements Store {
@@ -601,16 +658,38 @@ export class PostgresStore implements Store {
 
       const chainRows = await this.searchQuery<{ chain_id: string; member_id: string; seed_id: string; position: number }>(
         options,
-        `with target_chains as (
-           select chain_id from omb.chain_member where member_id = any($1::text[])
-           union
-           select id from unnest($1::text[]) as id
+        `with recursive up (seed_id, chain_id, depth, path) as (
+           select seed::text, seed::text, 0, array[seed::text]
+           from unnest($1::text[]) as seed
+           union all
+           select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
+           from up
+           join omb.chain_member cm on cm.member_id = up.chain_id
+           where up.depth < $2 and not (cm.chain_id = any(up.path))
+         ),
+         roots as (
+           select up.seed_id, up.chain_id
+           from up
+           join omb.entity e on e.id = up.chain_id
+           where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'
+         ),
+         walk (seed_id, chain_id, member_id, depth, path) as (
+           select r.seed_id, r.chain_id, cm.member_id, 1, array[r.chain_id, cm.member_id]
+           from roots r
+           join omb.chain_member cm on cm.chain_id = r.chain_id
+           union all
+           select w.seed_id, w.chain_id, cm.member_id, w.depth + 1, w.path || cm.member_id
+           from walk w
+           join omb.chain_member cm on cm.chain_id = w.member_id
+           where w.depth < $2 and not (cm.member_id = any(w.path))
          )
-         select cm.chain_id, cm.member_id, cm.chain_id as seed_id, cm.position
-         from omb.chain_member cm
-         join target_chains tc on tc.chain_id = cm.chain_id
-         where not (cm.member_id = any($1::text[]))`,
-        [seeds],
+         select distinct on (member_id)
+                member_id, chain_id, seed_id, depth as position
+         from walk
+         where not (member_id = any($1::text[]))
+         order by member_id, depth asc, chain_id
+         limit 200`,
+        [seeds, MAX_CHAIN_DEPTH],
         startedAt,
       )
 
@@ -663,17 +742,21 @@ export class PostgresStore implements Store {
     if (ids.length === 0) return []
     const rows = await this.queryWithinOptional<{ chain_id: string }>(
       timeoutMs,
-      `select cm.chain_id
-         from omb.chain_member cm
-         join omb.entity e on e.id = cm.chain_id
-        where cm.member_id = any($1::text[])
-          and e.archived_at is null and e.lifecycle = 'active'
-        union
-       select e.id
-         from unnest($1::text[]) as seed(id)
-         join omb.entity e on e.id = seed.id
-        where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'`,
-      [ids],
+      `with recursive up (seed_id, chain_id, depth, path) as (
+         select seed::text, seed::text, 0, array[seed::text]
+         from unnest($1::text[]) as seed
+         union all
+         select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
+         from up
+         join omb.chain_member cm on cm.member_id = up.chain_id
+         where up.depth < $2 and not (cm.chain_id = any(up.path))
+       )
+       select distinct up.chain_id
+       from up
+       join omb.entity e on e.id = up.chain_id
+       where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'
+       limit 200`,
+      [ids, MAX_CHAIN_DEPTH],
     )
     return rows.rows.map(row => row.chain_id)
   }
@@ -721,6 +804,9 @@ export class PostgresStore implements Store {
           ...(iso(row.valid_to) !== undefined ? { validTo: iso(row.valid_to) as string } : {}),
           ...(row.event_time === null ? {} : { eventTime: iso(row.event_time) as string }),
           ...(taskId === undefined ? {} : { taskId }),
+          ...(row.kind === 'chain' && chainSheetsOf(row.attrs).length > 0
+            ? { sheets: chainSheetsOf(row.attrs) }
+            : {}),
           updatedAt: iso(row.updated_at) as string,
           historyCount: Number(row.history_count),
         }
@@ -807,6 +893,161 @@ export class PostgresStore implements Store {
         ...(row.category !== null ? { category: row.category } : {}),
         ...(row.status !== null ? { status: row.status } : {}),
         scope: { kind: 'global' as const },
+        snippet: row.snippet,
+        archived: false,
+        isCurrent: true,
+        lifecycle: 'active' as const,
+        ...(row.event_time === null ? {} : { eventTime: iso(row.event_time) as string }),
+        updatedAt: iso(row.updated_at) as string,
+        historyCount: 0,
+      }))
+    })
+  }
+
+  /**
+   * T0 画像/偏好：一次查询取回全局画像、跨项目偏好与当前项目偏好。
+   *
+   * 谓词与 `projection.ts` 的常驻板派生保持一致；项目偏好复用 legacy_keys 兼容匹配。
+   * 返回按 section 分好，调用方不再根据 tags 猜语义。
+   */
+  async residentMemories(query: ResidentMemoryQuery): Promise<ResidentMemorySnapshot> {
+    return this.run(async () => {
+      const limit = Math.max(1, Math.min(40, Math.trunc(query.limit)))
+      const rows = await this.db.query<ViewRow & { resident_kind: 'profile' | 'preference' }>(
+        `select v.*,
+                case
+                  when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
+                  else 'preference'
+                end as resident_kind
+           from omb.entity_view v
+           join omb.entity e on e.id = v.entity_id
+          where v.kind = 'memory'
+            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
+            and (
+              (v.scope = 'global' and (
+                v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像'
+                or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+              ))
+              or (v.scope = 'project' and ${sameProjectClause('v.project_key', '$1')} and (
+                v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+              ) and not (v.attrs @> '{"tags":["画像"]}'::jsonb or coalesce(v.attrs->>'标签', '') = '画像'))
+            )
+          order by (case
+                      when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 0
+                      else 1
+                    end),
+                   e.salience desc, v.updated_at desc, v.entity_id asc
+          limit $2`,
+        [query.projectKey ?? '', limit],
+      )
+      const profile: EntitySummary[] = []
+      const preferences: EntitySummary[] = []
+      for (const row of rows.rows) {
+        const tags = tagsOfAttrs(row.attrs)
+        const appliesTo = appliesToOfAttrs(row.attrs)
+        const summary: EntitySummary = {
+          id: row.entity_id,
+          kind: row.kind,
+          ...(row.title !== null ? { title: row.title } : {}),
+          ...(row.category !== null ? { category: row.category } : {}),
+          ...(row.status !== null ? { status: row.status } : {}),
+          scope: row.scope === 'global'
+            ? { kind: 'global' as const }
+            : { kind: 'project' as const, projectKey: row.project_key },
+          snippet: row.snippet,
+          archived: false,
+          isCurrent: true,
+          lifecycle: row.lifecycle,
+          ...(row.event_time === null ? {} : { eventTime: iso(row.event_time) as string }),
+          updatedAt: iso(row.updated_at) as string,
+          historyCount: 0,
+          ...(tags.length === 0 ? {} : { tags }),
+          ...(appliesTo === undefined ? {} : { appliesTo }),
+        }
+        if (row.resident_kind === 'profile') profile.push(summary)
+        else preferences.push(summary)
+      }
+      return { profile, preferences }
+    })
+  }
+
+  /**
+   * T0 画像链：显式 chainRole/profileOwner/profileKey 绑定，一条 SQL 取用户链 + 当前工作区链，
+   * 成员只取直接子节点标题（详情留给 T2/expand）。项目链跨项目仍可被 T2 召回，但 T0 只注入
+   * 绑定当前工作区的那一条：会话开始时没有工程上下文，绑定比语义猜测更可靠。
+   */
+  async residentProfiles(query: ResidentProfileQuery): Promise<ResidentProfileSnapshot> {
+    return this.run(async () => {
+      const userId = query.userId.trim()
+      const workspaceKey = (query.workspaceKey ?? query.projectKey ?? '').trim()
+      if (userId.length === 0) return {}
+      const rows = await this.db.query<ViewRow & { profile_owner: string; profile_key: string; members: JsonValue | null }>(
+        `select v.*,
+                v.attrs->>'profileOwner' as profile_owner,
+                v.attrs->>'profileKey' as profile_key,
+                coalesce((
+                  select jsonb_agg(jsonb_build_object(
+                    'id', m.entity_id,
+                    'kind', m.kind,
+                    'title', m.title,
+                    'status', m.status,
+                    'updatedAt', m.updated_at
+                  ) order by cm.position, cm.member_id)
+                  from omb.chain_member cm
+                  join omb.entity_view m on m.entity_id = cm.member_id
+                   and m.archived_at is null and m.is_current
+                  where cm.chain_id = v.entity_id
+                ), '[]'::jsonb) as members
+           from omb.entity_view v
+          where v.kind = 'chain'
+            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
+            and v.attrs->>'chainRole' = 'profile'
+            and (
+              (v.attrs->>'profileOwner' = 'user' and v.attrs->>'profileKey' = $1)
+              or (v.attrs->>'profileOwner' = 'workspace' and v.attrs->>'profileKey' = $2)
+            )
+          order by (case when v.attrs->>'profileOwner' = 'user' then 0 else 1 end),
+                   v.updated_at desc, v.entity_id asc
+          limit 4`,
+        [userId, workspaceKey],
+      )
+      const snapshot: { user?: ProfileChainOutline; workspace?: ProfileChainOutline } = {}
+      for (const row of rows.rows) {
+        const outline = profileOutlineOf(row)
+        if (outline === undefined) continue
+        if (outline.owner === 'user' && snapshot.user !== undefined) continue
+        if (outline.owner === 'workspace' && snapshot.workspace !== undefined) continue
+        if (outline.owner === 'user') snapshot.user = outline
+        else snapshot.workspace = outline
+        if (snapshot.user !== undefined && snapshot.workspace !== undefined) break
+      }
+      return snapshot
+    })
+  }
+
+  /** T0 偏好索引：全部跨项目（不按 scope/project 硬过滤），由 pinned/salience 排序兜底。 */
+  async residentPreferences(limit: number): Promise<EntitySummary[]> {
+    return this.run(async () => {
+      const rows = await this.db.query<ViewRow & { history_count: number }>(
+        `select v.*, 0 as history_count
+           from omb.entity_view v
+           join omb.entity e on e.id = v.entity_id
+          where v.kind = 'memory'
+            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
+            and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好')
+          order by e.pinned desc, e.salience desc, v.updated_at desc, v.entity_id asc
+          limit $1`,
+        [Math.max(1, Math.min(20, Math.trunc(limit)))],
+      )
+      return rows.rows.map(row => ({
+        id: row.entity_id,
+        kind: row.kind,
+        ...(row.title !== null ? { title: row.title } : {}),
+        ...(row.category !== null ? { category: row.category } : {}),
+        ...(row.status !== null ? { status: row.status } : {}),
+        scope: row.scope === 'global'
+          ? { kind: 'global' as const }
+          : { kind: 'project' as const, projectKey: row.project_key },
         snippet: row.snippet,
         archived: false,
         isCurrent: true,
@@ -1181,7 +1422,9 @@ export class PostgresStore implements Store {
       )
       const facets = await this.db.query<{ category: string | null; scope: string; count: string }>(
         `select category, scope, count(*)::text as count
-         from omb.entity_view where archived_at is null group by category, scope`,
+         from omb.entity_view
+         where archived_at is null and is_current and lifecycle = 'active'
+         group by category, scope`,
       )
       const categories = { fact: 0, clue: 0, event: 0 }
       const scopes = { global: 0, project: 0 }
@@ -1194,7 +1437,8 @@ export class PostgresStore implements Store {
       const states = await this.db.query<{ id: string; title: string | null; status: string }>(
         `select entity_id as id, title, status
          from omb.entity_view
-         where kind = 'state' and archived_at is null and status is not null
+         where kind = 'state' and archived_at is null and is_current and lifecycle = 'active'
+           and status is not null
          order by updated_at desc limit 3`,
       )
       return {

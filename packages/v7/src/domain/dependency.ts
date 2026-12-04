@@ -4,14 +4,15 @@
  * 一条依赖边表示 **source 依赖 target**：target 的属性/正文/归档变化会让 source 的
  * 动态属性缓存失效。箭头方向因此与「失效传播方向」相反：
  *   - 引用边：source 动态属性里的 ref/template/code 指向 target；
- *   - link 边：source = link.from_id，target = link.to_id（无向链接额外补反向边）。
+ *   - link 边：source = link.from_id，target = link.to_id（无向链接额外补反向边）；
+ *   - nest 边：source chain 包含 target 成员；成员属性变化会标记链自身的动态属性。
  *
  * 只标记**直接依赖**是 O(入边) 的；级联沿入边继续走，最大深度由
  * `DEFAULT_MAX_DEPENDENCY_DEPTH` 控制，超过深度的下一层仍会被标记为
  * `cascade-depth-exceeded`（避免静默使用旧值），但不再继续遍历。
  */
 
-export type DependencyOrigin = 'reference' | 'link'
+export type DependencyOrigin = 'reference' | 'link' | 'nest'
 
 /** 写事务里触发失效的操作；写进 stale 原因，便于运维定位。 */
 export type DependencyOperation = 'patch' | 'archive' | 'unarchive'

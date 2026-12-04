@@ -327,6 +327,35 @@ describe('引用依赖失效（写事务 + 事件驱动刷新）', () => {
     await db.close()
   })
 
+  it('给定嵌链成员更新当写事务则立即标记链自身的动态属性', async () => {
+    const db = store()
+    const member = await write(db, {
+      kind: 'memory', category: 'fact', scope: { kind: 'global' }, attrs: { title: '链成员' },
+    })
+    const chainInput: WriteEntityInput = {
+      kind: 'chain', scope: { kind: 'global' }, title: '带动态属性的链', group: [member.entity.id],
+      attrs: { mirror: { $dynamic: { kind: 'code', source: 'return 1' } } },
+    }
+    const chain = await write(db, chainInput)
+    const edges = await db.db.query<{ origin: string; target_entity_id: string }>(
+      'select origin, target_entity_id from omb.dynamic_dependency where source_entity_id = $1',
+      [chain.entity.id],
+    )
+    expect(edges.rows).toEqual([{ origin: 'nest', target_entity_id: member.entity.id }])
+
+    await applyPatch(db, {
+      id: member.entity.id, kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '链成员更新' },
+    })
+    expect(await marksOf(db, chain.entity.id)).toEqual([
+      expect.objectContaining({ attrName: 'mirror', depth: 0, operation: 'patch' }),
+    ])
+
+    await dynamicService(db).refreshById(chain.entity.id, { force: true })
+    expect(await marksOf(db, chain.entity.id)).toEqual([])
+    await db.close()
+  })
+
   it('给定目标实体物理删除当查依赖表则由外键级联清理边', async () => {
     const db = store()
     const target = await write(db, { kind: 'memory', category: 'fact', scope: { kind: 'global' }, attrs: { title: '删除目标' } })

@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import type { Attribute } from '../../domain/entity.js'
 import { scopeOf } from '../../domain/entity-access.js'
-import { OmbFailure, conflict, notFound } from '../../domain/errors.js'
+import { OmbFailure, notFound } from '../../domain/errors.js'
 import { deriveReferences, deriveSearchText, deriveTriggers, type NormalizedWrite } from '../../domain/validation.js'
 import type { ReferenceInput } from '../../ports/store.js'
 import { iso, PostgresDb } from './db.js'
@@ -161,21 +161,20 @@ export async function replaceChainMembers(client: PoolClient, chainId: string, m
 }
 
 /**
- * 思维链成员只能是记忆、状态机或状态历史；链不能嵌套链。
- * 先查 entity 再插 chain_member：FK 只保证存在，不保证 kind。
+ * 思维链成员只要求实体存在：memory/state/state_version/chain 都可嵌套；
+ * 链可以成为另一条链的成员，多父/多树/环都合法（遍历端按 visited 截断）。
+ * 先查 entity 再插 chain_member：FK 只保证存在，不保证生命周期可见性；
+ * 归档/历史成员的可见性由召回的 lifecycle 过滤决定，不在写入时拒绝。
  */
 export async function assertChainMemberKinds(client: PoolClient, members: readonly string[]): Promise<void> {
-  const rows = await client.query<{ id: string; kind: string }>(
-    'select id, kind from omb.entity where id = any($1::text[])',
+  if (members.length === 0) return
+  const rows = await client.query<{ id: string }>(
+    'select id from omb.entity where id = any($1::text[])',
     [members],
   )
-  const kinds = new Map(rows.rows.map(row => [row.id, row.kind]))
+  const found = new Set(rows.rows.map(row => row.id))
   for (const memberId of members) {
-    const kind = kinds.get(memberId)
-    if (kind === undefined) throw new OmbFailure(notFound(`思维链成员不存在：${memberId}`))
-    if (kind !== 'memory' && kind !== 'state' && kind !== 'state_version') {
-      throw new OmbFailure(conflict(`思维链成员必须是记忆、状态机或状态历史：${memberId}（${kind}）`))
-    }
+    if (!found.has(memberId)) throw new OmbFailure(notFound(`思维链成员不存在：${memberId}`))
   }
 }
 

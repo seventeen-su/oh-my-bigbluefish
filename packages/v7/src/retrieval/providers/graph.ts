@@ -1,5 +1,6 @@
 import type { Entity } from '../../domain/entity.js'
 import { attributeValue, titleOf } from '../../domain/entity-access.js'
+import { MAX_CHAIN_DEPTH } from '../../domain/chain.js'
 import type { JsonValue } from '../../domain/json.js'
 import type { Expansion } from '../../domain/link.js'
 import { filterExpansions, type ChainInfo } from '../expand.js'
@@ -129,7 +130,73 @@ async function resolveChains(
     }
     chains.set(chainId, { chainId, members, ...(title === undefined ? {} : { title }) })
   })
+  await expandNestedChains(context.store, chains, warnings, context.timeoutMs)
   return chains
+}
+
+/**
+ * 递归补齐嵌套链成员：chain 允许把 chain 作为成员，空链/多树/环都合法。
+ *
+ * 每个根链独立 BFS，visited 截断环，MAX_CHAIN_DEPTH 与实体总量双重上限防止脏数据
+ * 把一次召回拖成全库遍历。这里只读 group 属性，不建立动态引用依赖边。
+ */
+async function expandNestedChains(
+  store: ProviderContext['store'],
+  chains: ReadonlyMap<string, ChainInfo>,
+  warnings: string[],
+  timeoutMs?: number,
+): Promise<void> {
+  const maxEntities = 256
+  for (const [rootId, chain] of chains) {
+    const visited = new Set<string>([rootId])
+    let frontier = [...chain.members].filter(id => id !== rootId)
+    let depth = 1
+    let expanded = 0
+    while (frontier.length > 0 && depth <= MAX_CHAIN_DEPTH && expanded < maxEntities) {
+      const seen = new Set<string>()
+      const unique = frontier.filter(id => {
+        if (seen.has(id) || visited.has(id)) return false
+        seen.add(id)
+        return true
+      })
+      if (unique.length === 0) break
+      let summaries
+      try {
+        summaries = await store.summaries(unique, timeoutMs)
+      } catch (error) {
+        warnings.push(`读取嵌套链成员失败：${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
+      for (const summary of summaries) {
+        if (summary.kind !== 'chain') visited.add(summary.id)
+      }
+      const chainIds = summaries.filter(summary => summary.kind === 'chain').map(summary => summary.id)
+      for (const chainId of chainIds) {
+        if (visited.has(chainId) || expanded >= maxEntities) continue
+        visited.add(chainId)
+        expanded += 1
+        let entity: Entity | undefined
+        try {
+          entity = await store.get(chainId, { includeArchived: false })
+        } catch (error) {
+          warnings.push(`读取嵌套链 ${chainId} 失败：${error instanceof Error ? error.message : String(error)}`)
+          continue
+        }
+        if (entity === undefined) continue
+        for (const memberId of groupMembers(attributeValue(entity, 'group'))) {
+          chain.members.add(memberId)
+        }
+      }
+      frontier = [...chain.members].filter(id => id !== rootId && !visited.has(id))
+      depth += 1
+    }
+    if (depth > MAX_CHAIN_DEPTH) {
+      warnings.push(`思维链 ${rootId} 嵌套超过 ${MAX_CHAIN_DEPTH} 层，已截断`)
+    }
+    if (expanded >= maxEntities) {
+      warnings.push(`思维链 ${rootId} 嵌套成员超过 ${maxEntities} 个，已截断`)
+    }
+  }
 }
 
 export interface ExpansionRunOptions {

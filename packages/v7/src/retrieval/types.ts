@@ -1,4 +1,5 @@
 import type { Category, EntityKind, Scope, StateStatus } from '../domain/entity.js'
+import type { ChainSheet } from '../domain/chain.js'
 import type { OmbErrorCode } from '../domain/errors.js'
 import type { JsonValue } from '../domain/json.js'
 import type { EntityLifecycle } from '../domain/lifecycle.js'
@@ -121,6 +122,7 @@ export type EmptyReasonCode =
   | 'all-channels-failed'
   | 'below-threshold'
   | 'no-absolute-evidence'
+  | 'weak-relevance'
   | 'insufficient-aspect-coverage'
   | 'filtered-out'
   | 'summaries-failed'
@@ -179,6 +181,10 @@ export interface RecallHit {
   readonly rawScores: Readonly<Partial<Record<RecallChannel, number>>>
   /** 命中思维链成员/组时带出的同组标题（组标题在前，其它成员标题随后，不含自身）。 */
   readonly chainSiblings: readonly string[]
+  /** 该命中实际属于哪些思维链（多父/嵌套时可能多条）；用于“单独召回成员时标注所属链”。 */
+  readonly chainMemberships?: readonly { readonly id: string; readonly title?: string }[]
+  /** chain 的多属性 Sheet 预览（每个非保留属性是一张表）。 */
+  readonly sheets?: readonly ChainSheet[]
   readonly historyCount: number
   /** 这条命中是否由图扩展带到结果里（阶段一直接命中为缺省）。 */
   readonly expanded?: boolean

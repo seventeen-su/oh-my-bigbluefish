@@ -171,6 +171,24 @@ function collectSiblingIds(hitId: string, chains: ReadonlyMap<string, ChainInfo>
   }
 }
 
+function chainMembershipsOf(
+  hitId: string,
+  chains: ReadonlyMap<string, ChainInfo>,
+): Array<{ readonly id: string; readonly title?: string }> {
+  const result: Array<{ readonly id: string; readonly title?: string }> = []
+  for (const chain of chains.values()) {
+    // 链不是自己的成员：只在它确实被某条链包含时标注“所属链”。
+    if (!chain.members.has(hitId)) continue
+    result.push({
+      id: chain.chainId,
+      ...(chain.title === undefined ? {} : { title: chain.title }),
+    })
+  }
+  return result
+    .sort((left, right) => (left.title ?? left.id).localeCompare(right.title ?? right.id))
+    .slice(0, 4)
+}
+
 function chainSiblingTitles(
   hitId: string,
   chains: ReadonlyMap<string, ChainInfo>,
@@ -604,7 +622,25 @@ export class RecallEngine {
       return features === undefined ? item : scoreOf(item.candidate, item.summary, features)
     })
     scored.sort(compareScored)
-    const selected = scored.slice(0, plan.limit)
+    // 显示思维链时不再单独重复成员：先按排名确定会展示的链，再全局抑制这些链的成员。
+    // 只抑制成员，不抑制链本身；若嵌套链同时被选中，它也是外层链成员，只保留外层。
+    const selectedChainIds = new Set<string>()
+    for (const item of scored.slice(0, plan.limit)) {
+      if (item.summary.kind === 'chain' && expansion.chains.has(item.candidate.entityId)) {
+        selectedChainIds.add(item.candidate.entityId)
+      }
+    }
+    const suppressedMembers = new Set<string>()
+    for (const chainId of selectedChainIds) {
+      const chain = expansion.chains.get(chainId)
+      if (chain === undefined) continue
+      for (const memberId of chain.members) {
+        if (memberId !== chainId) suppressedMembers.add(memberId)
+      }
+    }
+    const selected = scored
+      .filter(item => !suppressedMembers.has(item.candidate.entityId))
+      .slice(0, plan.limit)
 
     const titles = new Map<string, string>()
     for (const summary of summaryMap.values()) {
@@ -650,6 +686,7 @@ export class RecallEngine {
       if (aspects !== undefined && strict !== undefined) {
         why.push(`aspect:${aspects.matched.length}/${strict.facets.length} required=${aspects.required}`)
       }
+      const memberships = chainMembershipsOf(candidate.entityId, expansion.chains)
       return {
         entityId: candidate.entityId,
         kind: item.summary.kind,
@@ -674,6 +711,8 @@ export class RecallEngine {
         channels,
         rawScores,
         chainSiblings: chainSiblingTitles(candidate.entityId, expansion.chains, titles),
+        ...(memberships.length === 0 ? {} : { chainMemberships: memberships }),
+        ...(item.summary.sheets === undefined ? {} : { sheets: item.summary.sheets }),
         historyCount: item.summary.historyCount,
         ...(candidate.link === undefined ? {} : { expanded: true }),
         ...(aspects === undefined

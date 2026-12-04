@@ -23,6 +23,8 @@ import {
 } from './entity-access.js'
 import { isJsonValue, isNonEmptyJson, isPlainObject, jsonSize, type JsonValue } from './json.js'
 import { isId, newId } from './ids.js'
+import { MAX_CHAIN_MEMBERS, PROFILE_CHAIN_ROLE, profileBindingOf } from './chain.js'
+import { scanCodeRefs } from './code-ref.js'
 
 // 校验上限是 normalizeWrite 的内部细节；只有入口层需要同一预算时才导出（MAX_TITLE）。
 const MAX_ATTRIBUTES = 128
@@ -71,15 +73,20 @@ function normalizeTitle(input: unknown): string | undefined {
   return title
 }
 
+/**
+ * 链成员数组：允许空（初始链/清空），去重、禁止直接自包含。
+ * 多节点环（A→B→A）是合法的嵌套，不在这里拒绝；遍历端用 visited + 深度截断。
+ */
 function normalizeGroup(input: unknown, selfId: string): string[] | undefined {
-  if (!Array.isArray(input) || input.length === 0) return undefined
+  if (!Array.isArray(input)) return undefined
+  if (input.length > MAX_CHAIN_MEMBERS) return undefined
   const unique: string[] = []
   for (const item of input) {
     if (typeof item !== 'string' || !isId(item)) return undefined
     if (item === selfId) return undefined
     if (!unique.includes(item)) unique.push(item)
   }
-  return unique.length > 0 ? unique : undefined
+  return unique
 }
 
 function normalizeDynamicSpec(spec: unknown, path: string, errors: ValidationIssue[], depth = 0): DynamicSpec | undefined {
@@ -292,7 +299,7 @@ function requiredAttributes(input: WriteEntityInput, id: string): Array<{ name: 
   return [
     ...base,
     { name: 'title', value: input.title },
-    { name: 'group', value: input.group as unknown as JsonValue },
+    { name: 'group', value: (input.group ?? []) as unknown as JsonValue },
   ]
 }
 
@@ -307,6 +314,51 @@ function validateScope(input: unknown, errors: ValidationIssue[]): Scope | undef
     return undefined
   }
   return scope
+}
+
+/**
+ * 画像链的绑定校验：画像不是标签/看板旁路，而是 chain 的显式元数据。
+ * - user 绑定只允许 global（单用户本地画像；不按项目分裂）；
+ * - workspace 绑定只允许 project，projectKey 是项目身份，profileKey 是具体工作区；
+ * - 绑定字段必须静态字符串，不能靠动态值在读取时改变归属。
+ */
+function validateProfileChain(
+  input: Extract<WriteEntityInput, { readonly kind: 'chain' }>,
+  scope: Scope,
+  errors: ValidationIssue[],
+): void {
+  const attrs = input.attrs ?? {}
+  const hasRole = attrs['chainRole'] !== undefined
+  const hasOwner = attrs['profileOwner'] !== undefined
+  const hasKey = attrs['profileKey'] !== undefined
+  if (!hasRole) {
+    if (hasOwner || hasKey) errors.push(issue('attrs', 'profileOwner/profileKey 只允许出现在 chainRole=profile 的画像链'))
+    return
+  }
+  if (attrs['chainRole'] !== PROFILE_CHAIN_ROLE) {
+    errors.push(issue('attrs.chainRole', `目前只支持 ${PROFILE_CHAIN_ROLE}`))
+    return
+  }
+  const owner = attrs['profileOwner']
+  const key = attrs['profileKey']
+  if (owner !== 'user' && owner !== 'workspace') {
+    errors.push(issue('attrs.profileOwner', '必须是 user 或 workspace'))
+    return
+  }
+  if (typeof key !== 'string' || key.trim().length === 0 || key.length > 1024) {
+    errors.push(issue('attrs.profileKey', '必须是非空、不超过 1024 字符的字符串'))
+    return
+  }
+  if (profileBindingOf(attrs as Readonly<Record<string, unknown>>) === undefined) {
+    errors.push(issue('attrs', '画像链绑定必须是静态字符串'))
+    return
+  }
+  if (owner === 'user' && scope.kind !== 'global') {
+    errors.push(issue('scope', '用户画像链必须使用 scope=global'))
+  }
+  if (owner === 'workspace' && scope.kind !== 'project') {
+    errors.push(issue('scope', '项目/工作区画像链必须使用 scope=project'))
+  }
 }
 
 export function normalizeWrite(input: WriteEntityInput, generatedId?: string): ValidationResult<NormalizedWrite> {
@@ -338,8 +390,8 @@ export function normalizeWrite(input: WriteEntityInput, generatedId?: string): V
   } else {
     title = normalizeTitle(input.title)
     if (title === undefined) errors.push(issue('title', `必须是 1-${MAX_TITLE} 字符`))
-    group = normalizeGroup(input.group, id)
-    if (group === undefined) errors.push(issue('group', '必须是非空、去重、合法的实体 id 列表，且不能包含自己'))
+    group = normalizeGroup(input.group ?? [], id)
+    if (group === undefined) errors.push(issue('group', '必须是去重、合法的实体 id 列表（允许空数组），且不能包含自己'))
   }
 
   if (input.confidence !== undefined && (typeof input.confidence !== 'number' || input.confidence < 0 || input.confidence > 1)) {
@@ -406,6 +458,7 @@ export function normalizeWrite(input: WriteEntityInput, generatedId?: string): V
     nextOrdinal += 1
   }
 
+  if (kind === 'chain') validateProfileChain(input, scope, errors)
   if (totalBytes > MAX_TOTAL_ATTRIBUTE_BYTES) errors.push(issue('attrs', `属性总量超过 ${MAX_TOTAL_ATTRIBUTE_BYTES} 字节`))
   if (kind === 'memory' && nonEmpty === 0) errors.push(issue('attrs', '记忆至少需要一个非空可选属性'))
 
@@ -513,9 +566,9 @@ export function deriveReferences(attributes: readonly Attribute[]): DerivedRefer
       return
     }
     if (spec.kind === 'code') {
-      for (const match of spec.source.matchAll(/\bref\s*\(\s*['"]([^'"]+)['"]\s*(?:,\s*['"]([^'"]+)['"])?\s*\)/g)) {
-        const id = match[1]
-        if (id !== undefined && isId(id)) add(attr, id, match[2], 'code')
+      // 与解析器预加载共用同一扫描器：跳过字符串/注释，避免假引用触发外键失败。
+      for (const ref of scanCodeRefs(spec.source)) {
+        if (isId(ref.entityId)) add(attr, ref.entityId, ref.attr, 'code')
       }
     }
   }

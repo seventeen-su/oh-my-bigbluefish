@@ -15,6 +15,7 @@ import {
   invalidateDependencies,
   pruneDependencyMarks,
   rebuildDependencyEdges,
+  replaceChainDependencyEdges,
   replaceReferenceDependencyEdges,
 } from './dependency.js'
 import { buildViewValues, mapEntity, type EntityRow } from './rows.js'
@@ -337,10 +338,10 @@ export async function rollbackAudit(
       const group = groupAttr?.value.kind === 'static' && Array.isArray(groupAttr.value.value)
         ? groupAttr.value.value.filter((item): item is string => typeof item === 'string')
         : []
-      if (group.length > 0) {
-        await assertChainMemberKinds(client, group)
-        await replaceChainMembers(client, entityId, group)
-      }
+      // 空 group 也是一份合法状态：回滚必须清掉当前成员，不能把旧成员留在 chain_member。
+      await assertChainMemberKinds(client, group)
+      await replaceChainMembers(client, entityId, group)
+      await replaceChainDependencyEdges(client, entityId, group)
     }
     const view = buildViewValues(normalized, derived, {
       now: nowIso(),
