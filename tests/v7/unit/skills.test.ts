@@ -302,8 +302,8 @@ describe('skills 说明与实现一致', () => {
     expect(state).toContain('只有状态机更新会自动写历史快照')
     expect(state).toContain('不是全表扫描')
     const recall = contents.get('omb-recall')?.content ?? ''
-    expect(recall).toContain('同组成员会作为独立命中参与计分')
-    expect(recall).not.toContain('只「带出同组标题」')
+    expect(recall).toContain('不再作为独立命中重复展示')
+    expect(recall).toContain('标注「所属链」')
     expect(recall).toContain('严格门')
   })
 
@@ -318,8 +318,11 @@ describe('skills 说明与实现一致', () => {
     expect(memory).toContain('retracted')
     expect(memory).toContain('先判断形状')
     expect(memory).toContain('问题、尝试/失败过程、结论')
+    expect(memory).toContain('profile="user"')
+    expect(memory).toContain('跨项目读取')
     const recall = contents.get('omb-recall')?.content ?? ''
     expect(recall).toContain('最低相关度')
+    expect(recall).toContain('无强相关记忆')
     expect(recall).toContain('至少 3 个内容切面')
     const consolidate = contents.get('omb-consolidate')?.content ?? ''
     expect(consolidate).toContain('不是全表扫描周期')
