@@ -18,6 +18,8 @@ user-invocable: false
 
 一次性任务细节、无上下文的代码片段复述、助手自己的推理不要写成长期记忆；但**问题、尝试/失败过程、结论**都是有价值的，问题阶段不要硬编结论。
 
+子代理结算：DSH 只有 `delivery=parent` 会给父会话一条 `subagent-settled` 消息；`delivery=caller`（workflow/team 等）只把结果返回给调用方，父会话不会自动收到检查点。后者必须由调用方把结论带回并显式 `omb_remember`，不能等父会话提醒。
+
 ## 先判断形状
 
 1. 刚发现/复现问题 → `memory/category=clue` 记问题+现象+复现+“未验证”，或 `state(status=in_progress/blocked)` 登记可跟踪工作；此时没有结论可写，不要为了填模板编事实。
@@ -43,11 +45,11 @@ user-invocable: false
 
 字段放错位置会得到 `invalid-input`：`state` 的 `title/status/time`、`chain` 的 `title/group` 都不允许在 `attrs` 里重复。只有状态机会自动保存历史快照，`memory`/`chain` 没有历史版本。
 
-`scope` 缺省是 project（由会话 cwd 推项目键）；没有 cwd 时项目作用域无法确定，写入会被拒绝（`invalid-input`）。用户画像与跨项目偏好显式给 `scope=global`；项目内偏好用 `scope=project`，不要写到全局。
+`scope` 缺省是 project（由会话 cwd 推项目键）；没有 cwd 时项目作用域无法确定，写入会被拒绝（`invalid-input`）。用户画像显式给 `scope=global`；偏好是跨项目行为规则，仍写在普通 memory 里（`tags=["偏好"]`），T0 不按 scope 过滤，所以不要指望用 `scope=project` 把它限制在单个项目。项目事实/决定才按项目 scope 写。
 
 ## 画像链与偏好（T0 常驻）
 
-T0 只注入三类内容：**绑定当前用户的画像链**、**绑定当前工作区的画像链**、**当前任务状态**。普通项目事实、决定、bug 记录不进 T0，靠 T1/T2 召回。
+T0 只注入四类内容：**绑定当前用户的画像链**、**绑定当前工作区的画像链**、**跨项目偏好索引**、**当前任务状态**。普通项目事实、决定、bug 记录不进 T0，靠 T1/T2 召回。
 
 | 内容 | 写法 | T0 行为 |
 |---|---|---|
@@ -55,7 +57,7 @@ T0 只注入三类内容：**绑定当前用户的画像链**、**绑定当前�
 | 工作区画像 | `chain(profile="workspace", title="工作区画像")` | 只注入当前 `workspaceId` 绑定的链；其它工作区链仍可被 T2 跨项目召回 |
 | 偏好 | `memory(tags=["偏好"])` | 跨项目读取，按 pinned/salience 取前几条；不按 scope 硬隔离 |
 
-- 画像链可以初始为空（`group=[]`）；先建链，再在施工中把身份/环境/工具/工作方式写成记忆或状态并追加为成员。建链前先 `omb_recall` 查「用户画像/工作区画像」，已有链用 `omb_update` 追加，不重复建（同一 binding 有唯一索引）。
+- 画像链可以初始为空（`group=[]`）；先建链，再在施工中把身份/环境/工具/工作方式写成记忆或状态并加入成员。建链前先 `omb_recall` 查「用户画像/工作区画像」，已有链用 `omb_update`：`group` 是**整体替换**，必须把原有成员一并带上，不重复建（同一 binding 有唯一索引）。
 - 画像链的 `chainRole/profileOwner/profileKey` 由 `profile` 参数自动补全；不要手写标签旁路，也不要让后台抽取合并画像。
 - 用户画像只允许 `scope=global`；工作区画像只允许 `scope=project`。项目事实/决定不要塞画像。
 - 偏好与画像分开：偏好是行为规则，仍然可以按普通记忆检索；不再有 `appliesTo` 项目白名单，T0 只做少量索引，详情用 `omb_recall`。
@@ -95,7 +97,7 @@ T0 只注入三类内容：**绑定当前用户的画像链**、**绑定当前�
 ## 关系与组
 
 - `omb_link`：`from`/`to`/`relation` 必填，`relation` 1–64 字符；`directed` 缺省 true，`strength` 缺省 0.5；已归档端点默认拒绝，`allowArchived=true` 才放行。取消链接用 `unlinkId`。
-- 建组用 `omb_remember kind=chain`；`group=[]` 创建空链，之后 `omb_update(id, expectedRevision, group=[...])` 追加/重排。链可以嵌套链；嵌套只是 group 属性层，不是 link/reference。
+- 建组用 `omb_remember kind=chain`；`group=[]` 创建空链，之后 `omb_update(id, expectedRevision, group=[...])` 更新。注意 `group` 是**整体替换**（先删后插），必须包含全部现有成员；只传新增成员会静默删掉其余成员。先 `omb_recall`/`expand=chain` 取当前成员再重排。链可以嵌套链；嵌套只是 group 属性层，不是 link/reference。
 - 链的 `attrs` 除 `group`/`title` 外可写多个 Sheet；召回只显示短预览，正文按需 `omb_recall`。
 
 ## 不要做

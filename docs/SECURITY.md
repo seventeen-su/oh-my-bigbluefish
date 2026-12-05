@@ -2,7 +2,7 @@
 
 ## 支持范围
 
-当前支持 OMB 7.4.x，安全修复优先进入最新 7.4 补丁版本。
+当前支持 OMB 7.5.x，安全修复优先进入最新 7.5 补丁版本。
 
 ## 报告漏洞
 
@@ -30,11 +30,12 @@ postgres://omb:omb@127.0.0.1:5432/omb
 
 生产或共享环境必须：
 
-1. 覆盖 `databaseUrl` 与口令，不复用默认 `omb:omb`。
-2. 用独立迁移角色执行 DDL；插件运行角色只保留 DML 和必要序列权限。
+1. 覆盖 `databaseUrl` 与口令，不复用默认 `omb:omb`；应用侧不要把连接串写进仓库或日志。
+2. 用独立迁移角色执行 DDL；插件运行角色只保留 DML 和必要序列权限，不要让运行角色成为 schema/表 owner。
 3. `listen_addresses` 只绑 loopback 或具体网卡，不要绑 `*` 后只依赖 `pg_hba.conf`。
-4. `pg_hba.conf` 按主机、数据库、角色收紧认证；远程连接强制 TLS，并校验证书。
-5. 定期做只读检查：
+4. `pg_hba.conf` 按主机、数据库、角色收紧认证；远程连接强制 TLS，并校验证书（`sslmode=verify-full`）。
+5. 初始化顺序：管理角色建库/迁移 → 运行角色只授 DML → 用运行角色启动插件 → 定期只读检查。`pnpm v7:db:setup` 在非 loopback 或仍使用默认凭据时会打印安全告警，但不会替你改连接。
+6. 定期做只读检查：
 
 ```powershell
 node scripts/v7-db-security-check.mjs --url $env:OMB_DATABASE_URL

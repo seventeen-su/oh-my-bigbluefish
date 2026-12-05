@@ -67,14 +67,14 @@ reaction 一律用 `singletonKey` 合并同一实体的事件风暴；任务执�
 
 ## 后台会做什么（语义不变的部分）
 
-- 抽取：`goal/*` → 状态机；`team/*`/`task/*` → 状态机；`subagent/*`/`job/*` → 线索记忆。
+- 抽取：`goal/*` → 状态机；`team/*`/`task/*` → 状态机；`subagent/*`/`job/*` → 线索记忆。`delivery=caller` 的子代理结果不会自动回到父会话，调用方需显式写回；后台只处理已落库的 artifact。
 - 去重：只看最近 30 条非置顶、当前有效（`lifecycle=active`）的记忆；全文/向量近邻（向量原始分 ≥0.9），
   文本相似度 ≥0.82 或属性重叠，数字不一致不合并；保留较早 canonical，归档较新 duplicate，
   写双向 `merged_into`/`merged_from`。
 - 冲突：只比较最近 30 条当前有效的事实类记忆；属性值矛盾时写双向 `possible_conflict`；
   `omb_link unlinkId=...` 取消后写抑制表。
 - 链接建议：共同召回 ≥2 次写 `co_recalled`（强度 = min(1, 次数/5)）；连通组 ≥3 条建链。
-- 遗忘：显著度低于 0.35 归档（新近度 + utilityConfidence 证据 + 置信度 + 分类）；`pinned` 与偏好标签豁免。
+- 遗忘：显著度低于 0.35 归档（新近度 + utilityConfidence 证据 + 置信度 + 分类）；`pinned`、偏好标签与**画像链成员（含嵌套，深度 8）**豁免。
 - 属性名归并：只对 ASCII 属性名可比（pg_trgm 对中文恒 0），中文同义名不会自动归并；
   改名后逐实体重建视图/引用。
 - 向量补齐与动态刷新（含 `statusRule` 自动推进状态）。

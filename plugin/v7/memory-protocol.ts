@@ -20,7 +20,7 @@ OMB 是长期记忆；只说“我会记住”不算，必须调用工具成功�
 - 施工中先建链骨架（title；group 可空），边做边追加过程/歧路；不要最后才建链总结。
 - 画像 → \`omb_remember(kind=chain, profile=user|workspace)\`，链可初始为空；项目事实/决定不要塞画像。偏好 → \`memory(tags=["偏好"])\`，跨项目读取，不按 scope 隔离。
 - 状态机更新带 \`expectedRevision\`；旧结论用 \`omb_update\`/\`omb_link(supersedes)\`；链可嵌套链/多属性 Sheet，引用与嵌套是两套关系。
-- 自主记录/检索是长期授权，除非用户明确拒绝；子代理结果由父会话代写；Timeline 不是长期记忆。
+- 自主记录/检索是长期授权，除非用户明确拒绝；子代理 delivery=parent 由父会话代写，delivery=caller（workflow/team）由调用方把结果带回并显式写入；Timeline 不是长期记忆。
 - \`omb_recall\` 空=无强相关记忆，不是库里没有；自动召回为空不注入。细节用 \`skill\` 加载 omb-memory/omb-recall/omb-state/omb-consolidate。`
 
 export interface MemoryProtocolHandle {

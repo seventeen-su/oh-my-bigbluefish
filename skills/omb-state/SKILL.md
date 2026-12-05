@@ -32,7 +32,7 @@ user-invocable: false
 
 ## 建链顺序
 
-施工开始就可以先建 `chain` 骨架（`title`，`group=[]`），之后每写一条过程/歧路/状态机就 `omb_update(id, expectedRevision, group=[...])` 追加（group 是完整数组，先 `omb_recall`/`expand=chain` 取当前成员与 revision）；不要等最后才建链总结。`chain` 允许嵌套链、多父与环，遍历端有深度/visited 截断；嵌套只是 `group` 属性层，不要和 `omb_link` 或动态引用混为一谈。不要把状态机塞进 `attrs.group`。
+施工开始就可以先建 `chain` 骨架（`title`，`group=[]`），之后每写一条过程/歧路/状态机就 `omb_update(id, expectedRevision, group=[...])` 更新。`group` 是**整体替换**（先删后插），必须包含全部现有成员；只传新增成员会删掉其余成员。先 `omb_recall`/`expand=chain` 取当前成员与 revision，再拼完整数组；不要等最后才建链总结。`chain` 允许嵌套链、多父与环，遍历端有深度/visited 截断；嵌套只是 `group` 属性层，不要和 `omb_link` 或动态引用混为一谈。不要把状态机塞进 `attrs.group`。
 
 ## 历史
 

@@ -76,7 +76,7 @@ T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除�
 
 召回层：
 
-- **T0**：绑定当前用户的画像链、绑定当前工作区的画像链与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有画像/偏好/状态内容时整段为空（不注入只有 header 的空壳），也不再注入库索引/固定工具提示。画像不新增实体 kind，而是显式 `chain`：`attrs.chainRole=profile`、`profileOwner=user|workspace`、`profileKey`（用户 `default`，工作区为 `workspaceId`）；用户链 `scope=global`，工作区链 `scope=project`，允许初始空链。T0 只注入链摘要、直接成员索引与 Sheet 预览，成员正文留给 T1/T2；其它工作区的画像链不被 T0 绑定注入，但仍可跨项目召回。`025_chain_nesting.sql` 为 `(profileOwner, profileKey)` 建唯一部分索引，同一 binding 只保留一条当前链。偏好仍是普通 `memory` + `tags=["偏好"]`，跨项目读取，不按 scope/`appliesTo` 硬隔离；T0 只取少量索引，详情由强相关召回提供。状态看板的 `taskId` 来自 `attrs.taskId`（其次 `attrs.goalId`）：`state_board` 表本身没有该列（008 迁移已发布，不改），读查询从同事务派生的 `entity_view.attrs` 取，写模型回退从 `attribute` 现读；宿主 `team:<id>`/`goal:<id>` 与属性里的裸 id 按同一任务匹配，不同前缀不混同。属性里没有任务键的行无法证明归属，显式任务过滤下退化为“最近状态窗口”（7 天），不会伪造任务匹配。
+- **T0**：绑定当前用户的画像链、绑定当前工作区的画像链、跨项目偏好索引与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有画像/偏好/状态内容时整段为空（不注入只有 header 的空壳），也不再注入库索引/固定工具提示。画像不新增实体 kind，而是显式 `chain`：`attrs.chainRole=profile`、`profileOwner=user|workspace`、`profileKey`（用户 `default`，工作区为 `workspaceId`）；用户链 `scope=global`，工作区链 `scope=project`，允许初始空链。冷启动没有自动建链/自动填成员：模型先建链再写成员；空链不产生画像段。T0 只注入链摘要、直接成员索引与 Sheet 预览，成员正文留给 T1/T2；画像链及成员没有被额外排除在 T1/T2 之外，仍按普通召回路径命中，展开可能带入同链兄弟。其它工作区的画像链不被 T0 绑定注入，但仍可跨项目召回。`025_chain_nesting.sql` 为 `(profileOwner, profileKey)` 建唯一部分索引，同一 binding 只保留一条当前链。偏好仍是普通 `memory` + `tags=["偏好"]`，跨项目读取，不按 scope/`appliesTo` 硬隔离；T0 只取少量按 pinned/salience/updated 排序的索引，不按新近度/使用度自动淘汰，旧偏好靠 supersede/archive 管理；详情由强相关召回提供。`userId` 当前固定为 `default`，是单用户宿主限制；多用户宿主不能靠这个键隔离。状态看板的 `taskId` 来自 `attrs.taskId`（其次 `attrs.goalId`）：`state_board` 表本身没有该列（008 迁移已发布，不改），读查询从同事务派生的 `entity_view.attrs` 取，写模型回退从 `attribute` 现读；宿主 `team:<id>`/`goal:<id>` 与属性里的裸 id 按同一任务匹配，不同前缀不混同。属性里没有任务键的行无法证明归属，显式任务过滤下退化为“最近状态窗口”（7 天），不会伪造任务匹配。`residentProfiles` / `residentPreferences` 有独立的 250ms 直读预算（事务级 `statement_timeout`），超时立即回退，不把首次注入拖到外层 T0 总超时。
 - **T1**：用户消息、工具结果、错误和路径等事件触发；内容窗口在 90 步/7 轮内去重；绝对相关性不达标时返回空，不注入 header/空壳。
 - **T2**：`omb_recall` 主动检索。
 
@@ -87,7 +87,7 @@ T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除�
 - outbox 使用 LISTEN/NOTIFY 唤醒，带退避、死信、重连 reconcile；不靠固定轮询。
 - 10 个巩固任务都有真实 workflow definition；timer 到点只 `startRun`，step 调用与 pg-boss handler 共用 runner，保留 commandId 幂等、重试、人工 retry 和崩溃恢复。
 - timer 承担 durable schedule；事件反应触发定向工作流，不新增固定轮询。
-- 投影仍保留 `preference_board`（偏好兼容）与 `state_board` 增量投影；7.5.11 的 T0 生产路径只读状态板，画像链/偏好索引由 store 直读，水位超龄时状态回退写模型并记录原因。
+- 投影仍保留 `preference_board`（偏好兼容）与 `state_board` 增量投影；7.5.11 的 T0 生产路径只读状态板，画像链/偏好索引由 store 直读，水位超龄时状态回退写模型并记录原因。`preference_board` 只剩旧 fake/兼容路径读取，但仍会被投影 worker 维护，存在已知的写放大；这次不删表，避免改动已发布迁移，后续按兼容窗口统一清理。
 - 状态更新和自动刷新都用 revision CAS；冲突返回完整差异，自动刷新不得覆盖人工修改。
 - 动态属性建立有向依赖图；目标更新只标记依赖闭包 stale，按深度定向刷新，深度上限 4。
 - `managePostgres` 生命周期用进程级引用计数和串行状态机；`dispose` 等待后台任务、监听器、连接池和宿主钩子收尾。
@@ -109,7 +109,7 @@ compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命
 
 成功 `omb_remember`/`omb_update` 不再清空整个会话，也不只比对候选短句：销账同时看写入正文、信号短句与**完整用户消息**。原文包含或具体锚点（ID/版本/commit/路径/引号短语）命中直接销账；否则用完整用户消息的主题覆盖 + 写入里的结论/证据标记判断“同一件事的另一个角度”；只有共享具体英文/数字词（如 pnpm、7.4.17）且写入有结论标记时也允许销账。无关小写入、没有内容证据的写入都不销账。压缩检查点没有具体正文，只有足够长且带结论/证据类词的写入才可能覆盖它；任务完成和子代理结算必须命中 taskId 或实际 detail。
 
-检查点状态（待办/强制项/去重集合）按 session 持久化到 `omb.checkpoint_session`，进程重启或热重载后先恢复再展示。每次检测/展示/同轮写入/跨轮写入/过期/未展示即写入（自动兜底）追加到 `omb.checkpoint_event`，与状态保存在同一事务。`omb_status` 按类型/来源输出转化率，forced 类单独输出 handled/expired；事件默认保留 90 天，启动时清理。提醒仍是“推进信号”，但转化率只由真实匹配的写入产生，不再从“任意一次成功写入”推断。
+检查点状态（待办/强制项/去重集合）按 session 持久化到 `omb.checkpoint_session`，进程重启或热重载后先恢复再展示。每次检测/展示/同轮写入/跨轮写入/过期/未展示即写入（自动兜底）追加到 `omb.checkpoint_event`，与状态保存在同一事务。`omb_status` 按类型/来源输出转化率，forced 类单独输出 handled/expired；事件默认保留 90 天，启动时清理。检查点过期目前只记 `expired` 事件并丢弃，不自动落低置信 clue，也不预填调用草稿；先用转化率观察误报/漏报，再决定是否自动兜底。提醒仍是“推进信号”，但转化率只由真实匹配的写入产生，不再从“任意一次成功写入”推断。
 
 同一次 `(entity, session, task)` 的重复召回只算一个使用机会；采用置信度做小样本平滑。单纯召回或 `access_count` 不提高显著度。遗忘看使用证据，不看字符串相似度。
 
@@ -140,7 +140,7 @@ pnpm v7:build
 
 `pnpm v7:deploy --apply` 在复制完成后再读 profile 内的 `package.json`、`version-manifest.json` 与 `exports["./v7"]`，必须与本次构建的版本/代际一致且 bundle 存在，否则命令失败并列出期望值与实际值；不能只靠 smoke import（旧 bundle 也能 import 成功）。dry-run 仍会校验构建源自身的 package/version-manifest 一致性。
 
-数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–022。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。pgvector 0.8 是 `hnsw.iterative_scan` 的下限；低版本不阻断启动，向量通道改为 exact scan，`omb_status` 显示 `vectorMode=exact`。
+数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–027（没有 018；编号跳过是历史事实，不是缺文件）。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。pgvector 0.8 是 `hnsw.iterative_scan` 的下限；低版本不阻断启动，向量通道改为 exact scan，`omb_status` 显示 `vectorMode=exact`。
 
 运维审计（outbox replay、后台 job-final-failure/job-recovered）与业务写入共用同一 hash chain：最终失败/恢复也在 `audit_log` 的 prev_hash→hash 链内，不再有裸 INSERT。
 
