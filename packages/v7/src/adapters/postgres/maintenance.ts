@@ -149,7 +149,21 @@ export class PostgresMaintenance implements MaintenanceQueries {
       // - refutation 是负向证据：0.10 * (1 + utility - refutationRate)，最低 0。
       // - 因此 access_count 单独变化不会提高显著度或降低遗忘概率；只有证据会。
       // - 只遗忘当前有效的条目：superseded/retracted 是历史证据，不能因为“久未使用”被删掉。
-      `with evidence as (
+      // - 画像链成员是身份/环境事实，不能按普通事实衰减；递归排除整条画像链闭包
+      //   （含嵌套链，深度 8），避免画像事实两三个月后被静默归档。
+      `with recursive profile_member(member_id, depth) as (
+         select cm.member_id, 0
+           from omb.chain_member cm
+           join omb.entity_view chain on chain.entity_id = cm.chain_id
+          where chain.kind = 'chain'
+            and chain.archived_at is null and chain.is_current and chain.lifecycle = 'active'
+            and chain.attrs->>'chainRole' = 'profile'
+         union
+         select cm.member_id, pm.depth + 1
+           from profile_member pm
+           join omb.chain_member cm on cm.chain_id = pm.member_id
+          where pm.depth < 8
+       ), evidence as (
          select v.entity_id, v.category, v.kind, e.confidence, e.pinned, v.updated_at,
                 e.revision,
                 (case when coalesce(m.opportunities, 0) = 0 then 0
@@ -171,6 +185,7 @@ export class PostgresMaintenance implements MaintenanceQueries {
             and coalesce(v.attrs->>'标签', '') <> '偏好'
             and not (v.attrs @> '{"tags":["画像"]}'::jsonb)
             and coalesce(v.attrs->>'标签', '') <> '画像'
+            and not exists (select 1 from profile_member pm where pm.member_id = v.entity_id)
        ), scored as (
          select entity_id, category, pinned, updated_at, revision,
                 (0.45 * exp(-extract(epoch from (now() - updated_at)) / 86400.0 / 30.0)

@@ -355,6 +355,41 @@ describe('background consolidation', () => {
     await db.close()
   })
 
+  it('画像链成员（含嵌套）不参与自动遗忘，普通低显著度条目仍归档', async () => {
+    const { db, deps: context } = await deps()
+    const ordinary = await write(db, {
+      kind: 'memory', category: 'event', scope: { kind: 'global' },
+      attrs: { title: '普通旧日志', body: '应该被遗忘' },
+    })
+    const profileMember = await write(db, {
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '用户常用 Shell', body: 'PowerShell' },
+    })
+    const nestedMember = await write(db, {
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '用户常用编辑器', body: 'VS Code' },
+    })
+    const nested = await write(db, {
+      kind: 'chain', scope: { kind: 'global' }, title: '工具链子画像', group: [nestedMember.entity.id],
+    })
+    await write(db, {
+      kind: 'chain', scope: { kind: 'global' }, title: '用户画像',
+      group: [profileMember.entity.id, nested.entity.id],
+      attrs: { chainRole: 'profile', profileOwner: 'user', profileKey: 'default' },
+    })
+    for (const id of [ordinary.entity.id, profileMember.entity.id, nestedMember.entity.id]) {
+      await db.db.query("update omb.entity set updated_at = now() - interval '365 days' where id = $1", [id])
+      await db.db.query("update omb.entity_view set updated_at = now() - interval '365 days' where entity_id = $1", [id])
+    }
+
+    const result = await handleForget(context)
+    expect(result.archived).toBe(1)
+    expect(await db.get(ordinary.entity.id)).toBeUndefined()
+    expect(await db.get(profileMember.entity.id)).toBeDefined()
+    expect(await db.get(nestedMember.entity.id)).toBeDefined()
+    await db.close()
+  })
+
   it('归档目标的引用不被标记为腐化；只有属性不存在才标记', async () => {
     const { db, deps: context } = await deps()
     const target = await write(db, {
