@@ -25,6 +25,11 @@ export interface V7Config {
   readonly recallCooldownTurns: number
   readonly jobs: boolean
   readonly autoMigrate: boolean
+  /**
+   * 是否继续维护 `preference_board` 兼容读模型。生产默认 false：
+   * 画像/偏好由 store 直读，继续投影只会产生写放大；只有旧兼容读取器才需要打开。
+   */
+  readonly legacyPreferenceBoard: boolean
   readonly managePostgres: boolean
   readonly postgresBinDir?: string
   readonly postgresDataDir?: string
@@ -122,6 +127,14 @@ export function parseConfig(raw: unknown): ParsedV7Config {
     }
     return value
   }
+  const boolEnv = (key: string, fallback: boolean): boolean => {
+    const raw = process.env[key]
+    if (raw === undefined || raw.trim().length === 0) return fallback
+    if (raw === '1' || raw === 'true') return true
+    if (raw === '0' || raw === 'false') return false
+    problems.push(`${key} 必须是 0/1、true/false`)
+    return fallback
+  }
   const numberValue = (key: string, fallback: number, min: number, max: number): number => {
     const value = record[key]
     if (value === undefined) return fallback
@@ -182,6 +195,10 @@ export function parseConfig(raw: unknown): ParsedV7Config {
       // 公开安装默认不自动执行 DDL：先由管理角色跑 v7:db:setup，或在明确信任的
       // 开发库显式设 autoMigrate=true。误连到其它库时不会静默建 schema/表。
       autoMigrate: boolValue('autoMigrate', false),
+      legacyPreferenceBoard: boolValue(
+        'legacyPreferenceBoard',
+        boolEnv('OMB_LEGACY_PREFERENCE_BOARD', false),
+      ),
       managePostgres,
       adoptExisting: boolValue('adoptExisting', false),
       timeZone,

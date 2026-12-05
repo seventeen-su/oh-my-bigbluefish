@@ -650,7 +650,7 @@ describe('v7 plugin entry', () => {
     dispose()
   })
 
-  it('T0 读投影看板：偏好与当前项目状态命中，trace 来源是 read-model', async () => {
+  it('T0 状态读投影看板、偏好直读写模型：trace 来源分别是 read-model/write-model', async () => {
     // 清掉没有 FK 的投影状态：上一个用例遗留的 done/水位不能让本用例的读模型来源断言含糊。
     const prep = new PostgresStore(TEST_DATABASE_URL)
     await prep.db.query(
@@ -689,17 +689,14 @@ describe('v7 plugin entry', () => {
     expect(stateId).toBeDefined()
 
     const db = new PostgresStore(TEST_DATABASE_URL)
-    // 等 plugin 自己的 worker 把两块看板都投影出来（写入事务里的 NOTIFY 唤醒，不显式 tick）。
+    // 生产路径只把状态板当读模型；偏好由 store 直读，不再等 preference_board 投影。
     let boardsReady = false
     for (let attempt = 0; attempt < 200 && !boardsReady; attempt += 1) {
-      const rows = await db.db.query<{ preference: number; state: number }>(
-        `select
-           (select count(*) from omb.preference_board where entity_id = $1)::int as preference,
-           (select count(*) from omb.state_board where entity_id = $2)::int as state`,
-        [preferenceId, stateId],
+      const rows = await db.db.query<{ state: number }>(
+        `select (select count(*) from omb.state_board where entity_id = $1)::int as state`,
+        [stateId],
       )
-      const row = rows.rows[0]
-      boardsReady = row?.preference === 1 && row?.state === 1
+      boardsReady = rows.rows[0]?.state === 1
       if (!boardsReady) await wait(25)
     }
     expect(boardsReady).toBe(true)
@@ -775,6 +772,8 @@ describe('v7 plugin entry', () => {
       autoMigrate: true,
       jobs: false,
       residentBudget: 300,
+      // 本用例验证旧兼容读模型的回退路径；生产默认关闭 preference_board 投影。
+      legacyPreferenceBoard: true,
     })
     const session = { id: 't0-fallback-session', header: { cwd: PROJECT } }
     const exec = { agent: { session } }
@@ -1719,6 +1718,8 @@ describe('v7 plugin entry', () => {
       autoMigrate: true,
       jobs: false,
       residentBudget: 300,
+      // 投影接线用例同时覆盖旧 preference_board 兼容投影；生产默认关闭。
+      legacyPreferenceBoard: true,
     })
     const exec = { agent: { session: { id: 'projection-wiring-session', header: { cwd: PROJECT } } } }
 

@@ -263,6 +263,8 @@ function startPlugin(overrides: Record<string, unknown> = {}): RunningPlugin {
     autoMigrate: true,
     jobs: true,
     residentBudget: 300,
+    // 本文件测 LISTEN/游标恢复与旧看板水位回退，需要 preference_board 兼容投影。
+    legacyPreferenceBoard: true,
     ...overrides,
   })
   let stopped = false

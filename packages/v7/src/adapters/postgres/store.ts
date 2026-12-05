@@ -258,9 +258,11 @@ export class PostgresStore implements Store {
   /** pgvector 能力只探测一次；失败不缓存，数据库恢复后下一次查询会重试。 */
   private vectorSupportPromise?: Promise<PgvectorSupport>
 
-  constructor(connectionString: string) {
+  constructor(connectionString: string, options: { readonly legacyPreferenceBoard?: boolean } = {}) {
     this.db = new PostgresDb({ connectionString })
-    this.writer = new AttributeWriter(this.db)
+    this.writer = new AttributeWriter(this.db, {
+      ...(options.legacyPreferenceBoard !== undefined ? { legacyPreferenceBoard: options.legacyPreferenceBoard } : {}),
+    })
   }
 
   async close(): Promise<void> {

@@ -139,16 +139,15 @@ async function waitForT1Trace(db: PostgresStore): Promise<StoredTrace | undefine
   return undefined
 }
 
-async function waitForBoards(db: PostgresStore, preferenceId: string, stateId?: string): Promise<boolean> {
+async function waitForBoards(db: PostgresStore, _preferenceId: string, stateId?: string): Promise<boolean> {
+  // 生产路径偏好由 store 直读，不再等 preference_board；只有状态板需要等投影。
+  if (stateId === undefined) return true
   for (let attempt = 0; attempt < 200; attempt += 1) {
-    const rows = await db.db.query<{ preference: number; state: number }>(
-      `select
-         (select count(*) from omb.preference_board where entity_id = $1)::int as preference,
-         (select count(*) from omb.state_board where entity_id = $2)::int as state`,
-      [preferenceId, stateId ?? null],
+    const rows = await db.db.query<{ state: number }>(
+      `select (select count(*) from omb.state_board where entity_id = $1)::int as state`,
+      [stateId],
     )
-    const row = rows.rows[0]
-    if (row?.preference === 1 && (stateId === undefined || row.state === 1)) return true
+    if (rows.rows[0]?.state === 1) return true
     await wait(25)
   }
   return false

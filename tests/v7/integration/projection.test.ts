@@ -509,13 +509,13 @@ describe('投影 worker / boards（真实 PostgreSQL）', () => {
       ...createBoardProjectors(db).filter(projector => projector.projection === 'state_board'),
     ]
     const worker = workerOf(failing, {
-      retry: { maxAttempts: 2, baseDelayMs: 100, factor: 2, maxDelayMs: 1_000 },
+      retry: { maxAttempts: 2, baseDelayMs: 5_000, factor: 2, maxDelayMs: 10_000 },
     })
 
     await expect(worker.tick()).resolves.toMatchObject({ claimed: 1, projected: 0, retried: 1, dead: 0 })
     const retried = await dbTask(badId)
     expect(retried).toMatchObject({ status: 'pending', attempts: 1 })
-    expect((retried?.available_at.getTime() ?? 0) - Date.now()).toBeGreaterThan(50)
+    expect((retried?.available_at.getTime() ?? 0) - Date.now()).toBeGreaterThan(1_000)
     expect(await tasks.watermark('preference_board')).toBeUndefined()
 
     await db.query("update omb.projection_task set available_at = now() - interval '1 second' where entity_id = $1", [badId])

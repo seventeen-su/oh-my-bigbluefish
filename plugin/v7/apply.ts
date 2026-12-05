@@ -79,7 +79,9 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
         ...(config.postgresLogPath !== undefined ? { logPath: config.postgresLogPath } : {}),
       })
     : undefined
-  const store = new PostgresStore(config.databaseUrl)
+  const store = new PostgresStore(config.databaseUrl, {
+    legacyPreferenceBoard: config.legacyPreferenceBoard,
+  })
   const embedder = new OnnxEmbedder({ ...(config.embeddingModelDir !== undefined ? { modelDir: config.embeddingModelDir } : {}) })
   const queue = new PgBossQueue({
     connectionString: config.databaseUrl,

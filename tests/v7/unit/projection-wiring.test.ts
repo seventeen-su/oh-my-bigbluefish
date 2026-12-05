@@ -112,6 +112,16 @@ describe('投影注册：writer 入队谓词（纯函数）', () => {
     expect(boardProjectionsFor(archived, { archived: false })).toEqual(['preference_board'])
   })
 
+  it('给定生产组合根关闭 legacyPreferenceBoard 当判定则不再入队 preference_board', () => {
+    const options = { legacyPreferenceBoard: false }
+    expect(boardProjectionsFor(entityOf({ attributes: [attr('tags', ['偏好'])] }), options)).toEqual([])
+    expect(boardProjectionsFor(entityOf({ attributes: [PROJECT_SCOPE, attr('tags', ['偏好'])] }), options)).toEqual([])
+    expect(
+      boardProjectionsFor(entityOf({ kind: 'state', attributes: [PROJECT_SCOPE, attr('status', 'in_progress')] }), options),
+    ).toEqual(['state_board'])
+    expect(boardProjectionsForRename('tags', 'renamed', 'memory', options)).toEqual([])
+  })
+
   it('给定可影响看板成员的属性改名当判定则要求重新入队，不相关改名返回空', () => {
     for (const name of ['tags', '标签', 'status', 'title', 'time']) {
       expect(boardProjectionsForRename(name, 'renamed', 'memory')).toEqual(['preference_board'])

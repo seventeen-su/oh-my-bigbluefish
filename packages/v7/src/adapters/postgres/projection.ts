@@ -104,7 +104,7 @@ const BOARD_RELEVANT_ATTRIBUTES: ReadonlySet<string> = new Set(['tags', '标签'
  */
 export function boardProjectionsFor(
   entity: Entity,
-  options: { readonly archived?: boolean } = {},
+  options: { readonly archived?: boolean; readonly legacyPreferenceBoard?: boolean } = {},
 ): readonly ProjectionName[] {
   const archived = options.archived ?? isArchived(entity)
   // 生命周期不是 active（被取代/被证伪/已归档）的实体不属于当前看板；归档命令传 archived:false
@@ -112,8 +112,9 @@ export function boardProjectionsFor(
   if (!entity.isCurrent || archived || entity.lifecycle !== 'active') return []
   const projections: ProjectionName[] = []
   const scope = scopeOf(entity)
-  if (entity.kind === 'memory' && hasPreferenceTag(entity)) {
-    // 偏好仍保留派生看板兼容旧读取器；画像已改为显式 chain binding，不再从 tags 投影。
+  if (options.legacyPreferenceBoard !== false && entity.kind === 'memory' && hasPreferenceTag(entity)) {
+    // 生产组合根默认关闭；只有显式开启兼容的旧读取器才维护 preference_board。
+    // 画像已改为显式 chain binding，不再从 tags 投影。
     projections.push(projectionOfBoard('preference'))
   }
   const status = statusOf(entity)
@@ -140,9 +141,10 @@ export function boardProjectionsForRename(
   from: string,
   to: string,
   kind: EntityKind,
+  options: { readonly legacyPreferenceBoard?: boolean } = {},
 ): readonly ProjectionName[] {
   if (!BOARD_RELEVANT_ATTRIBUTES.has(from) && !BOARD_RELEVANT_ATTRIBUTES.has(to)) return []
-  if (kind === 'memory') return [projectionOfBoard('preference')]
+  if (kind === 'memory') return options.legacyPreferenceBoard === false ? [] : [projectionOfBoard('preference')]
   if (kind === 'state') return [projectionOfBoard('state')]
   return []
 }

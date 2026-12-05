@@ -122,13 +122,22 @@ export interface AttributeWriterOptions {
    * 注入只用于错误路径测试（证明 enqueue 失败会回滚整个写事务）。
    */
   readonly projectionTasks?: ProjectionTaskStore
+  /**
+   * 是否继续维护 `preference_board` 兼容读模型。
+   *
+   * 生产组合根默认关闭：T0/T1 的画像与偏好已由 store 直读，继续投影只会产生写放大。
+   * 直接使用 `PostgresStore` 的旧调用方默认仍为 true，保持 7.6 以前的可观测行为。
+   */
+  readonly legacyPreferenceBoard?: boolean
 }
 
 export class AttributeWriter implements CommandWriter {
   private readonly projectionTasks: ProjectionTaskStore
+  private readonly legacyPreferenceBoard: boolean
 
   constructor(private readonly db: PostgresDb, options: AttributeWriterOptions = {}) {
     this.projectionTasks = options.projectionTasks ?? new PostgresProjectionTaskStore(db)
+    this.legacyPreferenceBoard = options.legacyPreferenceBoard ?? true
   }
 
   /**
@@ -148,7 +157,10 @@ export class AttributeWriter implements CommandWriter {
   ): Promise<void> {
     const projections = new Set<ProjectionName>()
     for (const entity of entities) {
-      for (const projection of boardProjectionsFor(entity, options)) projections.add(projection)
+      for (const projection of boardProjectionsFor(entity, {
+        ...options,
+        legacyPreferenceBoard: this.legacyPreferenceBoard,
+      })) projections.add(projection)
     }
     await this.enqueueProjectionTasks(client, entityId, revision, projections)
   }
@@ -1084,7 +1096,9 @@ export class AttributeWriter implements CommandWriter {
       await insertTriggers(client, entityId, triggers)
       await upsertView(client, view)
       if (updated.is_current && updated.archived_at === null) {
-        const projections = boardProjectionsForRename(from, to, updated.kind)
+        const projections = boardProjectionsForRename(from, to, updated.kind, {
+          legacyPreferenceBoard: this.legacyPreferenceBoard,
+        })
         if (projections.length > 0) {
           await this.enqueueProjectionTasks(client, entityId, Number(updated.revision), projections)
         }
