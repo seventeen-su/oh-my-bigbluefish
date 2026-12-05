@@ -19,7 +19,7 @@ import type { NormalizedWrite } from '../../domain/validation.js'
  * `CommandWriter`，命令的合并/校验等纯逻辑留在 app 层，事务与 SQL 留在适配器。
  */
 
-/** actor 类别与审计模块共用同一词表：7.2.4 起显式包含 assistant/tool。 */
+/** actor 类别与审计模块共用同一词表，显式包含 assistant/tool。 */
 export type ActorKind = AuditActorKind
 
 interface Actor {

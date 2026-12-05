@@ -80,7 +80,7 @@ T0 只注入四类内容：**绑定当前用户的画像链**、**绑定当前�
 4. 旧结论不是被替代，而是**被证伪**（实验失败、事实错误）→ `omb_admin action=retract targetId=旧 [reason]`，它与取代是两种状态，不能互相覆盖；
 5. 已归档条目要恢复 → 先 `omb_admin action=unarchive targetId=...`；`omb_update` 不能直接改已归档条目。
 
-## 生命周期与证据（7.4.x）
+## 生命周期与证据
 
 - `supersedes` 不是普通关系标记：它是生命周期操作。旧条目在同一事务里变成 `superseded`、写 `valid_to`，默认退出普通检索、图扩展和采用/效用重排；只有 `includeSuperseded`/历史时间窗/`omb_history` 还能看到它，并标注「已被谁取代」。不要再用 `archive` 处理被取代条目。
 - 旧结论是**被证伪**而不是被替代时用 `retract`：`retracted` 与 `superseded` 是两种状态，不能互相覆盖。归档（`archived`）只影响可见性，不等于取代/证伪。

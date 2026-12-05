@@ -24,7 +24,7 @@ export type ContextSource = 'memory' | 'artifact' | 'tool' | 'external' | 'syste
 /**
  * 写入者类别（与 `AuditEntry.actor` / `entity.origin` 的命名空间一致）。
  *
- * 7.2.4 起工具写入的 actor 是 `assistant`、外部/工具内容来源是 `tool`；`model` 与
+ * 工具写入的 actor 是 `assistant`、外部/工具内容来源是 `tool`；`model` 与
  * `external` 是 7.1 及以前的历史别名，继续按同分处理，避免旧记忆升级后信任跳变。
  */
 type TrustActorKind = AuditActorKind

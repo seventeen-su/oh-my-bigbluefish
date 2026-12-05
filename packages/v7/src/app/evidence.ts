@@ -76,7 +76,7 @@ export function evidenceTextOf(input: WriteEntityInput): string {
  *
  * `WriteEntityInput.attrs` 来自模型参数，是可伪造输入：`userConfirmed: true` 或
  * `assertedBy: 'user'` 不能作为授权/高置信证据。真正来自用户的确认必须由宿主侧
- * （`context.origin`）注入；当前 7.4.x 的 omb_* 工具路径不提供该来源，因此模型无法
+ * （`context.origin`）注入；当前 omb_* 工具路径不提供该来源，因此模型无法
  * 凭 attrs 自证用户确认。这两个属性仍可作为普通内容保存，但不参与证据/晋升。
  */
 function userAsserted(context: EvidenceProducerContext): boolean {

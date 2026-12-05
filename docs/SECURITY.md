@@ -2,7 +2,7 @@
 
 ## 支持范围
 
-当前支持 OMB 7.5.x，安全修复优先进入最新 7.5 补丁版本。
+当前支持 OMB 7.6.x。安全修复进入最新 7.6 补丁版本。发现影响 7.6.x 的问题时，先修当前 7.6 补丁版本。
 
 ## 报告漏洞
 
@@ -28,20 +28,21 @@ $env:OMB_DATABASE_URL = "postgres://omb_runtime:<password>@db.example.com:5432/o
 
 生产或共享环境必须：
 
-1. 用独立迁移角色执行 DDL；插件运行角色只保留 DML 和必要序列权限，不要让运行角色成为 schema/表 owner。
-2. 初始化顺序：管理角色建库/迁移 → 运行角色只授 DML → 用运行角色启动插件 → 定期只读检查。
+1. 用独立迁移角色执行 DDL；插件运行角色只保留 DML 和必要序列权限，不要让运行角色成为 OMB schema/表 owner。`pgboss` schema 的初始化由迁移/管理角色单独处理。
+2. 初始化顺序：管理角色建库/扩展 → 迁移角色建 schema/执行迁移 → 迁移角色为运行角色补 `omb` DML/序列权限 → 用运行角色启动插件 → 定期只读检查。
 3. `listen_addresses` 只绑 loopback 或具体网卡，不要绑 `*` 后只依赖 `pg_hba.conf`。
 4. `pg_hba.conf` 按主机、数据库、角色收紧认证；远程连接强制 TLS，并校验证书（`sslmode=verify-full`）。
 5. `managePostgres` 只指向专用 `postgresDataDir`；`adoptExisting` 只接管带本插件 `omb-managed.marker` 的实例，外部共享实例在插件关闭时不会被停掉。`autoMigrate` 默认关闭，只有明确信任的开发库才开启。
-6. 自动迁移只在目标库已有 `omb` schema 或显式授权建库时使用；否则先执行：
+6. 首次初始化不要依赖启动时自动迁移；`autoMigrate` 默认关闭。用迁移角色执行一次安装器（DSH/插件市场安装时由 `postinstall` 自动调用）：
 
 ```powershell
-$env:OMB_DATABASE_URL = "postgres://omb_migrator:<password>@db.example.com:5432/omb"
+$env:OMB_INSTALL_DATABASE_URL = "postgres://omb_migrator:<password>@db.example.com:5432/omb"
 $env:OMB_ADMIN_DATABASE_URL = "postgres://postgres:<admin-password>@db.example.com:5432/postgres"
-pnpm v7:db:setup
+$env:OMB_RUNTIME_ROLE = "omb_runtime"
+node node_modules/oh-my-bigbluefish/scripts/v7-install.mjs
 ```
 
-`v7:db:setup` 不再内置 `postgres` 超管默认，也不会打印含口令的连接串；缺管理连接时只报明确错误。
+`v7:db:setup` / `v7-install.mjs` 不内置 `postgres` 超管默认，也不会打印含口令的连接串；缺管理连接时只报明确错误。运行态再单独把 `databaseUrl` 指向 `omb_runtime`。
 7. 定期做只读检查（源码仓库或包内脚本）：
 
 ```powershell

@@ -8,15 +8,42 @@
 
 ```powershell
 pnpm install
-# 仅为本地 loopback 开发示例；公开安装必须显式配置，不能依赖内置默认。
-$env:OMB_DATABASE_URL = "postgres://omb:omb@127.0.0.1:5432/omb"
-$env:OMB_TEST_DATABASE_URL = "postgres://omb:omb@127.0.0.1:5432/omb_v7_test"
-# 仅测试/本地初始化：建库与装扩展需要独立管理连接；插件运行态不再有该默认。
-$env:OMB_ADMIN_DATABASE_URL = "postgres://postgres@127.0.0.1:5432/postgres"
+```
+
+### 本地首次初始化
+
+以下连接串只用于本机 loopback 开发；公开安装必须显式配置，不能依赖内置默认。全新 PostgreSQL 先由管理角色创建角色、库和扩展（在 `psql` 中执行一次）：
+
+```sql
+create role omb_migrator login password '<migrator-password>';
+create role omb_runtime login password '<runtime-password>';
+create database omb owner omb_migrator;
+\c omb
+create extension if not exists vector;
+create extension if not exists pg_trgm;
+```
+
+然后设置迁移连接并执行初始化。`v7:db:setup` 用 `OMB_INSTALL_DATABASE_URL`（迁移角色）建 schema/迁移；`OMB_RUNTIME_ROLE` 可选，用于把 `omb` 表的 DML/序列权限一次授给运行角色：
+
+```powershell
+$env:OMB_ADMIN_DATABASE_URL = "postgres://postgres:<admin-password>@127.0.0.1:5432/postgres"
+$env:OMB_INSTALL_DATABASE_URL = "postgres://omb_migrator:<migrator-password>@127.0.0.1:5432/omb"
+$env:OMB_RUNTIME_ROLE = "omb_runtime"
 pnpm v7:db:setup
 ```
 
-测试库必须使用名字含 `test` 的独立库，不要把测试指向生产库。
+之后运行态和测试分别使用运行角色/测试库；测试库名必须含 `test`，不要把测试指向生产库：
+
+```powershell
+$env:OMB_DATABASE_URL = "postgres://omb_runtime:<runtime-password>@127.0.0.1:5432/omb"
+$env:OMB_TEST_DATABASE_URL = "postgres://omb_migrator:<migrator-password>@127.0.0.1:5432/omb_v7_test"
+```
+
+`v7:db:setup` 不再内置 `postgres` 超管默认；目标库/扩展缺失时才需要 `OMB_ADMIN_DATABASE_URL`。
+
+### 安装器自动初始化
+
+插件包的 `postinstall` 会调用 `scripts/v7-install.mjs`。DSH/插件市场安装时允许执行安装脚本，并在启动 DSH 前设置 `OMB_INSTALL_DATABASE_URL`、`OMB_ADMIN_DATABASE_URL`（必要时）和 `OMB_RUNTIME_ROLE`，即可由安装器完成建库/扩展/迁移/授权，不需要手敲 `node` 命令。没有这些变量时安装器会跳过初始化，插件启动时会明确报告缺少 `databaseUrl`；也可以用 `OMB_INSTALL_SETUP=0` 显式关闭，`OMB_INSTALL_STRICT=1` 让初始化失败中止安装。
 
 ## 分支与 PR
 

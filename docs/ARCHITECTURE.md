@@ -1,6 +1,6 @@
 # OMB 当前架构
 
-本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.5.15。
+本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.6.x。
 
 ## 目标与边界
 
@@ -87,7 +87,7 @@ T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除�
 - outbox 使用 LISTEN/NOTIFY 唤醒，带退避、死信、重连 reconcile；不靠固定轮询。
 - 10 个巩固任务都有真实 workflow definition；timer 到点只 `startRun`，step 调用与 pg-boss handler 共用 runner，保留 commandId 幂等、重试、人工 retry 和崩溃恢复。
 - timer 承担 durable schedule；事件反应触发定向工作流，不新增固定轮询。
-- 投影仍保留 `preference_board`（偏好兼容）与 `state_board` 增量投影；7.5.15 的 T0 生产路径只读状态板，画像链/偏好索引由 store 直读，水位超龄时状态回退写模型并记录原因。`preference_board` 只剩旧 fake/兼容路径读取，但仍会被投影 worker 维护，存在已知的写放大；这次不删表，避免改动已发布迁移，后续按兼容窗口统一清理。
+- 投影只保留 `state_board` 增量维护；`preference_board` 在生产组合根默认关闭（`legacyPreferenceBoard=false`），不再为偏好写入额外投影。T0 生产路径只读状态板，画像链/偏好索引由 store 直读；旧兼容读取器需要时显式开启 `legacyPreferenceBoard`。表保留用于回滚和旧数据，不删已发布迁移。
 - 状态更新和自动刷新都用 revision CAS；冲突返回完整差异，自动刷新不得覆盖人工修改。
 - 动态属性建立有向依赖图；目标更新只标记依赖闭包 stale，按深度定向刷新，深度上限 4。
 - `managePostgres` 生命周期用进程级引用计数和串行状态机；`dispose` 先等 boot in-flight 初始化落地，再停后台任务、监听器、连接池和宿主钩子；`adoptExisting` 只接管带 `omb-managed.marker` 的实例，外部实例不替别人停。`stop` 提升代后，probe 期间迟到的 start 会放弃 spawn。
@@ -107,7 +107,7 @@ Retrieved -> Referenced -> Utilized -> Validated
 
 compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命周期事件（另有 `compaction/summary-error` 仅用于摘要失败恢复），最早能在 `compaction/start` 入队，下一次 pre-step 才展示，因此无法保证“压缩前一定已落库”；检查点文案明确说明压缩已发生、关键结论没落库现在补写。子代理没有 omb_* 工具，父会话负责代写；但 DSH 只有 `delivery=parent` 才产生 `subagent-settled` 通知，`delivery=caller`（workflow/team 等调用方）只把结果返回给调用方，OMB 父会话不会自动收到结算检查点，必须由调用方把结论带回并显式写入。
 
-成功 `omb_remember`/`omb_update` 不再清空整个会话，也不只比对候选短句：销账同时看写入正文、信号短句与**完整用户消息**。原文包含或具体锚点（ID/版本/commit/路径/引号短语）命中直接销账；否则用完整用户消息的主题覆盖 + 写入里的结论/证据标记判断“同一件事的另一个角度”；只有共享具体英文/数字词（如 pnpm、7.4.17）且写入有结论标记时也允许销账。无关小写入、没有内容证据的写入都不销账。压缩检查点没有具体正文，只有足够长且带结论/证据类词的写入才可能覆盖它；任务完成和子代理结算必须命中 taskId 或实际 detail。
+成功 `omb_remember`/`omb_update` 不再清空整个会话，也不只比对候选短句：销账同时看写入正文、信号短句与**完整用户消息**。原文包含或具体锚点（ID/版本/commit/路径/引号短语）命中直接销账；否则用完整用户消息的主题覆盖 + 写入里的结论/证据标记判断“同一件事的另一个角度”；只有共享具体英文/数字词（如 pnpm、1.2.3）且写入有结论标记时也允许销账。无关小写入、没有内容证据的写入都不销账。压缩检查点没有具体正文，只有足够长且带结论/证据类词的写入才可能覆盖它；任务完成和子代理结算必须命中 taskId 或实际 detail。
 
 检查点状态（待办/强制项/去重集合）按 session 持久化到 `omb.checkpoint_session`，进程重启或热重载后先恢复再展示。每次检测/展示/同轮写入/跨轮写入/过期/未展示即写入（自动兜底）追加到 `omb.checkpoint_event`，与状态保存在同一事务。`omb_status` 按类型/来源输出转化率，forced 类单独输出 handled/expired；事件默认保留 90 天，启动时清理。检查点过期目前只记 `expired` 事件并丢弃，不自动落低置信 clue，也不预填调用草稿；先用转化率观察误报/漏报，再决定是否自动兜底。提醒仍是“推进信号”，但转化率只由真实匹配的写入产生，不再从“任意一次成功写入”推断。
 
@@ -143,11 +143,3 @@ pnpm v7:build
 数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–027（没有 018；编号跳过是历史事实，不是缺文件）。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。pgvector 0.8 是 `hnsw.iterative_scan` 的下限；低版本不阻断启动，向量通道改为 exact scan，`omb_status` 显示 `vectorMode=exact`。
 
 运维审计（outbox replay、后台 job-final-failure/job-recovered）与业务写入共用同一 hash chain：最终失败/恢复也在 `audit_log` 的 prev_hash→hash 链内，不再有裸 INSERT。
-
-
-
-
-
-
-
-

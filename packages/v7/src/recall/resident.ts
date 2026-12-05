@@ -716,7 +716,7 @@ function watermarkStaleReason(
   includePreference = false,
 ): string | undefined {
   const limit = Number.isFinite(maxWatermarkAgeMs) ? Math.max(1, Math.trunc(maxWatermarkAgeMs)) : DEFAULT_BOARDS_WATERMARK_MAX_AGE_MS
-  // 7.5.11 生产路径不读 preference_board；只有旧 fake/兼容路径才把它的水位纳入回退判断。
+  // 生产路径不读 preference_board；只有旧 fake/兼容路径才把它的水位纳入回退判断。
   const boards: Array<[string, ResidentBoardFreshness | undefined]> = []
   if (includePreference) boards.push(['preference_board', snapshot.preferenceFreshness])
   boards.push(['state_board', snapshot.stateFreshness])

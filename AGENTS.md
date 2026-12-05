@@ -1,6 +1,6 @@
 # AGENTS.md
 
-维护者与 AI agent 的操作约束。当前版本 **7.5.15**；架构见 `docs/ARCHITECTURE.md`，开发流程见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
+维护者与 AI agent 的操作约束。当前版本 **7.6.2**；架构见 `docs/ARCHITECTURE.md`，开发流程见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
 
 ## 命令
 
@@ -57,8 +57,10 @@ domain <- ports <- app/retrieval/recall/jobs <- adapters <- plugin/v7
 ## 文档与提交
 
 - 只维护当前文档：`README.md`、`docs/ARCHITECTURE.md`、`docs/CONTRIBUTING.md`、`docs/SECURITY.md`、`AGENTS.md`、`THIRD_PARTY_NOTICES.md`。
+- 文档和注释里的版本号只用于 `since`、迁移编号或已发布事实；不要写“当前 7.x.y”式的旧版本，也不要把旧版本号当通用示例。
+- 项目许可证以 `LICENSE`、`COPYRIGHT`、`package.json` 的 `GPL-3.0-only` 为准。
 - 不提交历史计划、审查快照、个人记录、本机绝对路径、会话日志、数据库转储或凭据。
 - 提交信息 `type: subject`，空行后编号正文；正文必须真实换行，不能出现字面量 `\n`。
 - 作者/提交者：`苏拾柒 <seventeen_su@proton.me>`；维护者可直接 push `main`，第三方走 PR + Merge commit。
 - 发布用 annotated tag + GitHub Release，首行标注当前 DSH 适配版本。
-- 发布闸门：`typecheck`/`lint`/`test`/`test:pg`/`build` 全过；7.5.15 基线 89 文件/1079 unit、47 文件/491 PG、`g91`/1,736,276 bytes。没跑的检查写“未验证”。
+- 发布闸门：`typecheck`/`lint`/`test`/`test:pg`/`build` 全过；7.6.2 基线 90 文件/1088 unit、47 文件/492 PG、`g95`/1,743,307 bytes。没跑的检查写“未验证”。

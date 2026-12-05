@@ -3,7 +3,7 @@ import type { StrictRecallConfig } from './config.js'
 import type { RecallQueryFocus } from './types.js'
 
 /**
- * 严格自动召回（7.4.x）：把「本轮排序最相关」换成「多条独立切面同时命中」。
+ * 严格自动召回：把「本轮排序最相关」换成「多条独立切面同时命中」。
  *
  * 为什么需要它：T1 自动注入没有用户在场确认，向量余弦/全文分只能说明「语义相近」，
  * 说明不了「这一步需要这条记忆」。实测里同一个项目名（xxx）就能让整批项目记忆
@@ -92,7 +92,7 @@ const LATIN_WORD = /[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu
 const QUOTED_EXPLICIT = /`([^`]{2,80})`|“([^”]{2,80})”|'([^']{2,80})'/gu
 /** 双引号：也可能是 JSON 语法（工具参数），单独判定后再决定是否算用户引用。 */
 const QUOTED_DOUBLE = /"([^"]{2,80})"/gu
-/** 版本号：`7.4.0` / `v7.4.0-rc.1` 是精确事实。 */
+/** 版本号：`1.2.3` / `v1.2.3-rc.1` 是精确事实。 */
 const VERSION_TOKEN = /\bv?\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?\b/gi
 const COMMIT_TOKEN = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi
 const ENTITY_ID = /\b(?:mem|st|sv|ch|lnk|trc|art|evd)_[0-9a-z]{6,}\b/gi

@@ -4,7 +4,7 @@ import type { JsonValue } from './json.js'
 import type { ProjectIdentity } from './project-identity.js'
 
 /**
- * 审计 actor/source 的规范模型与越权判定（OMB 7.2.4）。
+ * 审计 actor/source 的规范模型与越权判定。
  *
  * 威胁模型：`omb_*` 工具的参数来自模型，是**不可信输入**；审计里的 actor/source
  * 只能由宿主执行上下文（session、project identity）或服务端派生，不能由工具参数
@@ -20,7 +20,7 @@ import type { ProjectIdentity } from './project-identity.js'
  *   同项目会话**修改**；global 实体按全局共享语义允许；修改意图下作用域无法证明时
  *   拒绝（fail-closed）。
  *
- * 边界只约束「被修改的目标实体」（OMB 7.4.0）：读取、引用与链接（read/link/unlink/
+ * 边界只约束「被修改的目标实体」：读取、引用与链接（read/link/unlink/
  * evidence/reference）按共享知识语义允许跨项目，见 `EntityAccessIntent`。链接本身是对
  * 两端的写，但它不改变目标实体的属性/生命周期，所以不受项目边界限制；update/archive/
  * unarchive/supersede（被取代端）/retract/rollback/replay 这类改目标实体的操作仍然
@@ -69,7 +69,7 @@ export function sanitizeActorId(value: string, fallback = 'unknown'): string {
  * actor/来源字符串 → actor 类别。
  *
  * 未知来源按 `model` 处理（与 7.1 一致）：内容自称 `system` 但不在已知命名空间时
- * 不能靠字符串提权。`assistant`/`tool` 是 7.2.4 起的显式类别。
+ * 不能靠字符串提权。`assistant`/`tool` 是显式类别。
  */
 export function auditActorKindOf(value: string | undefined): AuditActorKind {
   const normalized = (value ?? '').trim().toLowerCase()
@@ -167,7 +167,7 @@ function deny(reason: AuditDenyReason, message: string, targetIds: readonly stri
 }
 
 /**
- * 访问意图（OMB 7.4.0 的边界模型）。
+ * 访问意图（当前边界模型）。
  *
  * - `modify`：改变目标实体本身（属性/生命周期/归档位/回滚），项目实体必须落在当前
  *   租户内；缺租户时项目实体一律拒绝（fail-closed）。global 实体仍按共享语义允许。
@@ -249,7 +249,7 @@ export interface AuditRollbackFacts {
  * 必须用审计行的 target_ids 重新证明租户边界；任一条目标落在项目外、或目标无法
  * 解析，就拒绝。`denied` 行是越权拒绝事实，本身不可回滚（避免用回滚抹掉拒绝证据）。
  *
- * 回滚是 `modify` 意图（它重写目标实体的属性/生命周期），所以 7.4.0 放宽跨项目
+ * 回滚是 `modify` 意图（它重写目标实体的属性/生命周期），所以放宽跨项目
  * 读取/链接后这里仍按项目边界拒绝；`entityAccessDecision` 走默认 modify 判定。
  *
  * `tenant` 由工具路径/适配器层传入；缺省时按 `entityAccessDecision` 的 fail-closed

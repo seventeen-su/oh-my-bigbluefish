@@ -33,7 +33,7 @@ PostgreSQL is licensed under the PostgreSQL License. pgvector is also licensed u
 
 ## Full license texts
 
-The GNU General Public License version 3 text for this project is in `LICENSE`. This project is not MIT-licensed; `LICENSE` and `COPYRIGHT` are authoritative.
+The GNU General Public License version 3 text for this project is in `LICENSE`.
 
 The PostgreSQL License text is available at https://www.postgresql.org/about/licence/.
 

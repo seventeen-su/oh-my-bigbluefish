@@ -34,7 +34,7 @@ import type { ExpansionMode, RecallRequest, RecallScenario, StageOneChannel, Tim
 /**
  * 计划 schema 版本；字段不兼容变更必须升版本，`parseRetrievalPlan` 会拒绝旧版本。
  *
- * v4（7.4.x）新增 `strict` 切面块：v3 计划没有切面，重放时若按当前语义「猜」成严格
+ * v4 新增 `strict` 切面块：v3 计划没有切面，重放时若按当前语义「猜」成严格
  * 或宽松都会静默改变召回口径，所以 `parseRetrievalPlan` 对 v3 直接拒绝（见 `LEGACY_PLAN_SCHEMAS`）。
  */
 export const PLAN_SCHEMA = 'omb.retrieval-plan/4'

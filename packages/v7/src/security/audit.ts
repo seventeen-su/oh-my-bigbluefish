@@ -8,7 +8,7 @@ import type { ProjectIdentity } from '../domain/project-identity.js'
 /**
  * 工具调用的审计身份派生（宿主上下文 → 服务端身份）。
  *
- * 7.2.4 之前工具调用用硬编码 `actor: 'model'`，且 `omb_remember` 直接接受调用方给的
+ * 旧实现工具调用用硬编码 `actor: 'model'`，且 `omb_remember` 直接接受调用方给的
  * `origin`：模型可以在参数里自称 `user`/`system` 提高写入者信任分，或在审计里留下
  * 假来源。这里把「谁在调用」完全绑定到宿主注入的 `ToolContext`：
  *

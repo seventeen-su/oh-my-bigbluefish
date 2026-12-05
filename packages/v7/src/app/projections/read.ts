@@ -42,7 +42,7 @@ export interface ResidentBoardPairQuery {
   readonly profileLimit?: number
   readonly preferenceLimit?: number
   readonly stateLimit?: number
-  /** 7.5.11 生产路径只读状态板；旧 fake/兼容路径默认仍读三块。 */
+  /** 生产路径只读状态板；旧 fake/兼容路径默认仍读三块。 */
   readonly stateOnly?: boolean
 }
 
@@ -168,7 +168,7 @@ export class ProjectionReadApi {
           scope: { kind: 'project', projectKey: query.projectKey },
           limit: stateLimit,
         })
-    // 生产路径（画像链/跨项目偏好已由 store 直读）只查状态板，避免 7.5.0 的画像旁路复活。
+    // 生产路径（画像链/跨项目偏好已由 store 直读）只查状态板，避免画像旁路复活。
     if (query.stateOnly === true) {
       return { profile: [], preference: [], projectPreference: [], state: await readState() }
     }

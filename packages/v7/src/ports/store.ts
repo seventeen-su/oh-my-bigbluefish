@@ -258,7 +258,7 @@ export interface Store {
    * 保留给旧适配器/测试；新调用方优先 `residentMemories`（含画像与项目偏好）。
    */
   preferenceSummaries?(limit: number): Promise<EntitySummary[]>
-  /** 旧 T0 画像/偏好读法（标签旁路，7.5.11 起只用于兼容旧 fake）。 */
+  /** 旧 T0 画像/偏好读法（标签旁路，只用于兼容旧 fake）。 */
   residentMemories?(query: ResidentMemoryQuery): Promise<ResidentMemorySnapshot>
   /**
    * T0 画像链：按显式 binding 取用户画像链与当前工作区画像链。

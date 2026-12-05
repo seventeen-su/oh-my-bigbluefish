@@ -4,6 +4,8 @@
 
 Oh-My-bigbluefish 是运行在 DSH 中的记忆增强插件。它将记忆、状态和思维链统一保存在 PostgreSQL，使 DSH 能在多轮对话中持续理解上下文、延续任务并复用历史结论。
 
+**7.6 是数据库配置的破坏性升级**：不再有内置 `omb:omb` 连接，必须显式配置 `databaseUrl`/`OMB_DATABASE_URL`；`autoMigrate` 默认关闭。升级步骤见下方“安装”和 [docs/SECURITY.md](docs/SECURITY.md#数据库连接)。
+
 ## 用途
 
 - 保存事实、线索和事件，并按项目或全局范围隔离。
@@ -66,9 +68,15 @@ T0 注入四类内容：绑定当前用户的画像链、绑定当前工作区�
 
 1. 打开 DSH 的插件管理。
 2. 粘贴仓库地址 `https://github.com/seventeen-su/oh-my-bigbluefish`。
-3. 安装并启用插件，然后重启 DSH。
+3. 安装并启用插件；安装时允许执行安装脚本，安装器会自动初始化数据库，完成后重启 DSH。
 
-安装包包含运行产物、数据库迁移和嵌入模型。安装过程不需要构建步骤、下载脚本或手动复制文件。**不再有内置数据库连接**：必须先在插件配置设置 `databaseUrl`，或在启动 DSH 前设置 `OMB_DATABASE_URL`，否则插件会明确报配置错误而不是静默连接 `omb:omb`。首次安装先用独立管理角色执行迁移（源码仓库用 `pnpm v7:db:setup`，安装包用 `node node_modules/oh-my-bigbluefish/scripts/v7-db-setup.mjs`），需要显式 `OMB_DATABASE_URL` 与 `OMB_ADMIN_DATABASE_URL`；`autoMigrate` 现在默认关闭，只有明确信任的开发库才设 `autoMigrate: true`。
+安装包包含运行产物、数据库迁移和嵌入模型，不需要构建步骤、下载脚本或手动复制文件。**没有内置数据库连接**：运行态必须显式设置 `databaseUrl` 或 `OMB_DATABASE_URL`，否则插件会明确报配置错误而不是静默连接 `omb:omb`。首次安装由安装器调用 `scripts/v7-install.mjs` 做一次性初始化，使用三组显式变量：
+
+- `OMB_INSTALL_DATABASE_URL`：迁移角色连接，负责建 schema 和迁移；未设置时回退到 `OMB_DATABASE_URL`。
+- `OMB_ADMIN_DATABASE_URL`：目标库不存在或缺少 `vector`/`pg_trgm` 时使用的独立管理连接。
+- `OMB_RUNTIME_ROLE`：可选；设置后安装器为该运行角色补齐 `omb` 表的 DML/序列权限。
+
+如果宿主禁止执行安装脚本，或环境里没有管理连接，安装仍会完成，但不会建库/迁移；此时按 [docs/SECURITY.md](docs/SECURITY.md#数据库连接) 用迁移角色执行一次 `scripts/v7-db-setup.mjs`。`autoMigrate` 默认关闭，只有明确信任的开发库才设 `autoMigrate: true`。
 
 数据库要求：PostgreSQL 17（测试基线）以及 `vector`、`pg_trgm` 扩展。`pgvector >= 0.8` 时向量通道使用 `hnsw.iterative_scan`；0.6/0.7 会退化为 exact scan（结果完整但更慢），`omb_status` 会显示 `vectorMode=exact` 与原因；未安装时显示 `pgvector=missing` 并禁用向量通道。
 
@@ -90,6 +98,7 @@ postgres://omb_runtime:<password>@127.0.0.1:5432/omb
 常用配置：
 
 - `autoMigrate`：启动时自动升级数据库结构，默认关闭；只对明确信任的开发库开启。
+- `legacyPreferenceBoard`：继续维护 `preference_board` 兼容读模型，默认关闭；只有旧兼容读取器需要时开启。默认关闭可避免每次偏好写入的额外投影写放大。
 - `managePostgres`：让插件管理专用便携 PostgreSQL；只对专用 `postgresDataDir` 开启，不要指向共享/生产实例。`adoptExisting` 只接管带本插件 marker 的实例，外部实例关闭时不会被停掉。
 - `jobs`：启用后台巩固任务。
 - `embeddingModel`：嵌入模型目录，默认使用包内模型。
@@ -135,13 +144,14 @@ node node_modules/oh-my-bigbluefish/scripts/v7-db-security-check.mjs --url-env O
 
 `--url-env` 从环境变量读取口令，避免进入 shell 历史和进程参数；源码仓库里也可用 `node scripts/v7-db-security-check.mjs --url-env OMB_DATABASE_URL`。脚本只查系统目录，默认拒绝非 loopback 目标；远程检查需显式 `--allow-remote`，`--help` 可看检查项与退出码。
 
-升级插件后重启 DSH。数据库迁移在启动时自动执行。
+升级插件后重启 DSH。迁移不会在启动时自动执行：安装器在提供迁移/管理连接时会运行 `v7-install.mjs`；手工部署时先由迁移角色运行 `v7-db-setup.mjs`，再以运行角色启动。
 
 ## 文档
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：当前架构、数据流、检索与生命周期。
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)：环境、PR 规则、提交前检查。
 - [docs/SECURITY.md](docs/SECURITY.md)：数据库连接、凭据与漏洞报告。
+
 ## 许可证
 
 Copyright (C) 2026 苏拾柒

@@ -5,7 +5,7 @@
  * 未就绪统一返回可重试的 `db-unavailable`，业务异常经 `resultError` 转成错误体，
  * 不把异常抛回宿主。状态探测（`status`）在 `status.ts`，这里只注入。
  *
- * 7.2.4 安全边界（本文件的职责），7.4.0 起区分「修改」与「引用」：
+ * 安全边界（本文件的职责）：区分「修改」与「引用」：
  * - actor/source 由宿主 `ToolContext` 派生（`assistant:<session>` + `tool:<能力>`），
  *   工具参数里的 `origin`/`actor` 只作为越权尝试记录，不参与授权或写入；
  * - **修改意图**（update/archive/unarchive/supersede 的被取代端/retract/rollback/replay、
