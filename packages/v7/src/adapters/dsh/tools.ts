@@ -48,7 +48,7 @@ const rememberSchema = z.object({
   status: statusValue.optional().describe('state 必填，放顶层；更新状态用 omb_update'),
   time: z.string().max(MAX_TIME_CHARS).optional().describe('state 必填，放顶层'),
   group: z.array(z.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional()
-    .describe('chain 成员实体 ID 数组（可为空；可嵌套链）；放顶层，不要放 attrs'),
+    .describe('chain 成员实体 ID 数组（可为空；可嵌套链）；放顶层，不要放 attrs。创建时是初始成员；后续用 omb_update 更新时同样是整体替换，不是追加'),
   profile: z.enum(['user', 'workspace']).optional()
     .describe('chain 专用：创建用户画像链/工作区画像链；自动补 chainRole/profileOwner/profileKey'),
   attrs: z.record(z.string(), JSON_VALUE).optional()
@@ -82,7 +82,8 @@ const updateSchema = z.object({
   status: statusValue.optional(),
   time: z.string().max(MAX_TIME_CHARS).optional(),
   category: z.enum(['fact', 'clue', 'event']).optional(),
-  group: z.array(z.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional(),
+  group: z.array(z.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional()
+    .describe('chain 成员整体替换：必须包含全部现有成员；只传新增成员会删除其余成员，group=[] 清空。先用 recall/expand 取当前成员'),
   pinned: z.boolean().optional(),
   confidence: z.number().min(0).max(1).optional(),
 })
@@ -369,7 +370,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
     'omb_remember',
     '记录记忆/状态/思维链。先判形状：memory（category 必填；问题/过程/结论都可写，正文 attrs.body，标题顶层 title 或 attrs.title）；'
       + 'state（title/status/time 放顶层；推进用 omb_update+expectedRevision；只有状态机有历史）；'
-      + 'chain（title/group 放顶层；group 可为空，可嵌套链；施工中边做边追加，不要最后才建）。'
+      + 'chain（title/group 放顶层；group 可为空，可嵌套链；施工中边做边追加，不要最后才建；更新已有链时 group 是整体替换，必须传全部现有成员）。'
       + '画像用 chain(profile=user|workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好用 memory(tags=["偏好"])，跨项目读取。'
       + '顺序：问题→memory(clue)/state；施工中→建链并追加过程；结论→memory(fact)+update(completed)+link。'
       + '返回相似属性/记忆/归档冲突；先复用/去重/建链再写。细节用 skill 加载 omb-memory/omb-state。',
@@ -402,7 +403,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_update',
-    '实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。chain 的 group=[] 可清空成员；追加成员时传完整 group 数组，嵌套链也允许。归档/取消归档用 omb_admin。',
+    '实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。chain 的 group 是整体替换而不是追加：必须包含全部现有成员（先 recall/expand 取当前 group），只传新增成员会删除其余成员；group=[] 清空。嵌套链也允许。归档/取消归档用 omb_admin。',
     toolParameters(updateSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(updateSchema, rawArgs, UPDATE_ARRAY_LIMITS)
