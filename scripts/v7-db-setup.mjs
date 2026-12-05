@@ -20,6 +20,17 @@ const parsed = new URL(url)
 const database = decodeURIComponent(parsed.pathname.replace(/^\//, ''))
 if (!database) throw new Error('OMB_DATABASE_URL 缺少数据库名')
 
+// 默认 omb:omb 只是本机 loopback 开发配置。这里不阻止初始化（本地开发仍要能跑），
+// 但把生产风险直接打印出来；真正阻断由 v7-db-security-check 的 FAIL/WARN 与部署清单负责。
+if (parsed.username === 'omb' && parsed.password === 'omb') {
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  const loopback = host === '127.0.0.1' || host === '::1' || host === 'localhost'
+  console.warn(
+    `[v7:db:setup] 安全提醒：正在使用默认口令 omb:omb（${loopback ? 'loopback 本机开发' : '非 loopback 目标'}）。`
+    + '生产环境必须改用独立迁移/运行角色、受限监听与 TLS；见 docs/SECURITY.md。',
+  )
+}
+
 async function ensureDatabase() {
   const client = new pg.Client({ connectionString: url })
   try {
