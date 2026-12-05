@@ -1,0 +1,2 @@
+{"component":"app","version":"7.5.11","commit":"b62bb7f","releasedAt":"2026-12-04","note":"baseline from package.json/version-manifest; prior 7.5.x releases tracked by tags"}
+{"component":"app","version":"7.5.15","bump":"patch","patchChanges":4,"releasedAt":"2026-12-05","note":"review hardening: T0 direct timeout, profile forget protection, group contract, DB credential warning"}

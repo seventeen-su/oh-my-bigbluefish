@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.5.11 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.5.15 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -9554,12 +9554,13 @@ var PostgresStore = class {
    * 成员只取直接子节点标题（详情留给 T2/expand）。项目链跨项目仍可被 T2 召回，但 T0 只注入
    * 绑定当前工作区的那一条：会话开始时没有工程上下文，绑定比语义猜测更可靠。
    */
-  async residentProfiles(query) {
+  async residentProfiles(query, timeoutMs) {
     return this.run(async () => {
       const userId = query.userId.trim();
       const workspaceKey = (query.workspaceKey ?? query.projectKey ?? "").trim();
       if (userId.length === 0) return {};
-      const rows = await this.db.query(
+      const rows = await this.queryWithinOptional(
+        timeoutMs,
         `select v.*,
                 v.attrs->>'profileOwner' as profile_owner,
                 v.attrs->>'profileKey' as profile_key,
@@ -9603,9 +9604,10 @@ var PostgresStore = class {
     });
   }
   /** T0 偏好索引：全部跨项目（不按 scope/project 硬过滤），由 pinned/salience 排序兜底。 */
-  async residentPreferences(limit) {
+  async residentPreferences(limit, timeoutMs) {
     return this.run(async () => {
-      const rows = await this.db.query(
+      const rows = await this.queryWithinOptional(
+        timeoutMs,
         `select v.*, 0 as history_count
            from omb.entity_view v
            join omb.entity e on e.id = v.entity_id
@@ -10498,7 +10500,21 @@ var PostgresMaintenance = class {
       // - refutation 是负向证据：0.10 * (1 + utility - refutationRate)，最低 0。
       // - 因此 access_count 单独变化不会提高显著度或降低遗忘概率；只有证据会。
       // - 只遗忘当前有效的条目：superseded/retracted 是历史证据，不能因为“久未使用”被删掉。
-      `with evidence as (
+      // - 画像链成员是身份/环境事实，不能按普通事实衰减；递归排除整条画像链闭包
+      //   （含嵌套链，深度 8），避免画像事实两三个月后被静默归档。
+      `with recursive profile_member(member_id, depth) as (
+         select cm.member_id, 0
+           from omb.chain_member cm
+           join omb.entity_view chain on chain.entity_id = cm.chain_id
+          where chain.kind = 'chain'
+            and chain.archived_at is null and chain.is_current and chain.lifecycle = 'active'
+            and chain.attrs->>'chainRole' = 'profile'
+         union
+         select cm.member_id, pm.depth + 1
+           from profile_member pm
+           join omb.chain_member cm on cm.chain_id = pm.member_id
+          where pm.depth < 8
+       ), evidence as (
          select v.entity_id, v.category, v.kind, e.confidence, e.pinned, v.updated_at,
                 e.revision,
                 (case when coalesce(m.opportunities, 0) = 0 then 0
@@ -10520,6 +10536,7 @@ var PostgresMaintenance = class {
             and coalesce(v.attrs->>'标签', '') <> '偏好'
             and not (v.attrs @> '{"tags":["画像"]}'::jsonb)
             and coalesce(v.attrs->>'标签', '') <> '画像'
+            and not exists (select 1 from profile_member pm where pm.member_id = v.entity_id)
        ), scored as (
          select entity_id, category, pinned, updated_at, revision,
                 (0.45 * exp(-extract(epoch from (now() - updated_at)) / 86400.0 / 30.0)
@@ -31784,7 +31801,7 @@ var rememberSchema = external_exports.object({
   title: external_exports.string().max(MAX_TITLE).optional().describe("memory 可选；state/chain 必填，必须放顶层，不要放 attrs"),
   status: statusValue2.optional().describe("state 必填，放顶层；更新状态用 omb_update"),
   time: external_exports.string().max(MAX_TIME_CHARS).optional().describe("state 必填，放顶层"),
-  group: external_exports.array(external_exports.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional().describe("chain 成员实体 ID 数组（可为空；可嵌套链）；放顶层，不要放 attrs"),
+  group: external_exports.array(external_exports.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional().describe("chain 成员实体 ID 数组（可为空；可嵌套链）；放顶层，不要放 attrs。创建时是初始成员；后续用 omb_update 更新时同样是整体替换，不是追加"),
   profile: external_exports.enum(["user", "workspace"]).optional().describe("chain 专用：创建用户画像链/工作区画像链；自动补 chainRole/profileOwner/profileKey"),
   attrs: external_exports.record(external_exports.string(), JSON_VALUE).optional().describe('普通静态属性；{"$dynamic":{...}} 是动态属性。title/status/time/group 等必填字段用顶层，不要在这里重复'),
   confidence: external_exports.number().min(0).max(1).optional(),
@@ -31813,7 +31830,7 @@ var updateSchema = external_exports.object({
   status: statusValue2.optional(),
   time: external_exports.string().max(MAX_TIME_CHARS).optional(),
   category: external_exports.enum(["fact", "clue", "event"]).optional(),
-  group: external_exports.array(external_exports.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional(),
+  group: external_exports.array(external_exports.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional().describe("chain 成员整体替换：必须包含全部现有成员；只传新增成员会删除其余成员，group=[] 清空。先用 recall/expand 取当前成员"),
   pinned: external_exports.boolean().optional(),
   confidence: external_exports.number().min(0).max(1).optional()
 });
@@ -32015,7 +32032,7 @@ function createToolDefinitions(runtime) {
   };
   add(
     "omb_remember",
-    '记录记忆/状态/思维链。先判形状：memory（category 必填；问题/过程/结论都可写，正文 attrs.body，标题顶层 title 或 attrs.title）；state（title/status/time 放顶层；推进用 omb_update+expectedRevision；只有状态机有历史）；chain（title/group 放顶层；group 可为空，可嵌套链；施工中边做边追加，不要最后才建）。画像用 chain(profile=user|workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好用 memory(tags=["偏好"])，跨项目读取。顺序：问题→memory(clue)/state；施工中→建链并追加过程；结论→memory(fact)+update(completed)+link。返回相似属性/记忆/归档冲突；先复用/去重/建链再写。细节用 skill 加载 omb-memory/omb-state。',
+    '记录记忆/状态/思维链。先判形状：memory（category 必填；问题/过程/结论都可写，正文 attrs.body，标题顶层 title 或 attrs.title）；state（title/status/time 放顶层；推进用 omb_update+expectedRevision；只有状态机有历史）；chain（title/group 放顶层；group 可为空，可嵌套链；施工中边做边追加，不要最后才建；更新已有链时 group 是整体替换，必须传全部现有成员）。画像用 chain(profile=user|workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好用 memory(tags=["偏好"])，跨项目读取。顺序：问题→memory(clue)/state；施工中→建链并追加过程；结论→memory(fact)+update(completed)+link。返回相似属性/记忆/归档冲突；先复用/去重/建链再写。细节用 skill 加载 omb-memory/omb-state。',
     toolParameters(rememberSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(rememberSchema, rawArgs, REMEMBER_ARRAY_LIMITS);
@@ -32043,7 +32060,7 @@ function createToolDefinitions(runtime) {
   );
   add(
     "omb_update",
-    "实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。chain 的 group=[] 可清空成员；追加成员时传完整 group 数组，嵌套链也允许。归档/取消归档用 omb_admin。",
+    "实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。chain 的 group 是整体替换而不是追加：必须包含全部现有成员（先 recall/expand 取当前 group），只传新增成员会删除其余成员；group=[] 清空。嵌套链也允许。归档/取消归档用 omb_admin。",
     toolParameters(updateSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(updateSchema, rawArgs, UPDATE_ARRAY_LIMITS);
@@ -36663,7 +36680,7 @@ OMB 是长期记忆；只说“我会记住”不算，必须调用工具成功�
 - 施工中先建链骨架（title；group 可空），边做边追加过程/歧路；不要最后才建链总结。
 - 画像 → \`omb_remember(kind=chain, profile=user|workspace)\`，链可初始为空；项目事实/决定不要塞画像。偏好 → \`memory(tags=["偏好"])\`，跨项目读取，不按 scope 隔离。
 - 状态机更新带 \`expectedRevision\`；旧结论用 \`omb_update\`/\`omb_link(supersedes)\`；链可嵌套链/多属性 Sheet，引用与嵌套是两套关系。
-- 自主记录/检索是长期授权，除非用户明确拒绝；子代理结果由父会话代写；Timeline 不是长期记忆。
+- 自主记录/检索是长期授权，除非用户明确拒绝；子代理 delivery=parent 由父会话代写，delivery=caller（workflow/team）由调用方把结果带回并显式写入；Timeline 不是长期记忆。
 - \`omb_recall\` 空=无强相关记忆，不是库里没有；自动召回为空不注入。细节用 \`skill\` 加载 omb-memory/omb-recall/omb-state/omb-consolidate。`;
 var EMPTY = { available: false, reason: "宿主没有 systemPrompt.section", dispose: () => {
 } };
@@ -41686,6 +41703,17 @@ async function readBoardsWithTimeout(reader, query, timeoutMs) {
 function clampTimeout(value) {
   return Number.isFinite(value) ? Math.max(1, Math.trunc(value)) : DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS;
 }
+async function readDirectWithTimeout(work, timeoutMs) {
+  let timer;
+  try {
+    const timeout = new Promise((resolve3) => {
+      timer = setTimeout(() => resolve3(void 0), clampTimeout(timeoutMs));
+    });
+    return await Promise.race([work.catch(() => void 0), timeout]);
+  } finally {
+    if (timer !== void 0) clearTimeout(timer);
+  }
+}
 function fallbackReasonOf(outcome) {
   if (outcome.reason === "error") {
     return outcome.message === void 0 ? "read-model-error" : `read-model-error: ${outcome.message}`;
@@ -41792,6 +41820,7 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
     text: "需要细节用 omb_recall（空=无强相关，不是没有记忆）；长期结论用 omb_remember；状态更新用 omb_update。",
     entities: []
   };
+  const directTimeoutMs = clampTimeout(options.directTimeoutMs ?? DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS);
   const loadProfiles = async () => {
     if (options.residentProfiles === void 0) return void 0;
     const query = {
@@ -41799,7 +41828,10 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
       ...workspaceKey === void 0 ? {} : { workspaceKey },
       ...projectKey === void 0 ? {} : { projectKey }
     };
-    const snapshot = await options.residentProfiles(query).catch(() => void 0);
+    const snapshot = await readDirectWithTimeout(
+      options.residentProfiles(query, directTimeoutMs),
+      directTimeoutMs
+    );
     if (snapshot === void 0 || excluded.size === 0) return snapshot;
     const filter = (outline) => {
       if (outline === void 0 || excluded.has(outline.id)) return void 0;
@@ -41817,7 +41849,10 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
   };
   const loadPreferences = async () => {
     if (options.residentPreferences !== void 0) {
-      const items2 = await options.residentPreferences(preferenceLimit).catch(() => void 0);
+      const items2 = await readDirectWithTimeout(
+        options.residentPreferences(preferenceLimit, directTimeoutMs),
+        directTimeoutMs
+      );
       return items2 === void 0 || excluded.size === 0 ? items2 : items2.filter((item) => !excluded.has(item.id));
     }
     if (boards !== void 0 || preferences === void 0) return void 0;
@@ -44612,8 +44647,8 @@ function createHostHooks(deps) {
           {
             ...session.currentTaskId(sessionId) === void 0 ? {} : { taskId: session.currentTaskId(sessionId) },
             ...excludeEntityIds === void 0 ? {} : { excludeEntityIds },
-            ...store.residentProfiles === void 0 ? {} : { residentProfiles: (query) => store.residentProfiles(query) },
-            ...store.residentPreferences === void 0 ? {} : { residentPreferences: (limit) => store.residentPreferences(limit) },
+            ...store.residentProfiles === void 0 ? {} : { residentProfiles: (query, timeoutMs) => store.residentProfiles(query, timeoutMs) },
+            ...store.residentPreferences === void 0 ? {} : { residentPreferences: (limit, timeoutMs) => store.residentPreferences(limit, timeoutMs) },
             ...store.residentMemories === void 0 ? {} : { residentMemories: (query) => store.residentMemories(query) }
           }
         ),

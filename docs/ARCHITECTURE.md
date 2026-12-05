@@ -1,6 +1,6 @@
 # OMB 当前架构
 
-本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.5.11。
+本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.5.15。
 
 ## 目标与边界
 
@@ -87,7 +87,7 @@ T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除�
 - outbox 使用 LISTEN/NOTIFY 唤醒，带退避、死信、重连 reconcile；不靠固定轮询。
 - 10 个巩固任务都有真实 workflow definition；timer 到点只 `startRun`，step 调用与 pg-boss handler 共用 runner，保留 commandId 幂等、重试、人工 retry 和崩溃恢复。
 - timer 承担 durable schedule；事件反应触发定向工作流，不新增固定轮询。
-- 投影仍保留 `preference_board`（偏好兼容）与 `state_board` 增量投影；7.5.11 的 T0 生产路径只读状态板，画像链/偏好索引由 store 直读，水位超龄时状态回退写模型并记录原因。`preference_board` 只剩旧 fake/兼容路径读取，但仍会被投影 worker 维护，存在已知的写放大；这次不删表，避免改动已发布迁移，后续按兼容窗口统一清理。
+- 投影仍保留 `preference_board`（偏好兼容）与 `state_board` 增量投影；7.5.15 的 T0 生产路径只读状态板，画像链/偏好索引由 store 直读，水位超龄时状态回退写模型并记录原因。`preference_board` 只剩旧 fake/兼容路径读取，但仍会被投影 worker 维护，存在已知的写放大；这次不删表，避免改动已发布迁移，后续按兼容窗口统一清理。
 - 状态更新和自动刷新都用 revision CAS；冲突返回完整差异，自动刷新不得覆盖人工修改。
 - 动态属性建立有向依赖图；目标更新只标记依赖闭包 stale，按深度定向刷新，深度上限 4。
 - `managePostgres` 生命周期用进程级引用计数和串行状态机；`dispose` 等待后台任务、监听器、连接池和宿主钩子收尾。

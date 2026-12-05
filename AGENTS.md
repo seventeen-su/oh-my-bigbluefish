@@ -1,6 +1,6 @@
 # AGENTS.md
 
-维护者与 AI agent 的操作约束。当前版本 **7.5.11**；架构见 `docs/ARCHITECTURE.md`，开发流程见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
+维护者与 AI agent 的操作约束。当前版本 **7.5.15**；架构见 `docs/ARCHITECTURE.md`，开发流程见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
 
 ## 命令
 
@@ -61,4 +61,4 @@ domain <- ports <- app/retrieval/recall/jobs <- adapters <- plugin/v7
 - 提交信息 `type: subject`，空行后编号正文；正文必须真实换行，不能出现字面量 `\n`。
 - 作者/提交者：`苏拾柒 <seventeen_su@proton.me>`；维护者可直接 push `main`，第三方走 PR + Merge commit。
 - 发布用 annotated tag + GitHub Release，首行标注当前 DSH 适配版本。
-- 发布闸门：`typecheck`/`lint`/`test`/`test:pg`/`build` 全过；7.5.11 基线 89 文件/1077 unit、47 文件/490 PG、`g90`/1,734,183 bytes。没跑的检查写“未验证”。
+- 发布闸门：`typecheck`/`lint`/`test`/`test:pg`/`build` 全过；7.5.15 基线 89 文件/1079 unit、47 文件/491 PG、`g91`/1,736,276 bytes。没跑的检查写“未验证”。
