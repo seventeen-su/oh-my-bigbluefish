@@ -614,10 +614,10 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             ...(excludeEntityIds === undefined ? {} : { excludeEntityIds }),
             ...(store.residentProfiles === undefined
               ? {}
-              : { residentProfiles: (query: ResidentProfileQuery) => store.residentProfiles!(query) }),
+              : { residentProfiles: (query: ResidentProfileQuery, timeoutMs?: number) => store.residentProfiles!(query, timeoutMs) }),
             ...(store.residentPreferences === undefined
               ? {}
-              : { residentPreferences: (limit: number) => store.residentPreferences!(limit) }),
+              : { residentPreferences: (limit: number, timeoutMs?: number) => store.residentPreferences!(limit, timeoutMs) }),
             ...(store.residentMemories === undefined
               ? {}
               : { residentMemories: (query: ResidentMemoryQuery) => store.residentMemories!(query) }),

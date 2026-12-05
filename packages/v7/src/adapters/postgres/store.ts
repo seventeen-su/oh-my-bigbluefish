@@ -976,12 +976,13 @@ export class PostgresStore implements Store {
    * 成员只取直接子节点标题（详情留给 T2/expand）。项目链跨项目仍可被 T2 召回，但 T0 只注入
    * 绑定当前工作区的那一条：会话开始时没有工程上下文，绑定比语义猜测更可靠。
    */
-  async residentProfiles(query: ResidentProfileQuery): Promise<ResidentProfileSnapshot> {
+  async residentProfiles(query: ResidentProfileQuery, timeoutMs?: number): Promise<ResidentProfileSnapshot> {
     return this.run(async () => {
       const userId = query.userId.trim()
       const workspaceKey = (query.workspaceKey ?? query.projectKey ?? '').trim()
       if (userId.length === 0) return {}
-      const rows = await this.db.query<ViewRow & { profile_owner: string; profile_key: string; members: JsonValue | null }>(
+      const rows = await this.queryWithinOptional<ViewRow & { profile_owner: string; profile_key: string; members: JsonValue | null }>(
+        timeoutMs,
         `select v.*,
                 v.attrs->>'profileOwner' as profile_owner,
                 v.attrs->>'profileKey' as profile_key,
@@ -1026,9 +1027,10 @@ export class PostgresStore implements Store {
   }
 
   /** T0 偏好索引：全部跨项目（不按 scope/project 硬过滤），由 pinned/salience 排序兜底。 */
-  async residentPreferences(limit: number): Promise<EntitySummary[]> {
+  async residentPreferences(limit: number, timeoutMs?: number): Promise<EntitySummary[]> {
     return this.run(async () => {
-      const rows = await this.db.query<ViewRow & { history_count: number }>(
+      const rows = await this.queryWithinOptional<ViewRow & { history_count: number }>(
+        timeoutMs,
         `select v.*, 0 as history_count
            from omb.entity_view v
            join omb.entity e on e.id = v.entity_id

@@ -152,6 +152,19 @@ describe('T0 画像链与跨项目偏好', () => {
     expect(built.preferenceHits).toEqual([])
   })
 
+  it('T0 直读超时立即回退，不把首次注入拖到外层 1.5s', async () => {
+    const built = await buildResident(emptyEngine(), CONTEXT, 600, undefined, undefined, undefined, undefined, {
+      directTimeoutMs: 20,
+      residentProfiles: async () => new Promise<ResidentProfileSnapshot>(() => {}),
+      residentPreferences: async () => new Promise<readonly EntitySummary[]>(() => {}),
+    })
+
+    expect(built.text).toBe('')
+    expect(built.trace.sections.some(section => (
+      section.name === 'profile' || section.name === 'preferences'
+    ))).toBe(false)
+  })
+
   it('画像链有 Sheet 时只给短预览，不把全部属性当正文', async () => {
     const built = await buildResident(emptyEngine(), CONTEXT, 600, undefined, undefined, undefined, undefined, {
       residentProfiles: async () => ({

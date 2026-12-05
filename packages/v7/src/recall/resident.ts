@@ -135,9 +135,15 @@ export interface ResidentBuildOptions {
    */
   readonly residentMemories?: (query: ResidentMemoryQuery) => Promise<ResidentMemorySnapshot>
   /** 画像链直读：按用户/工作区 binding 取两条链，只注入结构索引。 */
-  readonly residentProfiles?: (query: ResidentProfileQuery) => Promise<ResidentProfileSnapshot>
+  readonly residentProfiles?: (query: ResidentProfileQuery, timeoutMs?: number) => Promise<ResidentProfileSnapshot>
   /** 偏好索引：跨项目，不按 scope/project 硬过滤。 */
-  readonly residentPreferences?: (limit: number) => Promise<ReadonlyArray<EntitySummary>>
+  readonly residentPreferences?: (limit: number, timeoutMs?: number) => Promise<ReadonlyArray<EntitySummary>>
+  /**
+   * T0 画像/偏好直读的独立等待预算；缺省 250ms，与状态板一致。
+   * 适配器同时用服务端 statement_timeout 取消查询，这里的 race 只保证宿主不被慢查询
+   * 拖住；不要用外层 1.5s T0 总超时替代它。
+   */
+  readonly directTimeoutMs?: number
 }
 
 /**
@@ -671,6 +677,22 @@ function clampTimeout(value: number): number {
   return Number.isFinite(value) ? Math.max(1, Math.trunc(value)) : DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS
 }
 
+/**
+ * T0 直读的独立等待上限：适配器收到同一个 timeoutMs 后会用服务端 statement_timeout
+ * 取消查询；这里的 race 只保证即使旧适配器/测试替身不取消，装配也不会被无限拖住。
+ */
+async function readDirectWithTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const timeout = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), clampTimeout(timeoutMs))
+    })
+    return await Promise.race([work.catch(() => undefined), timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 function fallbackReasonOf(outcome: BoardsReadOutcome): string {
   if (outcome.reason === 'error') {
     return outcome.message === undefined ? 'read-model-error' : `read-model-error: ${outcome.message}`
@@ -834,6 +856,7 @@ export async function buildResident(
     text: '需要细节用 omb_recall（空=无强相关，不是没有记忆）；长期结论用 omb_remember；状态更新用 omb_update。',
     entities: [],
   }
+  const directTimeoutMs = clampTimeout(options.directTimeoutMs ?? DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS)
   const loadProfiles = async (): Promise<ResidentProfileSnapshot | undefined> => {
     if (options.residentProfiles === undefined) return undefined
     const query: ResidentProfileQuery = {
@@ -841,7 +864,10 @@ export async function buildResident(
       ...(workspaceKey === undefined ? {} : { workspaceKey }),
       ...(projectKey === undefined ? {} : { projectKey }),
     }
-    const snapshot = await options.residentProfiles(query).catch(() => undefined)
+    const snapshot = await readDirectWithTimeout(
+      options.residentProfiles(query, directTimeoutMs),
+      directTimeoutMs,
+    )
     if (snapshot === undefined || excluded.size === 0) return snapshot
     const filter = (outline: ProfileChainOutline | undefined): ProfileChainOutline | undefined => {
       if (outline === undefined || excluded.has(outline.id)) return undefined
@@ -859,7 +885,10 @@ export async function buildResident(
   }
   const loadPreferences = async (): Promise<readonly EntitySummary[] | undefined> => {
     if (options.residentPreferences !== undefined) {
-      const items = await options.residentPreferences(preferenceLimit).catch(() => undefined)
+      const items = await readDirectWithTimeout(
+        options.residentPreferences(preferenceLimit, directTimeoutMs),
+        directTimeoutMs,
+      )
       return items === undefined || excluded.size === 0
         ? items
         : items.filter(item => !excluded.has(item.id))

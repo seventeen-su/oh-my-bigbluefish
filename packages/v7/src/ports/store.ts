@@ -263,13 +263,16 @@ export interface Store {
   /**
    * T0 画像链：按显式 binding 取用户画像链与当前工作区画像链。
    * 只读链结构/摘要/成员标题，不注入成员正文；一条 SQL 取回两条链。
+   * `timeoutMs` 是 T0 直读预算：适配器应转成服务端取消（PostgreSQL 事务级
+   * `statement_timeout`），不能只 race 放弃等待；缺省用连接默认值。
    */
-  residentProfiles?(query: ResidentProfileQuery): Promise<ResidentProfileSnapshot>
+  residentProfiles?(query: ResidentProfileQuery, timeoutMs?: number): Promise<ResidentProfileSnapshot>
   /**
    * T0 偏好索引：跨项目读取（不按 scope/project 硬过滤），按 pinned/salience/updated 取前 N；
    * 偏好正文仍由 T1/T2 强相关门禁按需召回。
+   * `timeoutMs` 与 `residentProfiles` 同义：T0 直读预算，超时由服务端取消。
    */
-  residentPreferences?(limit: number): Promise<EntitySummary[]>
+  residentPreferences?(limit: number, timeoutMs?: number): Promise<EntitySummary[]>
   upsertEmbedding(entityId: string, model: string, dims: number, embedding: readonly number[]): Promise<void>
   /** 正文变化后先删旧向量，避免重建完成前检索到过期语义。 */
   deleteEmbedding(entityId: string): Promise<void>
