@@ -68,17 +68,29 @@ T0 注入四类内容：绑定当前用户的画像链、绑定当前工作区�
 2. 粘贴仓库地址 `https://github.com/seventeen-su/oh-my-bigbluefish`。
 3. 安装并启用插件，然后重启 DSH。
 
-安装包包含运行产物、数据库迁移和嵌入模型。安装过程不需要构建步骤、下载脚本或手动复制文件。首次启动时，插件会自动创建数据库结构。自动迁移会用插件自己的连接执行 DDL；生产环境建议改为用管理角色执行一次 `pnpm v7:db:setup`，并在配置中关闭 `autoMigrate`。
+安装包包含运行产物、数据库迁移和嵌入模型。安装过程不需要构建步骤、下载脚本或手动复制文件。**不再有内置数据库连接**：必须先在插件配置设置 `databaseUrl`，或在启动 DSH 前设置 `OMB_DATABASE_URL`，否则插件会明确报配置错误而不是静默连接 `omb:omb`。首次安装先用独立管理角色执行迁移（源码仓库用 `pnpm v7:db:setup`，安装包用 `node node_modules/oh-my-bigbluefish/scripts/v7-db-setup.mjs`），需要显式 `OMB_DATABASE_URL` 与 `OMB_ADMIN_DATABASE_URL`；`autoMigrate` 现在默认关闭，只有明确信任的开发库才设 `autoMigrate: true`。
 
 数据库要求：PostgreSQL 17（测试基线）以及 `vector`、`pg_trgm` 扩展。`pgvector >= 0.8` 时向量通道使用 `hnsw.iterative_scan`；0.6/0.7 会退化为 exact scan（结果完整但更慢），`omb_status` 会显示 `vectorMode=exact` 与原因；未安装时显示 `pgvector=missing` 并禁用向量通道。
 
 ## 配置
 
-默认连接 `postgres://omb:omb@127.0.0.1:5432/omb` 只是本机 loopback 开发默认，不是生产安全配置：口令公开、没有 TLS，且 `v7:db:setup` 会让连接串里的角色成为 schema/表 owner。生产或共享环境必须覆盖 `databaseUrl` 与口令，并按 [docs/SECURITY.md](docs/SECURITY.md#数据库连接) 收紧监听、认证、TLS 和角色权限。在插件配置中修改 `databaseUrl` 可以连接其他数据库。
+没有默认连接。二选一：
+
+- 插件配置里设置 `databaseUrl`（不要提交含口令的 profile）；
+- 或启动 DSH 前设置 `OMB_DATABASE_URL`（推荐，避免口令写进 profile）。
+
+示例（把 `<password>`、库名、主机换成你的）：
+
+```text
+postgres://omb_runtime:<password>@127.0.0.1:5432/omb
+```
+
+生产或共享环境必须按 [docs/SECURITY.md](docs/SECURITY.md#数据库连接) 使用独立迁移/运行角色、收紧监听/认证/TLS，并让运行角色只保留 DML 权限；`v7:db:setup` 会让执行迁移的角色成为 schema/表 owner，不能把运行角色当迁移角色。
 
 常用配置：
 
-- `autoMigrate`：启动时自动升级数据库结构。
+- `autoMigrate`：启动时自动升级数据库结构，默认关闭；只对明确信任的开发库开启。
+- `managePostgres`：让插件管理专用便携 PostgreSQL；只对专用 `postgresDataDir` 开启，不要指向共享/生产实例。`adoptExisting` 只接管带本插件 marker 的实例，外部实例关闭时不会被停掉。
 - `jobs`：启用后台巩固任务。
 - `embeddingModel`：嵌入模型目录，默认使用包内模型。
 - `recallCooldownTurns`：记录会话内刚写入实体的自动召回冷却轮数，默认 3；`0` 关闭。
@@ -107,25 +119,21 @@ DSH 会加载 4 篇技能说明：`omb-memory`、`omb-recall`、`omb-state`、`o
 - `checkpointTrend=24h ...`：当前窗口与前一窗口的总体转化率。
 - `pgvector=<版本>`、`vectorMode=<iterative|exact|disabled>`：向量能力与降级状态。
 
-数据库备份：
+数据库备份（含记忆正文，按机密数据保存；`.dump` 已在 `.gitignore` 中）：
 
 ```powershell
 pg_dump -Fc -d omb -f omb-backup.dump
 ```
 
-数据库恢复：
-
-```powershell
-pg_restore -d omb --clean --if-exists omb-backup.dump
-```
+数据库恢复不要直接覆盖在役库：先停 DSH，恢复到新库名核对，再切连接并重跑检查。`pg_restore --clean --if-exists` 只用于可丢弃的副本。
 
 部署、权限变更或恢复后，做一次只读连接安全检查（单次执行，不修改数据库）：
 
 ```powershell
-node scripts/v7-db-security-check.mjs --url $env:OMB_DATABASE_URL
+node node_modules/oh-my-bigbluefish/scripts/v7-db-security-check.mjs --url-env OMB_DATABASE_URL
 ```
 
-脚本只查系统目录，默认拒绝非 loopback 目标；远程检查需显式 `--allow-remote`，`--help` 可看检查项与退出码。
+`--url-env` 从环境变量读取口令，避免进入 shell 历史和进程参数；源码仓库里也可用 `node scripts/v7-db-security-check.mjs --url-env OMB_DATABASE_URL`。脚本只查系统目录，默认拒绝非 loopback 目标；远程检查需显式 `--allow-remote`，`--help` 可看检查项与退出码。
 
 升级插件后重启 DSH。数据库迁移在启动时自动执行。
 

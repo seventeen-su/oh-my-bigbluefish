@@ -15,7 +15,7 @@ pnpm v7:bench
 pnpm v7:deploy        # 默认 dry-run；--apply 才写 DSH profile
 ```
 
-`OMB_DATABASE_URL` / `OMB_TEST_DATABASE_URL` 由环境提供；测试库名必须含 `test`，禁止指向生产库。
+`OMB_DATABASE_URL` / `OMB_TEST_DATABASE_URL` 由环境提供；插件没有内置数据库连接。测试库名必须含 `test`，禁止指向生产库；生产迁移用独立 `OMB_ADMIN_DATABASE_URL`，运行角色只授 DML。
 
 ## 分层
 

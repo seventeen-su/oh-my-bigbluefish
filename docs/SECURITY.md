@@ -16,32 +16,39 @@ https://github.com/seventeen-su/oh-my-bigbluefish/security/advisories/new
 
 ## 数据库连接
 
-默认连接：
+**没有默认连接。** 插件不再回退到公开的 `postgres://omb:omb@...`；未设置
+`databaseUrl` 或 `OMB_DATABASE_URL` 时会在加载期明确报错，未配置时不会建立任何
+PostgreSQL 连接。非 loopback 地址如果仍使用 `omb:omb` 会被配置校验拒绝。
 
-```text
-postgres://omb:omb@127.0.0.1:5432/omb
+推荐用环境变量而不是把口令写进 profile：
+
+```powershell
+$env:OMB_DATABASE_URL = "postgres://omb_runtime:<password>@db.example.com:5432/omb?sslmode=verify-full"
 ```
-
-这只是**本机 loopback 开发默认**：
-
-- 口令是公开的；
-- 没有 TLS；
-- `pnpm v7:db:setup` 会让连接串里的角色成为 schema/表 owner。
 
 生产或共享环境必须：
 
-1. 覆盖 `databaseUrl` 与口令，不复用默认 `omb:omb`；应用侧不要把连接串写进仓库或日志。
-2. 用独立迁移角色执行 DDL；插件运行角色只保留 DML 和必要序列权限，不要让运行角色成为 schema/表 owner。
+1. 用独立迁移角色执行 DDL；插件运行角色只保留 DML 和必要序列权限，不要让运行角色成为 schema/表 owner。
+2. 初始化顺序：管理角色建库/迁移 → 运行角色只授 DML → 用运行角色启动插件 → 定期只读检查。
 3. `listen_addresses` 只绑 loopback 或具体网卡，不要绑 `*` 后只依赖 `pg_hba.conf`。
 4. `pg_hba.conf` 按主机、数据库、角色收紧认证；远程连接强制 TLS，并校验证书（`sslmode=verify-full`）。
-5. 初始化顺序：管理角色建库/迁移 → 运行角色只授 DML → 用运行角色启动插件 → 定期只读检查。`pnpm v7:db:setup` 在非 loopback 或仍使用默认凭据时会打印安全告警，但不会替你改连接。
-6. 定期做只读检查：
+5. `managePostgres` 只指向专用 `postgresDataDir`；`adoptExisting` 只接管带本插件 `omb-managed.marker` 的实例，外部共享实例在插件关闭时不会被停掉。`autoMigrate` 默认关闭，只有明确信任的开发库才开启。
+6. 自动迁移只在目标库已有 `omb` schema 或显式授权建库时使用；否则先执行：
 
 ```powershell
-node scripts/v7-db-security-check.mjs --url $env:OMB_DATABASE_URL
+$env:OMB_DATABASE_URL = "postgres://omb_migrator:<password>@db.example.com:5432/omb"
+$env:OMB_ADMIN_DATABASE_URL = "postgres://postgres:<admin-password>@db.example.com:5432/postgres"
+pnpm v7:db:setup
 ```
 
-脚本默认拒绝非 loopback 目标；远程检查要显式 `--allow-remote`。
+`v7:db:setup` 不再内置 `postgres` 超管默认，也不会打印含口令的连接串；缺管理连接时只报明确错误。
+7. 定期做只读检查（源码仓库或包内脚本）：
+
+```powershell
+node node_modules/oh-my-bigbluefish/scripts/v7-db-security-check.mjs --url-env OMB_DATABASE_URL
+```
+
+`--url-env` 从环境变量读取，避免口令进入 shell 历史和进程参数；脚本默认拒绝非 loopback 目标，远程检查要显式 `--allow-remote`。
 
 ## 凭据与隐私
 

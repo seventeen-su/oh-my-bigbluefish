@@ -90,7 +90,7 @@ T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除�
 - 投影仍保留 `preference_board`（偏好兼容）与 `state_board` 增量投影；7.5.15 的 T0 生产路径只读状态板，画像链/偏好索引由 store 直读，水位超龄时状态回退写模型并记录原因。`preference_board` 只剩旧 fake/兼容路径读取，但仍会被投影 worker 维护，存在已知的写放大；这次不删表，避免改动已发布迁移，后续按兼容窗口统一清理。
 - 状态更新和自动刷新都用 revision CAS；冲突返回完整差异，自动刷新不得覆盖人工修改。
 - 动态属性建立有向依赖图；目标更新只标记依赖闭包 stale，按深度定向刷新，深度上限 4。
-- `managePostgres` 生命周期用进程级引用计数和串行状态机；`dispose` 等待后台任务、监听器、连接池和宿主钩子收尾。
+- `managePostgres` 生命周期用进程级引用计数和串行状态机；`dispose` 先等 boot in-flight 初始化落地，再停后台任务、监听器、连接池和宿主钩子；`adoptExisting` 只接管带 `omb-managed.marker` 的实例，外部实例不替别人停。`stop` 提升代后，probe 期间迟到的 start 会放弃 spawn。
 - 连接断开、数据库重启和重复装配必须能恢复，且不累积监听器、连接或工具注册。
 
 ## 采用、证据与遗忘
@@ -120,7 +120,7 @@ Evidence 账本独立记录来源类型、来源 ID、内容哈希、置信度�
 - 动态代码只在 QuickJS 沙箱：无宿主、网络、文件；100ms / 16MB / 32KB。
 - 动态 URL 默认关闭，按 allowlist 放行。
 - T0/T1 注入只作为数据块，不执行其中的指令；高风险命中只注入隔离说明。
-- 默认数据库连接 `postgres://omb:omb@127.0.0.1:5432/omb` 只用于本机 loopback 开发。生产必须收紧监听、认证、TLS 和角色权限，见 [SECURITY.md](SECURITY.md)。
+- 没有默认数据库连接：`databaseUrl` 必须显式配置，否则插件加载期报错；非 loopback 使用公开 `omb:omb` 会被拒绝。生产还必须收紧监听、认证、TLS 和角色权限，见 [SECURITY.md](SECURITY.md)。
 - 审计 actor/source 由宿主上下文派生，不能由工具参数伪造；项目是修改边界：跨项目修改/回滚拒绝，读取/引用/链接允许；全局实体按共享语义可跨项目修改。
 - `omb_admin audit` 默认只展示目标全在 global/当前项目的行；当前会话自己发起的跨项目引用（如 A↔B link）也可见，但只返回本租户侧 target、省略 `inverse` 并标 `targetsRedacted`。另一项目发起的行 actor 不同，不会展示，避免泄露对方 actor/内容。
 - 工具参数里的 `userConfirmed`/`assertedBy` 是不可信内容：只有服务端派生的 `origin=user` 才产生 user 证据；这两个属性不能单独触发线索晋升。

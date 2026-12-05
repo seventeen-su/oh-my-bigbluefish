@@ -8,8 +8,11 @@
 
 ```powershell
 pnpm install
+# 仅为本地 loopback 开发示例；公开安装必须显式配置，不能依赖内置默认。
 $env:OMB_DATABASE_URL = "postgres://omb:omb@127.0.0.1:5432/omb"
 $env:OMB_TEST_DATABASE_URL = "postgres://omb:omb@127.0.0.1:5432/omb_v7_test"
+# 仅测试/本地初始化：建库与装扩展需要独立管理连接；插件运行态不再有该默认。
+$env:OMB_ADMIN_DATABASE_URL = "postgres://postgres@127.0.0.1:5432/postgres"
 pnpm v7:db:setup
 ```
 
