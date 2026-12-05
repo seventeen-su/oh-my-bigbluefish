@@ -48,6 +48,18 @@ export class LazyInitializer {
   }
 
   /**
+   * 等待当前 in-flight 初始化落地（成功、失败或取消都算落地）。
+   *
+   * 关闭插件时必须先等它结束，否则初始化后半段可能在 teardown 关闭连接池之后
+   * 才启动投影/队列/LISTEN，表现为“关闭后数据库又被拉起”或多套连接并存。
+   */
+  async whenIdle(): Promise<void> {
+    const current = this.inflight
+    if (current === undefined) return
+    await current.then(() => undefined, () => undefined)
+  }
+
+  /**
    * 确保初始化完成。失败不会把状态永久钉死：调用方下一次仍可重试。
    * @param options.force - 绕过失败冷却（状态探针使用）。
    * @returns 初始化是否成功。

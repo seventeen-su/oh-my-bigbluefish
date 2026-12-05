@@ -1,4 +1,6 @@
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { PostgresLifecycle, type CommandRunner } from '../../../packages/v7/src/adapters/postgres/lifecycle.js'
 
@@ -51,12 +53,27 @@ describe('PostgresLifecycle', () => {
     expect(fake.calls[1]?.args).toContain('/pg/log')
   })
 
-  it('adoptExisting 会把已运行实例纳入生命周期并在 dispose 停止', async () => {
+  it('adoptExisting 对没有 ownership marker 的外部实例只观察，不替别人停机', async () => {
     const fake = runner([0, 0])
     const lifecycle = new PostgresLifecycle({ binDir: '/pg/bin', dataDir: '/pg/data', adoptExisting: true, watchdog: false }, fake.run)
     await lifecycle.ensureStarted()
     await lifecycle.stop()
-    expect(fake.calls.map(call => call.args[call.args.length - 1])).toEqual(['status', 'stop'])
+    expect(fake.calls.map(call => call.args[call.args.length - 1])).toEqual(['status'])
+    expect(lifecycle.status()).toMatchObject({ state: 'stopped', managed: false })
+  })
+
+  it('adoptExisting 只接管带本插件 marker 的实例并在 dispose 停止', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'omb-pg-marker-'))
+    try {
+      await writeFile(join(dir, 'omb-managed.marker'), '{}', 'utf8')
+      const fake = runner([0, 0])
+      const lifecycle = new PostgresLifecycle({ binDir: '/pg/bin', dataDir: dir, adoptExisting: true, watchdog: false }, fake.run)
+      await lifecycle.ensureStarted()
+      await lifecycle.stop()
+      expect(fake.calls.map(call => call.args[call.args.length - 1])).toEqual(['status', 'stop'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('启动后挂 watchdog，dispose 时同时杀掉 watchdog', async () => {
@@ -122,6 +139,31 @@ describe('PostgresLifecycle 并发与状态机', () => {
     expect(lifecycle.status()).toMatchObject({ state: 'running', managed: true })
     await lifecycle.stop()
     expect(fake.calls.map(stepOf)).toEqual(['status', 'start', 'stop'])
+  })
+
+  it('给定启动 probe 期间关闭插件当 stop 已提升代则不再 spawn start', async () => {
+    const probeEntered = deferred()
+    const releaseProbe = deferred()
+    const calls: string[] = []
+    const run: CommandRunner = async (_file, args) => {
+      const step = args[args.length - 1] ?? ''
+      calls.push(step)
+      if (step === 'status') {
+        probeEntered.resolve()
+        await releaseProbe.promise
+        return { code: 1, stdout: '', stderr: 'no server running' }
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    }
+    const lifecycle = new PostgresLifecycle({ binDir: '/pg/bin', dataDir: '/pg/data', watchdog: false }, run)
+    const starting = lifecycle.ensureStarted()
+    await probeEntered.promise
+    const stopping = lifecycle.stop()
+    releaseProbe.resolve()
+    await expect(starting).rejects.toThrow(/代 .* 已失效/)
+    await stopping
+    expect(calls).toEqual(['status'])
+    expect(lifecycle.status()).toMatchObject({ state: 'stopped', managed: false })
   })
 
   it('给定 pg_ctl stop 失败但实例仍在运行则保留 running 并抛出，重试成功后才 stopped', async () => {

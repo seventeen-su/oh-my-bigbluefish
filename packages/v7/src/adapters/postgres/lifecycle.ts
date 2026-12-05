@@ -1,4 +1,6 @@
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -34,8 +36,13 @@ export interface PostgresLifecycleOptions {
   readonly stopTimeoutMs?: number
   /** Ctrl+C / 进程异常退出时由 watchdog 收尾；测试可关。 */
   readonly watchdog?: boolean
-  /** 启动时已由外部启动的实例也纳入生命周期（专用便携库可开）。 */
+  /**
+   * 启动时已由外部启动的实例：只有 dataDir 里有本插件写的 ownership marker 才纳入
+   * 生命周期并负责停止；没有 marker 的外部实例只观察，不能在关插件时替别人停机。
+   */
   readonly adoptExisting?: boolean
+  /** 关闭 marker 时退回旧的 adoptExisting 语义（测试/特殊宿主用）。 */
+  readonly ownershipMarker?: boolean
   readonly spawnWatchdog?: (parentPid: number, pgCtl: string, dataDir: string) => ChildProcess
 }
 
@@ -160,6 +167,37 @@ export class PostgresLifecycle {
     this.exitBacked = runner === defaultRunner
   }
 
+  /** 本插件启动实例时写入的归属标记；跨进程重启仍能区分“自己启动的”与“别人的实例”。 */
+  private get markerPath(): string {
+    return join(this.options.dataDir, 'omb-managed.marker')
+  }
+
+  private get markerEnabled(): boolean {
+    return this.options.ownershipMarker !== false
+  }
+
+  private hasOwnershipMarker(): boolean {
+    return this.markerEnabled && existsSync(this.markerPath)
+  }
+
+  private writeOwnershipMarker(): void {
+    if (!this.markerEnabled) return
+    try {
+      writeFileSync(this.markerPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), 'utf8')
+    } catch {
+      // dataDir 只读/权限不足：不把插件变成不可用，但下一次进程会把它当外部实例（更安全）。
+    }
+  }
+
+  private removeOwnershipMarker(): void {
+    if (!this.markerEnabled) return
+    try {
+      rmSync(this.markerPath, { force: true })
+    } catch {
+      // 已经不存在或无权删除；下次探测仍按真实 marker 判断。
+    }
+  }
+
   private get pgCtl(): string {
     return `${this.options.binDir.replace(/[\\/]+$/, '')}${process.platform === 'win32' ? '\\' : '/'}pg_ctl${process.platform === 'win32' ? '.exe' : ''}`
   }
@@ -210,7 +248,7 @@ export class PostgresLifecycle {
       if (generation !== this.generation) {
         throw new Error(`PostgreSQL 生命周期代 ${generation} 已失效（当前 ${this.generation}），拒绝迟到的启动`)
       }
-      await this.startOnce()
+      await this.startOnce(generation)
     })
   }
 
@@ -237,6 +275,7 @@ export class PostgresLifecycle {
       // 退出路径没有调用方可处理；watchdog 会再试一次。
     }
     this.owned = false
+    this.removeOwnershipMarker()
     this.state = 'stopped'
     exitBacked.delete(this)
   }
@@ -247,15 +286,21 @@ export class PostgresLifecycle {
     return task
   }
 
-  private async startOnce(): Promise<void> {
+  private async startOnce(generation: number): Promise<void> {
     if (this.state === 'running') return
     this.state = 'starting'
     this.lastError = undefined
     try {
       const status = await this.runner(this.pgCtl, ['-D', this.options.dataDir, 'status'], this.probeTimeoutMs)
+      // stop() 在排队时已把代 +1；probe 期间若关插件，这里必须放弃 spawn，
+      // 否则启动会排在 stop 后面再拉起实例，表现成“关闭后数据库又重启”。
+      if (generation !== this.generation) {
+        throw new Error(`PostgreSQL 生命周期代 ${generation} 已失效（当前 ${this.generation}），放弃本次启动`)
+      }
       if (status.code === 0) {
-        // 已运行：adoptExisting 才接管；否则只观察，dispose 时不为外部实例负责。
-        if (this.options.adoptExisting === true) this.own()
+        // 已运行：只有带本插件 marker 的实例才接管；没有 marker 的外部实例只观察，
+        // dispose 时不为外部实例负责（否则关插件会停掉同 dataDir 的共享库）。
+        if (this.options.adoptExisting === true && this.hasOwnershipMarker()) this.own()
         this.state = 'running'
         return
       }
@@ -279,6 +324,7 @@ export class PostgresLifecycle {
     if (this.state === 'stopped' || this.state === 'unknown') {
       this.killWatchdog()
       this.owned = false
+      this.removeOwnershipMarker()
       this.state = 'stopped'
       if (this.exitBacked) exitBacked.delete(this)
       return
@@ -313,6 +359,7 @@ export class PostgresLifecycle {
 
   private finishStopped(): void {
     this.owned = false
+    this.removeOwnershipMarker()
     this.lastError = undefined
     this.state = 'stopped'
     if (this.exitBacked) exitBacked.delete(this)
@@ -321,6 +368,7 @@ export class PostgresLifecycle {
   private own(): void {
     if (this.owned) return
     this.owned = true
+    this.writeOwnershipMarker()
     if (this.options.watchdog !== false && this.watchdog === undefined) {
       try {
         const spawnWatchdog = this.options.spawnWatchdog ?? defaultWatchdog

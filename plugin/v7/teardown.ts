@@ -58,8 +58,8 @@ export interface DisposerOptions {
   }
   /** T1 会话态：卸载后没有任何调用者会再读它，显式清空避免热重载时旧缓存跨实例存活。 */
   readonly session: { dispose(): void; flush?(): Promise<void> }
-  /** 关闭启动闸门：之后不再发起迁移/队列注册/运行时启动。 */
-  readonly boot: { dispose(): void }
+  /** 关闭启动闸门并等待 in-flight 初始化；返回 void 的旧实现仍兼容。 */
+  readonly boot: { dispose(): void | Promise<void> }
   /** 事件运行时（relay/timer/workflow + 两个 LISTEN notifier）。 */
   readonly eventRuntime: { stop(): Promise<void> }
   /** 投影链路（worker/read/LISTEN notifier）。 */
@@ -75,7 +75,12 @@ export interface DisposerOptions {
     status(): Promise<ManagedPostgresStatus>
   } | undefined
   /** 覆盖预算（测试用）。 */
-  readonly budgets?: { readonly drainMs?: number; readonly storeMs?: number; readonly lifecycleMs?: number }
+  readonly budgets?: {
+    readonly bootMs?: number
+    readonly drainMs?: number
+    readonly storeMs?: number
+    readonly lifecycleMs?: number
+  }
 }
 
 const ledgerHolder = globalThis as typeof globalThis & {
@@ -114,11 +119,23 @@ async function disposeOnce(options: DisposerOptions): Promise<void> {
   unregister('toolPreExecute', () => options.hooks.toolPreExecute?.())
   unregister('sessionDisposed', () => options.hooks.sessionDisposed?.())
   unregister('session', () => options.session.dispose())
-  // 先关闭启动闸门（同步），避免 drain 阶段还在跑时 boot 又发起新步骤。
-  unregister('boot', () => options.boot.dispose())
+  // 先关闭启动闸门（同步），并把 in-flight 初始化放进独立 boot 阶段等待：
+  // drain 与它并行会关掉它正要启动的投影/队列/LISTEN，造成关闭后复活或多套连接。
+  let bootDisposal: Promise<void> | undefined
+  unregister('boot', () => {
+    bootDisposal = Promise.resolve(options.boot.dispose())
+  })
 
   const budgets = options.budgets
-  const phases: TeardownPhase[] = [
+  const phases: TeardownPhase[] = []
+  if (bootDisposal !== undefined) {
+    phases.push({
+      name: 'boot',
+      budgetMs: budgets?.bootMs ?? TEARDOWN_PHASE_BUDGET_MS.boot,
+      steps: [{ name: 'boot.dispose', run: () => bootDisposal as Promise<void> }],
+    })
+  }
+  phases.push(
     {
       name: 'drain',
       budgetMs: budgets?.drainMs ?? TEARDOWN_PHASE_BUDGET_MS.drain,
@@ -136,7 +153,7 @@ async function disposeOnce(options: DisposerOptions): Promise<void> {
       budgetMs: budgets?.storeMs ?? TEARDOWN_PHASE_BUDGET_MS.store,
       steps: [{ name: 'store.close', run: () => options.store.close() }],
     },
-  ]
+  )
   // DB release 是整条收尾的最后一件事，也是唯一不能因前面超时被跳过的一步。
   if (options.managedDb !== undefined) {
     phases.push({

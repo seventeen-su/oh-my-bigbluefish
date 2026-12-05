@@ -249,6 +249,13 @@ describe('插件热开关：apply/dispose 生命周期', () => {
     await expectNoOmbConnections()
   })
 
+  it('给定启动初始化尚未完成当立即 dispose 则迟到步骤不能把连接重新拉起', async () => {
+    const plugin = startPlugin({ jobs: true })
+    // 不先 wait status：apply 内部的 startup.ensureReady 可能仍在迁移/启动投影。
+    await plugin.dispose()
+    await expectNoOmbConnections()
+  })
+
   it('给定重复装配 3 轮当每轮 await dispose 则工具不累积、连接不泄漏', async () => {
     for (let round = 0; round < 3; round += 1) {
       const plugin = startPlugin()

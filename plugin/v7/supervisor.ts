@@ -236,9 +236,12 @@ export const TEARDOWN_STEP_TIMEOUT_MS = 5_000
  * 超时也不会被跳过——这正是旧实现把 DB stop 排在队尾时丢掉的那一步。
  */
 export const TEARDOWN_PHASE_BUDGET_MS = {
+  /** 等待 in-flight 初始化落地；它必须先于资源停机。 */
+  boot: 5_000,
   drain: 3_500,
   store: 1_500,
-  lifecycle: 2_500,
+  /** pg_ctl stop 默认预算 30s；这里不能比它更短，否则假超时会让旧代在后台继续停。 */
+  lifecycle: 31_000,
 } as const
 
 /** 单个资源内部停机的上界：一个 worker 卡住不能连累同一阶段里的其它资源。 */

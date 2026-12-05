@@ -78,6 +78,27 @@ describe('LazyInitializer', () => {
     expect(attempts).toBe(2)
   })
 
+  it('given close while initialize is in flight, whenIdle waits for it to settle', async () => {
+    let release: (() => void) | undefined
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const startup = new LazyInitializer({
+      initialize: async () => { await gate },
+    })
+
+    const running = startup.ensureReady()
+    await Promise.resolve()
+    startup.close()
+    let settled = false
+    const idle = startup.whenIdle().then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    release?.()
+    await idle
+    expect(settled).toBe(true)
+    await expect(running).resolves.toBe(false)
+  })
+
   it('reports the error callback but stays retryable when the callback itself throws', async () => {
     let attempts = 0
     const onError = vi.fn(() => {

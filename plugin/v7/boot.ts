@@ -49,8 +49,11 @@ export interface BootHandle {
   readonly startup: LazyInitializer
   /** 工具调用前的就绪检查：未就绪返回可重试的 `db-unavailable`，而不是把错误抛给宿主。 */
   requireReady(): Promise<Result<never> | undefined>
-  /** dispose 时同步关闭启动闸门：已在跑的这次初始化走完自己的清理，不再发新步骤。 */
-  dispose(): void
+  /**
+   * 关闭启动闸门并等待 in-flight 初始化落地；返回的 Promise 供 teardown 的
+   * `boot` 阶段 await，避免初始化后半段在资源关闭后才启动。
+   */
+  dispose(): Promise<void>
 }
 
 export function createBoot(deps: BootDeps): BootHandle {
@@ -142,13 +145,17 @@ export function createBoot(deps: BootDeps): BootHandle {
   // 加载期只发起、不等待；失败由下一次真实调用重试。
   void startup.ensureReady()
 
+  let disposal: Promise<void> | undefined
   return {
     startup,
     requireReady,
     dispose() {
-      if (closing) return
+      if (disposal !== undefined) return disposal
       closing = true
       startup.close()
+      // close 是同步闸门；whenIdle 等已在跑的初始化走完自己的 assertOpen 清理。
+      disposal = startup.whenIdle()
+      return disposal
     },
   }
 }

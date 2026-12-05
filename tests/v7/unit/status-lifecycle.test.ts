@@ -147,7 +147,7 @@ describe('omb_status 的上一代 teardown 读数', () => {
     const lines = formatPreviousTeardownLines()
     expect(lines).toContain('previousTeardown=ok')
     expect(lines).toContain('previousTeardownManagedDb=stopped')
-    expect(lines).toContain('previousTeardownSteps=completed:7 timedOut:0 failed:0')
+    expect(lines).toContain('previousTeardownSteps=completed:8 timedOut:0 failed:0')
     expect(lines.some(line => line.startsWith('previousTeardownFailed='))).toBe(false)
   })
 
