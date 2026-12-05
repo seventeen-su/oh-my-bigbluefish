@@ -50,6 +50,8 @@ describe('v7 plugin config', () => {
     expect(parsed.problems.some(problem => problem.includes('databaseUrl'))).toBe(false)
     // 公开安装默认不自动执行 DDL。
     expect(parsed.config.autoMigrate).toBe(false)
+    // 生产默认不再维护 preference_board 兼容投影，避免偏好写入的额外写放大。
+    expect(parsed.config.legacyPreferenceBoard).toBe(false)
   })
 
   it('给定时区配置当解析配置则保留 IANA 名称，非法值报问题并回落到宿主时区', () => {

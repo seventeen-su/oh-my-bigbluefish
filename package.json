@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bigbluefish",
-  "version": "7.5.15",
+  "version": "7.6.2",
   "private": true,
   "author": "苏拾柒",
   "license": "GPL-3.0-only",
@@ -19,7 +19,7 @@
     "./package.json": "./package.json",
     "./icon.svg": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
-    "./v7": "./lib-gen/v7-g91/plugin/v7/index.js",
+    "./v7": "./lib-gen/v7-g95/plugin/v7/index.js",
     "./v7/icon": "./icon.svg",
     "./v7/locale/*.json": "./locale/v7/*.json"
   },
@@ -31,6 +31,7 @@
     "lint": "eslint --config eslint.v7.config.mjs --no-error-on-unmatched-pattern packages/v7 plugin/v7 tests/v7",
     "build": "node scripts/build-v7.mjs",
     "verify": "pnpm typecheck && pnpm lint && pnpm test:unit && pnpm test:pg && pnpm build",
+    "postinstall": "node scripts/v7-install.mjs",
     "db:setup": "node scripts/v7-db-setup.mjs",
     "model:fetch": "node scripts/v7-fetch-model.mjs",
     "version:check": "node scripts/version.mjs",
@@ -45,6 +46,7 @@
     "v7:rollback-drill": "node scripts/v7-rollback-drill.mjs",
     "v7:deploy": "node scripts/v7-deploy.mjs",
     "v7:db:setup": "node scripts/v7-db-setup.mjs",
+    "v7:install": "node scripts/v7-install.mjs",
     "v7:verify": "pnpm v7:typecheck && pnpm v7:lint && pnpm v7:test && pnpm v7:test:pg && pnpm v7:build"
   },
   "dependencies": {
@@ -74,6 +76,7 @@
     "docs",
     "scripts/v7-db-security-check.mjs",
     "scripts/v7-db-setup.mjs",
+    "scripts/v7-install.mjs",
     "licenses",
     "lib-gen",
     "locale",
@@ -83,5 +86,5 @@
     "models",
     "version-manifest.json"
   ],
-  "main": "./lib-gen/v7-g91/plugin/v7/index.js"
+  "main": "./lib-gen/v7-g95/plugin/v7/index.js"
 }

@@ -1,6 +1,6 @@
 {
   "major": 7,
-  "description": "OMB 7.5.15 = 7.5.11 审查收口：T0 画像/偏好直读加独立 250ms 预算与服务端取消；画像链成员（含嵌套）排除自动遗忘；chain group 明确为整体替换；补子代理 delivery=caller 结算边界、偏好跨项目契约、迁移范围与生产库分角色文档；依赖告警已清。",
+  "description": "OMB 7.6.2 = 面向公开部署的加固：移除内置 omb:omb 数据库连接并默认关闭自动迁移，缺库/扩展只接受显式管理角色；managed PostgreSQL 只接管带 marker 的自有实例；修复插件总开关/组件开关热关闭时初始化复活、重新开启多实例与外部库被误停。",
   "features": [
     {
       "id": "v7-single-store",
@@ -157,7 +157,21 @@
         "T1 严格门收紧：无锚点至少 3 个内容切面，spanCoverage=0.6（8 个切面至少 5 个）",
         "工具描述/报错明确 state 的 title/status/time、chain 的 title/group 放顶层与创建顺序",
         "四篇 skill 描述改为主动触发；说明 DSH catalog 只有摘要，动手前先加载 skill",
-        "AGENTS.md 精简为注入友好的版本、命令、分层、18 条硬约束与发布闸门"
+        "AGENTS.md 精简为注入友好的版本、命令、分层、硬约束与发布闸门"
+      ]
+    },
+    {
+      "id": "public-deployment-hardening",
+      "name": "公开部署：显式数据库连接与热开关生命周期",
+      "since": "7.6.2",
+      "subfeatures": [
+        "移除内置 omb:omb 默认连接；databaseUrl/OMB_DATABASE_URL 必须显式配置",
+        "autoMigrate 默认关闭；缺库/扩展要求显式管理连接，不再回退 postgres 超管",
+        "v7-db-setup 脱敏 DSN；v7-db-security-check 支持 --url-env 并随包分发",
+        "boot 收尾等待 in-flight 初始化；teardown 增加独立 boot 阶段",
+        "PostgreSQL 生命周期代在 probe 后复查，关闭后拒绝迟到 start",
+        "adoptExisting 只接管 omb-managed.marker 实例，不停止外部共享库",
+        "公开部署/恢复/角色分离文档与 package files 更新"
       ]
     },
     {
@@ -193,6 +207,6 @@
       ]
     }
   ],
-  "version": "7.5.15"
+  "version": "7.6.2"
 }
 

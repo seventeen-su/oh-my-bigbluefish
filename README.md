@@ -72,7 +72,7 @@ T0 注入四类内容：绑定当前用户的画像链、绑定当前工作区�
 
 安装包包含运行产物、数据库迁移和嵌入模型，不需要构建步骤、下载脚本或手动复制文件。**没有内置数据库连接**：运行态必须显式设置 `databaseUrl` 或 `OMB_DATABASE_URL`，否则插件会明确报配置错误而不是静默连接 `omb:omb`。首次安装由安装器调用 `scripts/v7-install.mjs` 做一次性初始化，使用三组显式变量：
 
-- `OMB_INSTALL_DATABASE_URL`：迁移角色连接，负责建 schema 和迁移；未设置时回退到 `OMB_DATABASE_URL`。
+- `OMB_INSTALL_DATABASE_URL`：迁移角色连接，负责建 schema 和迁移；安装器只认这个变量，不会拿运行态 `OMB_DATABASE_URL` 自动执行 DDL。
 - `OMB_ADMIN_DATABASE_URL`：目标库不存在或缺少 `vector`/`pg_trgm` 时使用的独立管理连接。
 - `OMB_RUNTIME_ROLE`：可选；设置后安装器为该运行角色补齐 `omb` 表的 DML/序列权限。
 

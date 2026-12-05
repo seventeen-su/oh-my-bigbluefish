@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.5.15 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.6.2 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -6154,7 +6154,7 @@ function boardProjectionsFor(entity, options = {}) {
   if (!entity.isCurrent || archived || entity.lifecycle !== "active") return [];
   const projections = [];
   const scope = scopeOf(entity);
-  if (entity.kind === "memory" && hasPreferenceTag(entity)) {
+  if (options.legacyPreferenceBoard !== false && entity.kind === "memory" && hasPreferenceTag(entity)) {
     projections.push(projectionOfBoard("preference"));
   }
   const status = statusOf(entity);
@@ -6163,9 +6163,9 @@ function boardProjectionsFor(entity, options = {}) {
   }
   return projections;
 }
-function boardProjectionsForRename(from, to, kind) {
+function boardProjectionsForRename(from, to, kind, options = {}) {
   if (!BOARD_RELEVANT_ATTRIBUTES.has(from) && !BOARD_RELEVANT_ATTRIBUTES.has(to)) return [];
-  if (kind === "memory") return [projectionOfBoard("preference")];
+  if (kind === "memory") return options.legacyPreferenceBoard === false ? [] : [projectionOfBoard("preference")];
   if (kind === "state") return [projectionOfBoard("state")];
   return [];
 }
@@ -7868,8 +7868,10 @@ var AttributeWriter = class {
   constructor(db, options = {}) {
     this.db = db;
     this.projectionTasks = options.projectionTasks ?? new PostgresProjectionTaskStore(db);
+    this.legacyPreferenceBoard = options.legacyPreferenceBoard ?? true;
   }
   projectionTasks;
+  legacyPreferenceBoard;
   /**
    * 写事务内 upsert 已注册投影任务：与 entity/attribute/view/audit/outbox 同一个 `client`，
    * 任一后续写入失败时由同一个事务一起回滚；同 revision 重放由 store 的 `where revision <`
@@ -7881,7 +7883,10 @@ var AttributeWriter = class {
   async enqueueProjections(client, entityId, revision, entities, options = {}) {
     const projections = /* @__PURE__ */ new Set();
     for (const entity of entities) {
-      for (const projection of boardProjectionsFor(entity, options)) projections.add(projection);
+      for (const projection of boardProjectionsFor(entity, {
+        ...options,
+        legacyPreferenceBoard: this.legacyPreferenceBoard
+      })) projections.add(projection);
     }
     await this.enqueueProjectionTasks(client, entityId, revision, projections);
   }
@@ -8708,7 +8713,9 @@ var AttributeWriter = class {
       await insertTriggers(client, entityId, triggers);
       await upsertView(client, view);
       if (updated.is_current && updated.archived_at === null) {
-        const projections = boardProjectionsForRename(from, to, updated.kind);
+        const projections = boardProjectionsForRename(from, to, updated.kind, {
+          legacyPreferenceBoard: this.legacyPreferenceBoard
+        });
         if (projections.length > 0) {
           await this.enqueueProjectionTasks(client, entityId, Number(updated.revision), projections);
         }
@@ -8945,9 +8952,11 @@ var PostgresStore = class {
   regex = defaultRegexService;
   /** pgvector 能力只探测一次；失败不缓存，数据库恢复后下一次查询会重试。 */
   vectorSupportPromise;
-  constructor(connectionString) {
+  constructor(connectionString, options = {}) {
     this.db = new PostgresDb({ connectionString });
-    this.writer = new AttributeWriter(this.db);
+    this.writer = new AttributeWriter(this.db, {
+      ...options.legacyPreferenceBoard !== void 0 ? { legacyPreferenceBoard: options.legacyPreferenceBoard } : {}
+    });
   }
   async close() {
     await this.db.close();
@@ -9948,7 +9957,7 @@ var PostgresStore = class {
         if (row.scope === "global") scopes.global += count;
         else scopes.project += count;
       }
-      const states = await this.db.query(
+      const states2 = await this.db.query(
         `select entity_id as id, title, status
          from omb.entity_view
          where kind = 'state' and archived_at is null and is_current and lifecycle = 'active'
@@ -9963,7 +9972,7 @@ var PostgresStore = class {
         attrNames: attrs.rows.map((row) => row.name),
         categories,
         scopes,
-        recentStates: states.rows.map((row) => ({
+        recentStates: states2.rows.map((row) => ({
           id: row.id,
           ...row.title !== null ? { title: row.title } : {},
           status: row.status
@@ -10684,6 +10693,8 @@ import { resolve } from "node:path";
 
 // packages/v7/src/adapters/postgres/lifecycle.ts
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { existsSync as existsSync2, rmSync, writeFileSync } from "node:fs";
+import { join as join2 } from "node:path";
 import { promisify } from "node:util";
 var run = promisify(execFile);
 var PROBE_TIMEOUT_MS = 1e4;
@@ -10765,6 +10776,30 @@ var PostgresLifecycle = class {
   /** 串行队列：每个状态变更都排在前一个之后，失败不阻断后续。 */
   tail = Promise.resolve();
   exitBacked;
+  /** 本插件启动实例时写入的归属标记；跨进程重启仍能区分“自己启动的”与“别人的实例”。 */
+  get markerPath() {
+    return join2(this.options.dataDir, "omb-managed.marker");
+  }
+  get markerEnabled() {
+    return this.options.ownershipMarker !== false;
+  }
+  hasOwnershipMarker() {
+    return this.markerEnabled && existsSync2(this.markerPath);
+  }
+  writeOwnershipMarker() {
+    if (!this.markerEnabled) return;
+    try {
+      writeFileSync(this.markerPath, JSON.stringify({ pid: process.pid, at: (/* @__PURE__ */ new Date()).toISOString() }), "utf8");
+    } catch {
+    }
+  }
+  removeOwnershipMarker() {
+    if (!this.markerEnabled) return;
+    try {
+      rmSync(this.markerPath, { force: true });
+    } catch {
+    }
+  }
   get pgCtl() {
     return `${this.options.binDir.replace(/[\\/]+$/, "")}${process.platform === "win32" ? "\\" : "/"}pg_ctl${process.platform === "win32" ? ".exe" : ""}`;
   }
@@ -10814,7 +10849,7 @@ ${result.stdout}`.toLowerCase();
       if (generation !== this.generation) {
         throw new Error(`PostgreSQL 生命周期代 ${generation} 已失效（当前 ${this.generation}），拒绝迟到的启动`);
       }
-      await this.startOnce();
+      await this.startOnce(generation);
     });
   }
   /** 停止并把代 +1；幂等，且总是排在已排队的启动之后。 */
@@ -10838,6 +10873,7 @@ ${result.stdout}`.toLowerCase();
     } catch {
     }
     this.owned = false;
+    this.removeOwnershipMarker();
     this.state = "stopped";
     exitBacked.delete(this);
   }
@@ -10846,14 +10882,17 @@ ${result.stdout}`.toLowerCase();
     this.tail = task.then(() => void 0, () => void 0);
     return task;
   }
-  async startOnce() {
+  async startOnce(generation) {
     if (this.state === "running") return;
     this.state = "starting";
     this.lastError = void 0;
     try {
       const status = await this.runner(this.pgCtl, ["-D", this.options.dataDir, "status"], this.probeTimeoutMs);
+      if (generation !== this.generation) {
+        throw new Error(`PostgreSQL 生命周期代 ${generation} 已失效（当前 ${this.generation}），放弃本次启动`);
+      }
       if (status.code === 0) {
-        if (this.options.adoptExisting === true) this.own();
+        if (this.options.adoptExisting === true && this.hasOwnershipMarker()) this.own();
         this.state = "running";
         return;
       }
@@ -10876,6 +10915,7 @@ ${result.stdout}`.toLowerCase();
     if (this.state === "stopped" || this.state === "unknown") {
       this.killWatchdog();
       this.owned = false;
+      this.removeOwnershipMarker();
       this.state = "stopped";
       if (this.exitBacked) exitBacked.delete(this);
       return;
@@ -10905,6 +10945,7 @@ ${result.stdout}`.toLowerCase();
   }
   finishStopped() {
     this.owned = false;
+    this.removeOwnershipMarker();
     this.lastError = void 0;
     this.state = "stopped";
     if (this.exitBacked) exitBacked.delete(this);
@@ -10912,6 +10953,7 @@ ${result.stdout}`.toLowerCase();
   own() {
     if (this.owned) return;
     this.owned = true;
+    this.writeOwnershipMarker();
     if (this.options.watchdog !== false && this.watchdog === void 0) {
       try {
         const spawnWatchdog = this.options.spawnWatchdog ?? defaultWatchdog;
@@ -36358,9 +36400,12 @@ function wireHostHook(options) {
   }
 }
 var TEARDOWN_PHASE_BUDGET_MS = {
+  /** 等待 in-flight 初始化落地；它必须先于资源停机。 */
+  boot: 5e3,
   drain: 3500,
   store: 1500,
-  lifecycle: 2500
+  /** pg_ctl stop 默认预算 30s；这里不能比它更短，否则假超时会让旧代在后台继续停。 */
+  lifecycle: 31e3
 };
 var RESOURCE_STOP_TIMEOUT_MS = 2e3;
 async function runTeardownPhases(phases, options = {}) {
@@ -36428,7 +36473,7 @@ async function valueWithin(work, timeoutMs) {
 
 // plugin/v7/skills.ts
 import { readFile, stat } from "node:fs/promises";
-import { dirname as dirname2, join as join2, sep } from "node:path";
+import { dirname as dirname2, join as join3, sep } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var OMB_SKILL_NAMES = ["omb-memory", "omb-recall", "omb-state", "omb-consolidate"];
 var PROVIDER_NAME = "omb-v7";
@@ -36438,8 +36483,8 @@ var MAX_ROOT_WALK = 6;
 async function defaultSkillRoot() {
   let directory = dirname2(fileURLToPath2(import.meta.url));
   for (let depth = 0; depth < MAX_ROOT_WALK; depth += 1) {
-    const candidate = join2(directory, "skills");
-    if (await isDirectory(join2(candidate, OMB_SKILL_NAMES[0]))) return candidate;
+    const candidate = join3(directory, "skills");
+    if (await isDirectory(join3(candidate, OMB_SKILL_NAMES[0]))) return candidate;
     const parent = dirname2(directory);
     if (parent === directory) break;
     directory = parent;
@@ -36562,7 +36607,7 @@ var OmbSkillsProvider = class {
           rank: RANK,
           locator: file2,
           path: file2,
-          resourceBase: { kind: "directory", path: posixPath(join2(root, name)) }
+          resourceBase: { kind: "directory", path: posixPath(join3(root, name)) }
         });
       } else {
         this.reportFailure(name, read.reason);
@@ -36594,7 +36639,7 @@ var OmbSkillsProvider = class {
       source: SOURCE,
       provider: PROVIDER_NAME,
       path: posixPath(this.skillFile(root, name)),
-      resourceBase: { kind: "directory", path: posixPath(join2(root, name)) },
+      resourceBase: { kind: "directory", path: posixPath(join3(root, name)) },
       content: read.content
     };
   }
@@ -36602,7 +36647,7 @@ var OmbSkillsProvider = class {
     return OMB_SKILL_NAMES.includes(value) ? value : void 0;
   }
   skillFile(root, name) {
-    return join2(root, name, "SKILL.md");
+    return join3(root, name, "SKILL.md");
   }
   /** 只缓存成功解析到的根目录；失败下次重新查找（部署/构建可能晚于首次读取）。 */
   async root() {
@@ -36721,7 +36766,29 @@ function registerMemoryProtocol(ctx, logger) {
 }
 
 // plugin/v7/config.ts
-var DEFAULT_DATABASE_URL = "postgres://omb:omb@127.0.0.1:5432/omb";
+function databaseUrlProblem(connectionString) {
+  let parsed;
+  try {
+    parsed = new URL(connectionString);
+  } catch {
+    return "databaseUrl 不是合法的 URL";
+  }
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    return "databaseUrl 必须是 postgres:// 或 postgresql:// 连接串";
+  }
+  if (parsed.pathname.replace(/^\//, "").trim().length === 0) {
+    return "databaseUrl 缺少数据库名";
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const loopback = host === "127.0.0.1" || host === "::1" || host === "localhost";
+  if (!loopback && parsed.username === "omb" && parsed.password === "omb") {
+    return "非 loopback 数据库禁止使用公开的 omb:omb 默认凭据";
+  }
+  if (!loopback && parsed.password.length === 0) {
+    return "非 loopback 数据库必须显式配置口令";
+  }
+  return void 0;
+}
 var DEFAULT_RECALL_COOLDOWN_TURNS = 3;
 function recallCooldownTurnsFromEnv(problems) {
   const raw = process.env.OMB_RECALL_COOLDOWN_TURNS;
@@ -36762,6 +36829,14 @@ function parseConfig(raw) {
     }
     return value;
   };
+  const boolEnv = (key, fallback) => {
+    const raw2 = process.env[key];
+    if (raw2 === void 0 || raw2.trim().length === 0) return fallback;
+    if (raw2 === "1" || raw2 === "true") return true;
+    if (raw2 === "0" || raw2 === "false") return false;
+    problems.push(`${key} 必须是 0/1、true/false`);
+    return fallback;
+  };
   const numberValue = (key, fallback, min, max) => {
     const value = record2[key];
     if (value === void 0) return fallback;
@@ -36780,8 +36855,14 @@ function parseConfig(raw) {
     }
     return value;
   };
-  const databaseUrl = stringValue2("databaseUrl") ?? process.env.OMB_DATABASE_URL ?? DEFAULT_DATABASE_URL;
+  const databaseUrl = stringValue2("databaseUrl") ?? process.env.OMB_DATABASE_URL ?? "";
   const adminDatabaseUrl = stringValue2("adminDatabaseUrl") ?? process.env.OMB_ADMIN_DATABASE_URL;
+  if (databaseUrl.trim().length === 0) {
+    problems.push("databaseUrl 未配置：请设置 databaseUrl 或 OMB_DATABASE_URL；不再提供 omb:omb 默认连接");
+  } else {
+    const problem = databaseUrlProblem(databaseUrl);
+    if (problem !== void 0) problems.push(problem);
+  }
   const embeddingModelDir = stringValue2("embeddingModelDir") ?? process.env.OMB_EMBEDDING_MODEL;
   const managePostgres = boolValue("managePostgres", false);
   const postgresBinDir = stringValue2("postgresBinDir") ?? process.env.OMB_PG_BIN_DIR;
@@ -36813,7 +36894,13 @@ function parseConfig(raw) {
         20
       ),
       jobs: boolValue("jobs", true),
-      autoMigrate: boolValue("autoMigrate", true),
+      // 公开安装默认不自动执行 DDL：先由管理角色跑 v7:db:setup，或在明确信任的
+      // 开发库显式设 autoMigrate=true。误连到其它库时不会静默建 schema/表。
+      autoMigrate: boolValue("autoMigrate", false),
+      legacyPreferenceBoard: boolValue(
+        "legacyPreferenceBoard",
+        boolEnv("OMB_LEGACY_PREFERENCE_BOARD", false)
+      ),
       managePostgres,
       adoptExisting: boolValue("adoptExisting", false),
       timeZone,
@@ -36828,8 +36915,8 @@ function parseConfig(raw) {
 
 // packages/v7/src/adapters/postgres/migrate.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname3, join as join3, resolve as resolve2 } from "node:path";
+import { existsSync as existsSync3, readdirSync, readFileSync as readFileSync2 } from "node:fs";
+import { dirname as dirname3, join as join4, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import pg3 from "pg";
 
@@ -37035,13 +37122,13 @@ function createTrustPolicy(options = {}) {
 function resolveMigrationsDir() {
   const here = dirname3(fileURLToPath3(import.meta.url));
   const candidates = [
-    join3(here, "migrations"),
+    join4(here, "migrations"),
     resolve2(here, "../../../../packages/v7/src/adapters/postgres/migrations"),
     resolve2(here, "../../../packages/v7/src/adapters/postgres/migrations"),
     process.env.OMB_MIGRATIONS_DIR ?? ""
   ].filter((candidate) => candidate.length > 0);
   for (const candidate of candidates) {
-    if (existsSync2(candidate)) return candidate;
+    if (existsSync3(candidate)) return candidate;
   }
   return candidates[0];
 }
@@ -37060,7 +37147,6 @@ function withDatabase(connectionString, name) {
 }
 async function ensureDatabase(connectionString, adminConnectionString) {
   const target = databaseName(connectionString);
-  const adminUrl = adminConnectionString ?? process.env.OMB_ADMIN_DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/postgres";
   let exists = false;
   const probe = new pg3.Client({ connectionString, connectionTimeoutMillis: CONNECT_TIMEOUT_MS });
   try {
@@ -37073,6 +37159,12 @@ async function ensureDatabase(connectionString, adminConnectionString) {
   } finally {
     await probe.end().catch(() => {
     });
+  }
+  const adminUrl = adminConnectionString ?? process.env.OMB_ADMIN_DATABASE_URL;
+  if (adminUrl === void 0 || adminUrl.trim().length === 0) {
+    throw new Error(
+      "数据库不存在或缺少 vector/pg_trgm 扩展，且未配置 adminDatabaseUrl/OMB_ADMIN_DATABASE_URL；请用独立管理角色运行 pnpm v7:db:setup，或先由 DBA 建库并安装扩展"
+    );
   }
   const admin = new pg3.Client({ connectionString: adminUrl, connectionTimeoutMillis: CONNECT_TIMEOUT_MS });
   await admin.connect();
@@ -37118,7 +37210,7 @@ async function migrateDatabase(connectionString, adminConnectionString) {
     const known = new Map(applied.rows.map((row) => [row.name, row.checksum]));
     const pending = [];
     for (const name of files) {
-      const sql = readFileSync2(join3(MIGRATIONS_DIR, name), "utf8");
+      const sql = readFileSync2(join4(MIGRATIONS_DIR, name), "utf8");
       const checksum = createHash4("sha256").update(sql).digest("hex");
       const previous = known.get(name);
       if (previous !== void 0) {
@@ -38353,6 +38445,17 @@ var LazyInitializer = class {
     this.closed = true;
   }
   /**
+   * 等待当前 in-flight 初始化落地（成功、失败或取消都算落地）。
+   *
+   * 关闭插件时必须先等它结束，否则初始化后半段可能在 teardown 关闭连接池之后
+   * 才启动投影/队列/LISTEN，表现为“关闭后数据库又被拉起”或多套连接并存。
+   */
+  async whenIdle() {
+    const current = this.inflight;
+    if (current === void 0) return;
+    await current.then(() => void 0, () => void 0);
+  }
+  /**
    * 确保初始化完成。失败不会把状态永久钉死：调用方下一次仍可重试。
    * @param options.force - 绕过失败冷却（状态探针使用）。
    * @returns 初始化是否成功。
@@ -38584,13 +38687,16 @@ function createBoot(deps) {
     });
   }
   void startup.ensureReady();
+  let disposal;
   return {
     startup,
     requireReady,
     dispose() {
-      if (closing) return;
+      if (disposal !== void 0) return disposal;
       closing = true;
       startup.close();
+      disposal = startup.whenIdle();
+      return disposal;
     }
   };
 }
@@ -41933,7 +42039,7 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
     ];
   } else {
     if (boardOutcome !== void 0) fallbackReason = staleReason ?? fallbackReasonOf(boardOutcome);
-    const [memories, states, index] = await Promise.all([
+    const [memories, states2, index] = await Promise.all([
       legacy,
       projectKey === void 0 ? Promise.resolve(void 0) : engine.recall({
         query: "当前项目 进行中 阻塞中 等待中",
@@ -41952,8 +42058,8 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
       }).catch(() => void 0),
       legacyMode && stats !== void 0 ? stats().catch(() => void 0) : Promise.resolve(void 0)
     ]);
-    recalledStates = states;
-    const stateHits2 = visible((states?.hits ?? []).map((hit) => ({ ...hit, entityId: hit.entityId })));
+    recalledStates = states2;
+    const stateHits2 = visible((states2?.hits ?? []).map((hit) => ({ ...hit, entityId: hit.entityId })));
     const stateById = new Map(stateHits2.map((hit) => [hit.entityId, hit]));
     const selectedStates = selectCurrentTaskItems(
       stateHits2.map((hit) => ({
@@ -44883,9 +44989,20 @@ async function disposeOnce(options) {
   unregister("toolPreExecute", () => options.hooks.toolPreExecute?.());
   unregister("sessionDisposed", () => options.hooks.sessionDisposed?.());
   unregister("session", () => options.session.dispose());
-  unregister("boot", () => options.boot.dispose());
+  let bootDisposal;
+  unregister("boot", () => {
+    bootDisposal = Promise.resolve(options.boot.dispose());
+  });
   const budgets = options.budgets;
-  const phases = [
+  const phases = [];
+  if (bootDisposal !== void 0) {
+    phases.push({
+      name: "boot",
+      budgetMs: budgets?.bootMs ?? TEARDOWN_PHASE_BUDGET_MS.boot,
+      steps: [{ name: "boot.dispose", run: () => bootDisposal }]
+    });
+  }
+  phases.push(
     {
       name: "drain",
       budgetMs: budgets?.drainMs ?? TEARDOWN_PHASE_BUDGET_MS.drain,
@@ -44903,7 +45020,7 @@ async function disposeOnce(options) {
       budgetMs: budgets?.storeMs ?? TEARDOWN_PHASE_BUDGET_MS.store,
       steps: [{ name: "store.close", run: () => options.store.close() }]
     }
-  ];
+  );
   if (options.managedDb !== void 0) {
     phases.push({
       name: "lifecycle",
@@ -45586,9 +45703,78 @@ function createToolRuntime(deps) {
   };
 }
 
+// plugin/v7/instance.ts
+import { createHash as createHash10 } from "node:crypto";
+
+// packages/v7/src/version.ts
+var OMB_VERSION = "7.6.2";
+
+// plugin/v7/instance.ts
+var states = /* @__PURE__ */ new WeakMap();
+function keyOf(config2) {
+  const relevant = {
+    version: OMB_VERSION,
+    databaseUrl: config2.databaseUrl,
+    adminDatabaseUrl: config2.adminDatabaseUrl,
+    embeddingModelDir: config2.embeddingModelDir,
+    jobs: config2.jobs,
+    autoMigrate: config2.autoMigrate,
+    managePostgres: config2.managePostgres,
+    postgresBinDir: config2.postgresBinDir,
+    postgresDataDir: config2.postgresDataDir,
+    adoptExisting: config2.adoptExisting,
+    timeZone: config2.timeZone,
+    residentBudget: config2.residentBudget
+  };
+  return createHash10("sha256").update(JSON.stringify(relevant)).digest("hex");
+}
+function lease(state, entry) {
+  let disposal;
+  return {
+    dispose: () => {
+      if (disposal !== void 0) return disposal;
+      entry.refs = Math.max(0, entry.refs - 1);
+      if (entry.refs > 0) {
+        disposal = Promise.resolve();
+        return disposal;
+      }
+      entry.disposing ??= Promise.resolve().then(() => entry.dispose()).finally(() => {
+        if (state.current === entry) state.current = void 0;
+      });
+      disposal = entry.disposing;
+      return disposal;
+    }
+  };
+}
+function acquireOmbRuntime(ctx, config2, create) {
+  const state = states.get(ctx) ?? {};
+  states.set(ctx, state);
+  const key = keyOf(config2);
+  const current = state.current;
+  if (current !== void 0 && current.key === key && current.disposing === void 0) {
+    current.refs += 1;
+    return lease(state, current);
+  }
+  const entry = {
+    key,
+    refs: 1,
+    disposing: void 0,
+    dispose: create()
+  };
+  state.current = entry;
+  return lease(state, entry);
+}
+
 // plugin/v7/apply.ts
 function apply(ctx, rawConfig) {
   const parsed = parseConfig(rawConfig);
+  if (parsed.config.databaseUrl.trim().length === 0) {
+    throw new Error("OMB 数据库未配置：请在插件配置设置 databaseUrl，或设置 OMB_DATABASE_URL 后重启 DSH");
+  }
+  const runtime = acquireOmbRuntime(ctx, parsed.config, () => applyRuntime(ctx, parsed));
+  return runtime.dispose;
+}
+function applyRuntime(ctx, parsed) {
   const logger = createLogger(ctx);
   const supervisor = new Supervisor({ ctx, logger });
   for (const problem of parsed.problems) logger.warn(`配置问题：${problem}`);
@@ -45600,7 +45786,9 @@ function apply(ctx, rawConfig) {
     adoptExisting: config2.adoptExisting,
     ...config2.postgresLogPath !== void 0 ? { logPath: config2.postgresLogPath } : {}
   }) : void 0;
-  const store = new PostgresStore(config2.databaseUrl);
+  const store = new PostgresStore(config2.databaseUrl, {
+    legacyPreferenceBoard: config2.legacyPreferenceBoard
+  });
   const embedder = new OnnxEmbedder({ ...config2.embeddingModelDir !== void 0 ? { modelDir: config2.embeddingModelDir } : {} });
   const queue = new PgBossQueue({
     connectionString: config2.databaseUrl,

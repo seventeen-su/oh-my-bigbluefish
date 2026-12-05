@@ -1,11 +1,11 @@
 {
-  "generation": 91,
-  "outDir": "v7-g91",
+  "generation": 95,
+  "outDir": "v7-g95",
   "entry": "plugin/v7/index.ts",
   "artifact": "plugin/v7/index.js",
-  "bytes": 1736276,
-  "sha256": "3acf5c008e13d31e00560365e418921d63db9ebb50b8778fcb59921ce2b56899",
-  "version": "7.5.15",
+  "bytes": 1743307,
+  "sha256": "b4bae08c2cfbcd5565c3ea39c79c7c572fb88efb473ae14c2298706b1e5b0fb1",
+  "version": "7.6.2",
   "node": "v24.21.0",
-  "builtAt": "2026-12-05T09:28:39.675Z"
+  "builtAt": "2026-12-05T11:16:12.851Z"
 }

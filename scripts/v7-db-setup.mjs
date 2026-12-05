@@ -31,9 +31,9 @@ function resolveMigrations() {
 
 const MIGRATIONS = resolveMigrations()
 
-const url = process.env.OMB_DATABASE_URL
+const url = process.env.OMB_INSTALL_DATABASE_URL ?? process.env.OMB_DATABASE_URL
 if (url === undefined || url.trim().length === 0) {
-  console.error('缺少 OMB_DATABASE_URL：请显式提供数据库连接串；不再回退到公开的 omb:omb 默认连接。')
+  console.error('缺少 OMB_INSTALL_DATABASE_URL / OMB_DATABASE_URL：请显式提供迁移角色连接串；不再回退到公开的 omb:omb 默认连接。')
   process.exitCode = 2
   process.exit()
 }
@@ -112,6 +112,34 @@ function migrationFiles() {
     })
 }
 
+function quoteIdent(value) {
+  return `"${value.replaceAll('"', '""')}"`
+}
+
+/**
+ * 可选：把 OMB 表的最小 DML/序列权限授给运行角色。
+ *
+ * 迁移角色拥有 schema/表；运行角色不执行 DDL。安装器在 OMB_RUNTIME_ROLE 存在时
+ * 一次性补齐权限，避免用户再手写一串 grant。角色本身必须事先由管理角色创建。
+ */
+async function grantRuntimeRole(client) {
+  const runtimeRole = process.env.OMB_RUNTIME_ROLE?.trim()
+  if (runtimeRole === undefined || runtimeRole.length === 0) return
+  const found = await client.query('select 1 from pg_roles where rolname = $1', [runtimeRole])
+  if (found.rowCount === 0) {
+    throw new Error(`OMB_RUNTIME_ROLE=${runtimeRole} 不存在；请先用管理角色创建运行角色`)
+  }
+  const role = quoteIdent(runtimeRole)
+  await client.query(`grant usage on schema omb to ${role}`)
+  await client.query(`grant select, insert, update, delete on all tables in schema omb to ${role}`)
+  await client.query(`grant usage, select on all sequences in schema omb to ${role}`)
+  await client.query(`grant execute on all functions in schema omb to ${role}`)
+  await client.query(`alter default privileges in schema omb grant select, insert, update, delete on tables to ${role}`)
+  await client.query(`alter default privileges in schema omb grant usage, select on sequences to ${role}`)
+  await client.query(`alter default privileges in schema omb grant execute on functions to ${role}`)
+  console.log(`[v7:db] 已授予运行角色 ${runtimeRole} 的 omb DML/序列权限`)
+}
+
 async function migrate() {
   await ensureDatabase()
   const client = new pg.Client({ connectionString: url })
@@ -147,6 +175,7 @@ async function migrate() {
       await client.query(file.sql)
       await client.query('insert into omb.schema_migrations (name, checksum) values ($1, $2)', [file.name, file.checksum])
     }
+    await grantRuntimeRole(client)
     await client.query('commit')
     await client.query('select pg_advisory_unlock(hashtext($1))', ['omb-v7-migrations'])
 
