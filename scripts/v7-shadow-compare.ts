@@ -19,7 +19,7 @@
  *   pnpm v7:shadow                      # 默认 omb_v7_shadow_test，造夹具后完整比对
  *   pnpm v7:shadow --read-only          # 只比现有数据的两块看板，不写任何表
  *   pnpm v7:shadow --mode=boards|retrieval|all --json shadow.json --limit 100
- *   环境变量：OMB_SHADOW_DATABASE_URL / OMB_SHADOW_PROJECT_KEY
+ *   环境变量：OMB_SHADOW_DATABASE_URL / OMB_SHADOW_PROJECT_KEY / OMB_ADMIN_DATABASE_URL（建库/装扩展必需）
  *
  * 判定：全部一致 → exit 0；任一差异、或空库/未投影/查询数不足等无证据情形 → exit 1。
  */
@@ -1042,6 +1042,8 @@ export function formatHumanSummary(report: ShadowReport): string {
 
 export interface ShadowCompareOptions {
   readonly databaseUrl: string
+  /** 建库/装扩展用的管理连接；缺省由 CLI 从 `OMB_ADMIN_DATABASE_URL` 读取。 */
+  readonly adminDatabaseUrl?: string
   readonly projectKey?: string
   readonly mode?: ShadowMode
   readonly readOnly?: boolean
@@ -1095,7 +1097,7 @@ export async function runShadowCompare(options: ShadowCompareOptions): Promise<S
   if (disposable && !readOnly) {
     // 与 bench/测试同一道守卫：只有库名命中 test/bench 段才允许清库；生产库名在连接前已被拒绝。
     process.env.OMB_ALLOW_DESTRUCTIVE ??= '1'
-    await migrateDatabase(databaseUrl)
+    await migrateDatabase(databaseUrl, options.adminDatabaseUrl)
   }
 
   const target = openShadowTarget(databaseUrl)
@@ -1241,7 +1243,7 @@ function printHelp(): void {
 
 默认目标库：${DEFAULT_SHADOW_DATABASE_URL}（名称含 test 段，会建库/清库/造夹具/跑投影 worker）
 生产库名必须先传 --read-only（只比两块看板，不写任何表、不跑检索重放）
-环境变量：OMB_SHADOW_DATABASE_URL / OMB_SHADOW_PROJECT_KEY
+环境变量：OMB_SHADOW_DATABASE_URL / OMB_SHADOW_PROJECT_KEY / OMB_ADMIN_DATABASE_URL（建库/装扩展必需）
 
 退出码：0 = 全部一致；1 = 有差异，或空库/未投影/查询数不足等无证据情形。`)
 }
@@ -1253,9 +1255,11 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     return 0
   }
   const databaseUrl = process.env.OMB_SHADOW_DATABASE_URL ?? DEFAULT_SHADOW_DATABASE_URL
+  const adminDatabaseUrl = process.env.OMB_ADMIN_DATABASE_URL
   const projectKey = options.projectKey ?? process.env.OMB_SHADOW_PROJECT_KEY
   const report = await runShadowCompare({
     databaseUrl,
+    ...(adminDatabaseUrl === undefined ? {} : { adminDatabaseUrl }),
     readOnly: options.readOnly,
     mode: options.mode,
     ...(projectKey === undefined ? {} : { projectKey }),

@@ -52,6 +52,11 @@ export function apply(ctx: HostContextLike, rawConfig?: unknown): () => Promise<
   const supervisor = new Supervisor({ ctx, logger })
   for (const problem of parsed.problems) logger.warn(`配置问题：${problem}`)
   const config = parsed.config
+  // 配置缺失是部署错误，不是数据库暂时不可用：不要带着空 DSN 构造 pg.Pool
+  // （空连接串会被 node-postgres 当作本机默认连接）。让宿主明确显示插件失败。
+  if (config.databaseUrl.trim().length === 0) {
+    throw new Error('OMB 数据库未配置：请在插件配置设置 databaseUrl，或设置 OMB_DATABASE_URL 后重启 DSH')
+  }
   const clock: Clock = { now: () => new Date(), iso: () => new Date().toISOString() }
   // 受管 PostgreSQL 走进程级池：同一 dataDir 在热重载/组件开关重叠时只有一个生命周期，
   // 最后一个引用释放才停；旧代迟到的 ensureStarted 由 handle 拒绝。

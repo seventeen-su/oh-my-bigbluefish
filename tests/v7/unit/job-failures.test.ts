@@ -25,7 +25,7 @@ function queueWithFakeBoss(
   options: { retryLimit?: number; failureLog?: JobFailureLog } = {},
 ): { queue: PgBossQueue; boss: FakeBoss } {
   const queue = new PgBossQueue({
-    connectionString: 'postgres://omb:omb@127.0.0.1:5432/omb',
+    connectionString: 'postgres://omb:omb@127.0.0.1:5432/omb_v7_test_unit',
     ...(options.failureLog !== undefined ? { failureLog: options.failureLog } : {}),
     logger: {
       debug: () => {},

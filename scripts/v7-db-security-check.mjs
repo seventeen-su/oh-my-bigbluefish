@@ -20,9 +20,11 @@ const HELP = `OMB v7 数据库连接安全检查（单次、只读）
 
 用法：
   node scripts/v7-db-security-check.mjs --url <postgres-url> [选项]
+  node scripts/v7-db-security-check.mjs --url-env OMB_DATABASE_URL [选项]
 
 选项：
-  --url <dsn>      要检查的连接串（必填；不读环境变量，也不回落到任何默认库）。
+  --url <dsn>      要检查的连接串（与 --url-env 二选一；不读环境变量自动回落）。
+  --url-env <name> 从环境变量读取连接串（推荐；避免口令进入 shell 历史与进程参数）。
   --json           以 JSON 输出结果（同样不含口令）。
   --allow-remote   允许检查非 loopback 地址；默认拒绝，避免误连生产。
   --strict         把 WARN 也视为失败（退出码 1）。
@@ -45,7 +47,7 @@ const HELP = `OMB v7 数据库连接安全检查（单次、只读）
 `
 
 function parseArgs(argv) {
-  const options = { url: undefined, json: false, allowRemote: false, strict: false, help: false }
+  const options = { url: undefined, urlEnv: undefined, json: false, allowRemote: false, strict: false, help: false }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--help' || arg === '-h') options.help = true
@@ -56,6 +58,13 @@ function parseArgs(argv) {
       const value = argv[index + 1]
       if (value === undefined || value.startsWith('--')) throw new Error('--url 需要一个连接串')
       options.url = value
+      index += 1
+    } else if (arg === '--url-env') {
+      const value = argv[index + 1]
+      if (value === undefined || value.startsWith('--') || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) {
+        throw new Error('--url-env 需要一个环境变量名')
+      }
+      options.urlEnv = value
       index += 1
     } else throw new Error(`未知参数：${arg}`)
   }
@@ -336,9 +345,20 @@ async function main() {
     return
   }
 
-  const connectionString = options.url
+  if (options.url !== undefined && options.urlEnv !== undefined) {
+    console.error('--url 与 --url-env 只能二选一。')
+    process.exitCode = 2
+    return
+  }
+  const connectionString = options.urlEnv === undefined
+    ? options.url
+    : process.env[options.urlEnv]
   if (connectionString === undefined || connectionString.length === 0) {
-    console.error('缺少连接串：必须用 --url 显式指定；本脚本不读环境变量，也不连接默认库。')
+    console.error(
+      options.urlEnv === undefined
+        ? '缺少连接串：用 --url 显式指定，或用 --url-env <name> 从环境变量读取。'
+        : `环境变量 ${options.urlEnv} 为空或未设置。`,
+    )
     process.exitCode = 2
     return
   }

@@ -5,7 +5,7 @@ describe('PgBossQueue error boundary', () => {
   it('consumes pg-boss error events instead of letting EventEmitter throw', () => {
     const logged: string[] = []
     const queue = new PgBossQueue({
-      connectionString: 'postgres://omb:omb@127.0.0.1:5432/omb',
+      connectionString: 'postgres://omb:omb@127.0.0.1:5432/omb_v7_test_unit',
       logger: {
         debug: () => {},
         info: () => {},

@@ -7,6 +7,8 @@ dist/
 # 运行时数据与日志
 .omb/
 *.log
+*.dump
+*.sql.gz
 .omb-heartbeat.jsonl
 test-results/
 

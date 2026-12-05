@@ -10,6 +10,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..')
 describe('v7 plugin config', () => {
   it('给定 urlAllowlist 当解析配置则保留 allowlist 与私网开关', () => {
     const parsed = parseConfig({
+      databaseUrl: 'postgres://omb_runtime:secret@127.0.0.1:5432/omb_v7_test',
       urlAllowlist: ['https://example.com/docs'],
       urlAllowPrivateAddresses: true,
       urlTimeoutMs: 1234,
@@ -28,12 +29,27 @@ describe('v7 plugin config', () => {
     expect(parsed.config.urlAllowlist).toEqual([])
   })
 
-  it('给定空配置当解析配置则 url 默认关闭', () => {
+  it('给定空配置当解析配置则 url 默认关闭，但数据库连接必须显式配置', () => {
     const parsed = parseConfig({})
     expect(parsed.config.urlAllowlist).toEqual([])
     expect(parsed.config.urlAllowPrivateAddresses).toBe(false)
+    expect(parsed.config.databaseUrl).toBe('')
+    expect(parsed.problems.some(problem => problem.includes('databaseUrl 未配置'))).toBe(true)
     // 时区永远落到一个显式 IANA 名称上（配置 > 宿主 > UTC），检索模块不需要自己猜。
     expect(isValidTimeZone(parsed.config.timeZone)).toBe(true)
+  })
+
+  it('给定非 loopback 仍用公开 omb:omb 当解析配置则报错，不允许静默连生产', () => {
+    const parsed = parseConfig({ databaseUrl: 'postgres://omb:omb@db.example.com:5432/omb' })
+    expect(parsed.problems.some(problem => problem.includes('禁止使用公开的 omb:omb'))).toBe(true)
+  })
+
+  it('给定显式 loopback 连接当解析配置则保留，不再需要内置默认值', () => {
+    const parsed = parseConfig({ databaseUrl: 'postgres://omb_runtime:secret@127.0.0.1:5432/omb' })
+    expect(parsed.config.databaseUrl).toBe('postgres://omb_runtime:secret@127.0.0.1:5432/omb')
+    expect(parsed.problems.some(problem => problem.includes('databaseUrl'))).toBe(false)
+    // 公开安装默认不自动执行 DDL。
+    expect(parsed.config.autoMigrate).toBe(false)
   })
 
   it('给定时区配置当解析配置则保留 IANA 名称，非法值报问题并回落到宿主时区', () => {

@@ -112,7 +112,7 @@ function reportDiagnostics(samples: ReadonlyMap<string, number[]>): void {
 }
 
 async function seed(): Promise<void> {
-  await migrateDatabase(URL)
+  await migrateDatabase(URL, process.env.OMB_ADMIN_DATABASE_URL)
   if (!REUSE) {
     await truncateAll(URL)
     const db = new PostgresDb({ connectionString: URL, statementTimeoutMs: 600_000, max: 2 })

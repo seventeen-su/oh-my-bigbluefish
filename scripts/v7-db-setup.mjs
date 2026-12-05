@@ -6,19 +6,46 @@
  * 迁移在单事务里执行；并发进程用 advisory lock 串行化。
  */
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const MIGRATIONS = join(ROOT, 'packages/v7/src/adapters/postgres/migrations')
-const DEFAULT_URL = 'postgres://omb:omb@127.0.0.1:5432/omb'
 
-const url = process.env.OMB_DATABASE_URL ?? DEFAULT_URL
+/** 源码仓库用 packages/...；安装包用 lib-gen 里随包的 migrations。 */
+function resolveMigrations() {
+  const source = join(ROOT, 'packages/v7/src/adapters/postgres/migrations')
+  if (existsSync(source)) return source
+  const generations = existsSync(join(ROOT, 'lib-gen'))
+    ? readdirSync(join(ROOT, 'lib-gen'))
+      .filter(name => /^v7-g\d+$/.test(name))
+      .sort((left, right) => Number(right.slice(4)) - Number(left.slice(4)))
+    : []
+  for (const generation of generations) {
+    const candidate = join(ROOT, 'lib-gen', generation, 'plugin/v7/migrations')
+    if (existsSync(candidate)) return candidate
+  }
+  throw new Error('找不到数据库迁移目录：请从源码仓库运行，或确认包内 lib-gen 已包含 migrations')
+}
+
+const MIGRATIONS = resolveMigrations()
+
+const url = process.env.OMB_DATABASE_URL
+if (url === undefined || url.trim().length === 0) {
+  console.error('缺少 OMB_DATABASE_URL：请显式提供数据库连接串；不再回退到公开的 omb:omb 默认连接。')
+  process.exitCode = 2
+  process.exit()
+}
 const parsed = new URL(url)
 const database = decodeURIComponent(parsed.pathname.replace(/^\//, ''))
 if (!database) throw new Error('OMB_DATABASE_URL 缺少数据库名')
+
+/** 只输出 user@host:port/db，绝不把口令写进 stdout/CI 日志。 */
+function maskTarget(target) {
+  const user = target.username.length === 0 ? '' : `${encodeURIComponent(decodeURIComponent(target.username))}@`
+  return `postgres://${user}${target.host}/${target.pathname.replace(/^\//, '')}`
+}
 
 // 默认 omb:omb 只是本机 loopback 开发配置。这里不阻止初始化（本地开发仍要能跑），
 // 但把生产风险直接打印出来；真正阻断由 v7-db-security-check 的 FAIL/WARN 与部署清单负责。
@@ -43,7 +70,13 @@ async function ensureDatabase() {
     await client.end().catch(() => {})
   }
 
-  const adminConnection = process.env.OMB_ADMIN_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:5432/postgres'
+  const adminConnection = process.env.OMB_ADMIN_DATABASE_URL
+  if (adminConnection === undefined || adminConnection.trim().length === 0) {
+    throw new Error(
+      '数据库不存在或缺少 vector/pg_trgm 扩展，且未配置 OMB_ADMIN_DATABASE_URL；'
+      + '请用独立管理角色执行初始化，不要用插件运行角色自动建库',
+    )
+  }
   const admin = new pg.Client({ connectionString: adminConnection })
   await admin.connect()
   try {
@@ -124,7 +157,7 @@ async function migrate() {
       select table_name from information_schema.tables
       where table_schema = 'omb' and table_type = 'BASE TABLE' order by table_name
     `)
-    console.log(`[v7:db] ${url}`)
+    console.log(`[v7:db] ${maskTarget(parsed)}`)
     console.log(`[v7:db] 已应用 ${pending.length} 个迁移；总计 ${files.length} 个`)
     console.log(`[v7:db] extensions: ${exts.rows.map(row => `${row.extname}@${row.extversion}`).join(', ')}`)
     console.log(`[v7:db] tables: ${tables.rows.map(row => row.table_name).join(', ')}`)

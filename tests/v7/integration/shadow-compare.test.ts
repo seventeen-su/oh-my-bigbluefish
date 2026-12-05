@@ -45,6 +45,9 @@ const DATABASE_URL = process.env.OMB_SHADOW_TEST_DATABASE_URL
 // 正常迁移演进误报成失败；这里让 E2E 真正拥有自己的库，而不是依赖上一次残留。
 const E2E_DATABASE_URL = process.env.OMB_SHADOW_E2E_DATABASE_URL
   ?? `postgres://omb:omb@127.0.0.1:5432/omb_v7_test_shadow_e2e_${randomUUID().replaceAll('-', '').slice(0, 12)}`
+/** 仅测试夹具：E2E 建一次性库需要管理连接；插件生产路径不再有该默认。 */
+const ADMIN_DATABASE_URL = process.env.OMB_ADMIN_DATABASE_URL
+  ?? 'postgres://postgres@127.0.0.1:5432/postgres'
 const PROJECT_KEY = DEFAULT_SHADOW_PROJECT_KEY
 
 // 两个库名都含 test 段（可抛弃）；显式声明破坏性用途，生产库名即使有 flag 也会被拒。
@@ -554,6 +557,7 @@ describe('shadow compare 端到端（独立可抛弃库）', () => {
     try {
       const report = await runShadowCompare({
         databaseUrl: E2E_DATABASE_URL,
+        adminDatabaseUrl: ADMIN_DATABASE_URL,
         projectKey: PROJECT_KEY,
         jsonPath,
       })
@@ -586,8 +590,8 @@ describe('shadow compare 端到端（独立可抛弃库）', () => {
   })
 
   it('给定只读模式当运行则两块看板仍比对一致、检索重放明确跳过且不写业务表', async () => {
-    await runShadowCompare({ databaseUrl: E2E_DATABASE_URL, projectKey: PROJECT_KEY })
-    await migrateDatabase(E2E_DATABASE_URL)
+    await runShadowCompare({ databaseUrl: E2E_DATABASE_URL, adminDatabaseUrl: ADMIN_DATABASE_URL, projectKey: PROJECT_KEY })
+    await migrateDatabase(E2E_DATABASE_URL, ADMIN_DATABASE_URL)
     const counter = new PostgresDb({ connectionString: E2E_DATABASE_URL, max: 1 })
     const countRows = async (): Promise<Record<string, number>> => {
       const result = await counter.query<Record<string, number>>(
@@ -607,6 +611,7 @@ describe('shadow compare 端到端（独立可抛弃库）', () => {
 
       const report = await runShadowCompare({
         databaseUrl: E2E_DATABASE_URL,
+        adminDatabaseUrl: ADMIN_DATABASE_URL,
         projectKey: PROJECT_KEY,
         readOnly: true,
       })

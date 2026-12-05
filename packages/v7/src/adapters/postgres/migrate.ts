@@ -50,7 +50,6 @@ function withDatabase(connectionString: string, name: string): string {
 
 export async function ensureDatabase(connectionString: string, adminConnectionString?: string): Promise<void> {
   const target = databaseName(connectionString)
-  const adminUrl = adminConnectionString ?? process.env.OMB_ADMIN_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:5432/postgres'
   let exists = false
   const probe = new pg.Client({ connectionString, connectionTimeoutMillis: CONNECT_TIMEOUT_MS })
   try {
@@ -62,6 +61,16 @@ export async function ensureDatabase(connectionString: string, adminConnectionSt
     if ((error as { code?: string }).code !== '3D000') throw error
   } finally {
     await probe.end().catch(() => {})
+  }
+
+  // 只有目标库不存在或缺扩展时才需要管理连接；已有可用库的普通启动不应要求
+  // adminDatabaseUrl。缺管理连接时给可执行提示，不静默回退 postgres 超管。
+  const adminUrl = adminConnectionString ?? process.env.OMB_ADMIN_DATABASE_URL
+  if (adminUrl === undefined || adminUrl.trim().length === 0) {
+    throw new Error(
+      '数据库不存在或缺少 vector/pg_trgm 扩展，且未配置 adminDatabaseUrl/OMB_ADMIN_DATABASE_URL；'
+      + '请用独立管理角色运行 pnpm v7:db:setup，或先由 DBA 建库并安装扩展',
+    )
   }
 
   const admin = new pg.Client({ connectionString: adminUrl, connectionTimeoutMillis: CONNECT_TIMEOUT_MS })

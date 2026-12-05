@@ -44,7 +44,34 @@ export interface ParsedV7Config {
   readonly problems: readonly string[]
 }
 
-const DEFAULT_DATABASE_URL = 'postgres://omb:omb@127.0.0.1:5432/omb'
+/**
+ * 数据库连接必须显式配置。此前内置 `postgres://omb:omb@127.0.0.1:5432/omb`
+ * 会让公开安装的用户在未配置时静默连到公开口令；现在缺配置直接报问题，
+ * 不构造任何数据库连接。
+ */
+function databaseUrlProblem(connectionString: string): string | undefined {
+  let parsed: URL
+  try {
+    parsed = new URL(connectionString)
+  } catch {
+    return 'databaseUrl 不是合法的 URL'
+  }
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    return 'databaseUrl 必须是 postgres:// 或 postgresql:// 连接串'
+  }
+  if (parsed.pathname.replace(/^\//, '').trim().length === 0) {
+    return 'databaseUrl 缺少数据库名'
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  const loopback = host === '127.0.0.1' || host === '::1' || host === 'localhost'
+  if (!loopback && parsed.username === 'omb' && parsed.password === 'omb') {
+    return '非 loopback 数据库禁止使用公开的 omb:omb 默认凭据'
+  }
+  if (!loopback && parsed.password.length === 0) {
+    return '非 loopback 数据库必须显式配置口令'
+  }
+  return undefined
+}
 
 /** 记录会话冷却默认轮数；与 021 的窗口语义配套（turn 1 写入 → turn 4 解冻）。 */
 export const DEFAULT_RECALL_COOLDOWN_TURNS = 3
@@ -113,8 +140,14 @@ export function parseConfig(raw: unknown): ParsedV7Config {
     }
     return value
   }
-  const databaseUrl = stringValue('databaseUrl') ?? process.env.OMB_DATABASE_URL ?? DEFAULT_DATABASE_URL
+  const databaseUrl = stringValue('databaseUrl') ?? process.env.OMB_DATABASE_URL ?? ''
   const adminDatabaseUrl = stringValue('adminDatabaseUrl') ?? process.env.OMB_ADMIN_DATABASE_URL
+  if (databaseUrl.trim().length === 0) {
+    problems.push('databaseUrl 未配置：请设置 databaseUrl 或 OMB_DATABASE_URL；不再提供 omb:omb 默认连接')
+  } else {
+    const problem = databaseUrlProblem(databaseUrl)
+    if (problem !== undefined) problems.push(problem)
+  }
   const embeddingModelDir = stringValue('embeddingModelDir') ?? process.env.OMB_EMBEDDING_MODEL
   const managePostgres = boolValue('managePostgres', false)
   const postgresBinDir = stringValue('postgresBinDir') ?? process.env.OMB_PG_BIN_DIR
@@ -146,7 +179,9 @@ export function parseConfig(raw: unknown): ParsedV7Config {
         20,
       ),
       jobs: boolValue('jobs', true),
-      autoMigrate: boolValue('autoMigrate', true),
+      // 公开安装默认不自动执行 DDL：先由管理角色跑 v7:db:setup，或在明确信任的
+      // 开发库显式设 autoMigrate=true。误连到其它库时不会静默建 schema/表。
+      autoMigrate: boolValue('autoMigrate', false),
       managePostgres,
       adoptExisting: boolValue('adoptExisting', false),
       timeZone,

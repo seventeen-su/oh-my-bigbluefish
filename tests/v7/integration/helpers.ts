@@ -6,6 +6,8 @@ import type { WriteEntityInput } from '../../../packages/v7/src/domain/entity.js
 import type { DerivedWrite } from '../../../packages/v7/src/ports/store.js'
 
 export const TEST_DATABASE_URL = process.env.OMB_TEST_DATABASE_URL ?? 'postgres://omb:omb@127.0.0.1:5432/omb_v7_test'
+/** 仅测试夹具：创建一次性测试库/扩展需要管理连接；生产插件不再有该默认。 */
+const TEST_ADMIN_DATABASE_URL = process.env.OMB_ADMIN_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:5432/postgres'
 
 // 显式声明破坏性用途：只有库名命中 test/bench 段才设置；生产库名拿不到这个 flag，
 // truncateAll 依旧在连接前拒绝（ADR-0010 三道门，只能收紧不能放宽）。
@@ -15,7 +17,7 @@ if (testDatabaseName !== undefined && isDisposableDatabaseName(testDatabaseName)
 }
 
 export async function prepareDatabase(): Promise<void> {
-  await migrateDatabase(TEST_DATABASE_URL)
+  await migrateDatabase(TEST_DATABASE_URL, TEST_ADMIN_DATABASE_URL)
   await truncateAll(TEST_DATABASE_URL)
 }
 
