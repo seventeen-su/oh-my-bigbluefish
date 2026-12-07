@@ -1,6 +1,6 @@
 # AGENTS.md
 
-维护者与 AI agent 的操作约束。当前版本 **7.6.2**；架构见 `docs/ARCHITECTURE.md`，开发流程见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
+维护者与 AI agent 的操作约束。当前版本 **7.6.5**；架构见 `docs/ARCHITECTURE.md`，开发流程见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
 
 ## 命令
 
@@ -48,7 +48,7 @@ domain <- ports <- app/retrieval/recall/jobs <- adapters <- plugin/v7
 15. Cordis 组合根必须把显式 `timeZone` 传给 `createRetrievalConfig`；检索层不读本地时区。
 16. pgvector <0.8 不得用 `hnsw.iterative_scan`，降级 exact scan 并在迁移/启动/`omb_status` 显示。
 17. 动态文件读取默认注入 `fs.realpath`；组合根漏传也必须检查符号链接逃逸。
-18. T0 画像只读显式画像链：`kind=chain`、`attrs.chainRole=profile`、`profileOwner=user|workspace`、`profileKey`（用户 `default`；工作区 `workspaceId`）；用户链 `scope=global`、工作区链 `scope=project`，允许空链。T0 只注入绑定当前用户/工作区的链摘要、直接成员索引与 Sheet 预览，不注入成员正文；禁止标签画像/看板旁路与后台提取合并。画像链成员（含嵌套，深度 8）不参与自动遗忘。偏好用普通 memory `tags=["偏好"]`，跨项目读取，不按 scope 或 `appliesTo` 硬隔离；项目事实/决定不进 T0。T0 直读画像/偏好有独立 250ms 预算，超时由服务端取消。
+18. T0 画像只读显式画像链：`kind=chain`、`attrs.chainRole=profile`、`profileOwner=user|workspace`、`profileKey`（用户 `default`；工作区 `workspaceId`）；用户链 `scope=global`、工作区链 `scope=project`，允许空链。T0 只注入绑定当前用户/工作区的链摘要、直接成员索引与 Sheet 预览，不注入成员正文；禁止标签画像/看板旁路与后台提取合并。画像链成员（含嵌套，深度 8）不参与自动遗忘。工作区画像只放跨会话稳定约定，任务明细写普通 memory；偏好用普通 memory `tags=["偏好"]`，可从行为提炼但正文必须保留证据；读取兼容 `tags`/`tag`/`标签`。项目事实/决定不进 T0。T0 直读画像/偏好有独立 250ms 预算，超时由服务端取消。
 19. T2 手动召回先过绝对证据门（全文/锚点/连续单字，或向量 ≥0.60；向量 0.52–0.60 需同时有词法通道；结构通道只认显式 status/time），再按 0.55×最高分过滤；全部过滤返回 `weak-relevance` 与“无强相关记忆”，T1 空结果不注入。
 20. 生产数据库、profile 和真实用户会话不得用于实验。
 21. 链嵌套只用 `group`/`chain_member`，允许链嵌链、多父与环，遍历必须 visited + 深度上限（8）；动态 `reference` 仍是计算依赖，解析栈必须检测环并限制深度（8），两类关系不得混用。嵌套成员变更写 `origin='nest'` 依赖边，与 reference/link 共用同写事务失效与事件刷新。
@@ -63,4 +63,4 @@ domain <- ports <- app/retrieval/recall/jobs <- adapters <- plugin/v7
 - 提交信息 `type: subject`，空行后编号正文；正文必须真实换行，不能出现字面量 `\n`。
 - 作者/提交者：`苏拾柒 <seventeen_su@proton.me>`；维护者可直接 push `main`，第三方走 PR + Merge commit。
 - 发布用 annotated tag + GitHub Release，首行标注当前 DSH 适配版本。
-- 发布闸门：`typecheck`/`lint`/`test`/`test:pg`/`build` 全过；7.6.2 基线 90 文件/1088 unit、47 文件/492 PG、`g95`/1,743,307 bytes。没跑的检查写“未验证”。
+- 发布闸门：`typecheck`/`lint`/`test`/`test:pg`/`build` 全过；7.6.5 基线 91 文件/1093 unit、48 文件/499 PG、`g103`/1,821,920 bytes。没跑的检查写“未验证”。

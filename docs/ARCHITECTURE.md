@@ -76,7 +76,7 @@ T1 自动召回另有一道严格多切面门：项目名/项目路径先剔除�
 
 召回层：
 
-- **T0**：绑定当前用户的画像链、绑定当前工作区的画像链、跨项目偏好索引与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有画像/偏好/状态内容时整段为空（不注入只有 header 的空壳），也不再注入库索引/固定工具提示。画像不新增实体 kind，而是显式 `chain`：`attrs.chainRole=profile`、`profileOwner=user|workspace`、`profileKey`（用户 `default`，工作区为 `workspaceId`）；用户链 `scope=global`，工作区链 `scope=project`，允许初始空链。冷启动没有自动建链/自动填成员：模型先建链再写成员；空链不产生画像段。T0 只注入链摘要、直接成员索引与 Sheet 预览，成员正文留给 T1/T2；画像链及成员没有被额外排除在 T1/T2 之外，仍按普通召回路径命中，展开可能带入同链兄弟。其它工作区的画像链不被 T0 绑定注入，但仍可跨项目召回。`025_chain_nesting.sql` 为 `(profileOwner, profileKey)` 建唯一部分索引，同一 binding 只保留一条当前链。偏好仍是普通 `memory` + `tags=["偏好"]`，跨项目读取，不按 scope/`appliesTo` 硬隔离；T0 只取少量按 pinned/salience/updated 排序的索引，不按新近度/使用度自动淘汰，旧偏好靠 supersede/archive 管理；详情由强相关召回提供。`userId` 当前固定为 `default`，是单用户宿主限制；多用户宿主不能靠这个键隔离。状态看板的 `taskId` 来自 `attrs.taskId`（其次 `attrs.goalId`）：`state_board` 表本身没有该列（008 迁移已发布，不改），读查询从同事务派生的 `entity_view.attrs` 取，写模型回退从 `attribute` 现读；宿主 `team:<id>`/`goal:<id>` 与属性里的裸 id 按同一任务匹配，不同前缀不混同。属性里没有任务键的行无法证明归属，显式任务过滤下退化为“最近状态窗口”（7 天），不会伪造任务匹配。`residentProfiles` / `residentPreferences` 有独立的 250ms 直读预算（事务级 `statement_timeout`），超时立即回退，不把首次注入拖到外层 T0 总超时。
+- **T0**：绑定当前用户的画像链、绑定当前工作区的画像链、跨项目偏好索引与**当前项目/当前任务**的最近状态，经 `systemPrompt.context` 注入；条数按预算推导，按任务键或最近活跃状态排除其它任务的旧状态，保留逐实体 receipt；没有画像/偏好/状态内容时整段为空（不注入只有 header 的空壳），也不再注入库索引/固定工具提示。画像不新增实体 kind，而是显式 `chain`：`attrs.chainRole=profile`、`profileOwner=user|workspace`、`profileKey`（用户 `default`，工作区为 `workspaceId`）；用户链 `scope=global`，工作区链 `scope=project`，允许初始空链。冷启动没有自动建链/自动填成员：模型先建链再写成员；空链不产生画像段。T0 只注入链摘要、直接成员索引与 Sheet 预览，成员正文留给 T1/T2；画像链及成员没有被额外排除在 T1/T2 之外，仍按普通召回路径命中，展开可能带入同链兄弟。其它工作区的画像链不被 T0 绑定注入，但仍可跨项目召回。`025_chain_nesting.sql` 为 `(profileOwner, profileKey)` 建唯一部分索引，同一 binding 只保留一条当前链。偏好仍是普通 `memory` + `tags=["偏好"]`，跨项目读取，不按 scope/`appliesTo` 硬隔离；T0 只取少量按 pinned/salience 排序的索引，同显著度时优先标签更具体的条目，再按 updated 排序，不按新近度/使用度自动淘汰，旧偏好靠 supersede/archive 管理；详情由强相关召回提供。`userId` 当前固定为 `default`，是单用户宿主限制；多用户宿主不能靠这个键隔离。状态看板的 `taskId` 来自 `attrs.taskId`（其次 `attrs.goalId`）：`state_board` 表本身没有该列（008 迁移已发布，不改），读查询从同事务派生的 `entity_view.attrs` 取，写模型回退从 `attribute` 现读；宿主 `team:<id>`/`goal:<id>` 与属性里的裸 id 按同一任务匹配，不同前缀不混同。属性里没有任务键的行无法证明归属，显式任务过滤下退化为“最近状态窗口”（7 天），不会伪造任务匹配。`residentProfiles` / `residentPreferences` 有独立的 250ms 直读预算（事务级 `statement_timeout`），超时立即回退，不把首次注入拖到外层 T0 总超时。
 - **T1**：用户消息、工具结果、错误和路径等事件触发；内容窗口在 90 步/7 轮内去重；绝对相关性不达标时返回空，不注入 header/空壳。
 - **T2**：`omb_recall` 主动检索。
 
@@ -126,6 +126,14 @@ Evidence 账本独立记录来源类型、来源 ID、内容哈希、置信度�
 - 工具参数里的 `userConfirmed`/`assertedBy` 是不可信内容：只有服务端派生的 `origin=user` 才产生 user 证据；这两个属性不能单独触发线索晋升。
 - 审计哈希链是 tamper-evident，不是不可篡改；没有外部锚点时无法发现链尾删除。`outbox-replay` 审计与后台最终失败/恢复审计都已加入链。
 
+## 可移植快照
+
+`packages/v7/src/transfer/` 定义 `omb-portable` 格式。导出只读 `entity/attribute/link/chain_member/evidence/embedding/dynamic_dependency/schema_migrations/project_identity` 中属于知识本体的部分；`entity_view` 在导入时由属性重建（`search_tsv` 是生成列，不能直接写），会话表、审计、看板、outbox、timer、workflow 与 artifact 不导出。项目身份只作为映射证据，不写入目标 `project_identity`；导出把路径型 projectId 归一为 `path:<hash>` + `pathSuffixHash`，把本机路径从 projectId/legacyKeys 中移除，证据的 source_id/subject_key 只保留哈希。
+
+导入先做 dry-run：校验格式版本、迁移名与 checksum、项目匹配、实体/链接/证据计数。确认后在一个事务内执行，顺序为 entity（state 先于 state_version）→ attribute → entity_view/trigger/reference → link → chain_member → evidence → embedding → dependency → state_board；只 INSERT 与 `ON CONFLICT DO NOTHING`，不 UPDATE/DELETE 目标已有行。目标已有同 ID 但内容不同的实体分配新 ID，并在同一计划里重映射 `group`、链接两端、证据、动态引用、`supersededBy`、`versionOf` 与依赖；memory 的 `content_key` 按目标 scope 重算。目标已有同 profile binding 的画像链时跳过源链，避免与部分唯一索引冲突。导入前由路由把当前库导出到备份目录；事务失败整体回滚。导入证据统一降级为 `tool` + `unverified`，并按目标实体归并主题，避免把源环境的 user/verification 结论当成目标环境的信任。
+
+Web 插件页的 `plugins.bundle.config` 注册浏览器半侧，按钮走同源 `/omb/transfer/export|import` 精确路由；路由只在 `webServer` 服务就绪后注册，且要求同源 + 已认证 owner（不锁 loopback，以适配动态 IP/反向代理/异地页面）。没有 `webServer` 的 headless/desktop 宿主只保留 CLI/核心能力，不注册路由。
+
 ## 构建与发布
 
 ```text
@@ -136,9 +144,9 @@ pnpm v7:test:pg
 pnpm v7:build
 ```
 
-构建产物在 `lib-gen/v7-g<N>/plugin/v7/index.js`；`version-manifest.json` 是版本单一真源。发布使用 annotated tag 和 GitHub Release，Release 首行标注当前 DSH 适配版本。
+构建产物在 `lib-gen/v7-g<N>/plugin/v7/index.js` 与 `lib-gen/v7-g<N>/client.js`；`version-manifest.json` 是版本单一真源。发布使用 annotated tag 和 GitHub Release，Release 首行标注当前 DSH 适配版本。
 
-`pnpm v7:deploy --apply` 在复制完成后再读 profile 内的 `package.json`、`version-manifest.json` 与 `exports["./v7"]`，必须与本次构建的版本/代际一致且 bundle 存在，否则命令失败并列出期望值与实际值；不能只靠 smoke import（旧 bundle 也能 import 成功）。dry-run 仍会校验构建源自身的 package/version-manifest 一致性。
+`pnpm v7:deploy --apply` 在复制完成后再读 profile 内的 `package.json`、`version-manifest.json`、`exports["./v7"]` 与 `exports["./client"]`，必须与本次构建的版本/代际一致且两个 bundle 都存在，否则命令失败并列出期望值与实际值；不能只靠 smoke import（旧 bundle 也能 import 成功）。dry-run 仍会校验构建源自身的 package/version-manifest 一致性。
 
 数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–027（没有 018；编号跳过是历史事实，不是缺文件）。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。pgvector 0.8 是 `hnsw.iterative_scan` 的下限；低版本不阻断启动，向量通道改为 exact scan，`omb_status` 显示 `vectorMode=exact`。
 

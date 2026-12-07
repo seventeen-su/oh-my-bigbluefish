@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.6.2 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.6.5 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -2028,12 +2028,12 @@ function contextError(error62, action) {
   return internal(`${action}：${error62 instanceof Error ? error62.message : String(error62)}`);
 }
 function hashText(text2) {
-  let hash3 = 2166136261;
+  let hash4 = 2166136261;
   for (let index = 0; index < text2.length; index += 1) {
-    hash3 ^= text2.charCodeAt(index);
-    hash3 = Math.imul(hash3, 16777619) >>> 0;
+    hash4 ^= text2.charCodeAt(index);
+    hash4 = Math.imul(hash4, 16777619) >>> 0;
   }
-  return hash3.toString(16).padStart(8, "0");
+  return hash4.toString(16).padStart(8, "0");
 }
 function specKey(spec) {
   switch (spec.kind) {
@@ -6148,7 +6148,7 @@ var REGISTERED_PROJECTIONS = [
 ];
 var BOARD_STATUSES = ["in_progress", "blocked", "waiting"];
 var PREFERENCE_TAG = "偏好";
-var BOARD_RELEVANT_ATTRIBUTES = /* @__PURE__ */ new Set(["tags", "标签", "appliesTo", "status", "title", "time"]);
+var BOARD_RELEVANT_ATTRIBUTES = /* @__PURE__ */ new Set(["tags", "tag", "标签", "appliesTo", "status", "title", "time"]);
 function boardProjectionsFor(entity, options = {}) {
   const archived = options.archived ?? isArchived(entity);
   if (!entity.isCurrent || archived || entity.lifecycle !== "active") return [];
@@ -6170,9 +6170,12 @@ function boardProjectionsForRename(from, to, kind, options = {}) {
   return [];
 }
 function hasPreferenceTag(entity) {
-  const tags = attributeValue(entity, "tags");
-  if (Array.isArray(tags) && tags.includes(PREFERENCE_TAG)) return true;
-  return attributeValue(entity, "标签") === PREFERENCE_TAG;
+  for (const name of ["tags", "tag", "标签"]) {
+    const value = attributeValue(entity, name);
+    if (Array.isArray(value) && value.includes(PREFERENCE_TAG)) return true;
+    if (value === PREFERENCE_TAG) return true;
+  }
+  return false;
 }
 var MAX_BOARD_LIMIT2 = 100;
 var MAX_ERROR_LENGTH = 4e3;
@@ -6319,7 +6322,7 @@ with candidate as (
          (
            exists (
              select 1 from omb.attribute tg
-              where tg.entity_id = e.id and tg.name = 'tags'
+              where tg.entity_id = e.id and tg.name in ('tags', 'tag', '标签')
                 and tg.value @> '["画像"]'::jsonb
            )
            or exists (
@@ -6331,12 +6334,12 @@ with candidate as (
          (
            exists (
              select 1 from omb.attribute tg
-              where tg.entity_id = e.id and tg.name = 'tags'
+              where tg.entity_id = e.id and tg.name in ('tags', 'tag', '标签')
                 and tg.value @> '["偏好"]'::jsonb
            )
            or exists (
              select 1 from omb.attribute tg
-              where tg.entity_id = e.id and tg.name = '标签'
+              where tg.entity_id = e.id and tg.name in ('标签', 'tags', 'tag')
                 and jsonb_typeof(tg.value) = 'string' and tg.value #>> '{}' = '偏好'
            )
          ) as is_preference,
@@ -6904,7 +6907,7 @@ async function appendAuditRow(client, entry) {
     "select hash from omb.audit_log where hash is not null order by id desc limit 1"
   );
   const prevHash = head.rows[0]?.hash ?? null;
-  const hash3 = auditChainHash(prevHash, entry);
+  const hash4 = auditChainHash(prevHash, entry);
   const result = await client.query(
     `insert into omb.audit_log (
        actor, action, target_ids, before, after, inverse, job_id,
@@ -6934,12 +6937,12 @@ async function appendAuditRow(client, entry) {
       entry.expectedRevision ?? null,
       entry.currentRevision ?? null,
       prevHash,
-      hash3
+      hash4
     ]
   );
   const row = result.rows[0];
   if (row === void 0) throw new OmbFailure(internal("审计写入没有返回行"));
-  return { id: Number(row.id), hash: hash3, createdAt: row.created_at };
+  return { id: Number(row.id), hash: hash4, createdAt: row.created_at };
 }
 async function insertAudit(client, entry) {
   const inserted = await appendAuditRow(client, {
@@ -7270,11 +7273,11 @@ function contentHashOf(input2) {
 }
 async function insertEvidence(client, entityId, evidence, contentHash) {
   if (evidence === void 0 || evidence.length === 0) return;
-  const hash3 = contentHash ?? "";
+  const hash4 = contentHash ?? "";
   for (const raw of evidence) {
     const normalized = normalizeEvidence(raw);
     if (normalized === void 0) continue;
-    if (hash3.length === 0) continue;
+    if (hash4.length === 0) continue;
     await client.query(
       `insert into omb.evidence (
          id, entity_id, source_type, source_id, observed_at, content_hash,
@@ -7287,7 +7290,7 @@ async function insertEvidence(client, entityId, evidence, contentHash) {
         normalized.sourceType,
         normalized.sourceId,
         normalized.observedAt,
-        hash3,
+        hash4,
         normalized.confidence ?? 0.5,
         normalized.verificationStatus ?? "unverified",
         normalized.subjectKey ?? "",
@@ -9472,8 +9475,13 @@ var PostgresStore = class {
          join omb.entity e on e.id = v.entity_id
          where v.kind = 'memory' and v.scope = 'global'
            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
-           and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好')
-         order by e.salience desc, v.updated_at desc
+           and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好')
+         order by e.pinned desc, e.salience desc,
+                  greatest(
+                    case when jsonb_typeof(v.attrs->'tags') = 'array' then jsonb_array_length(v.attrs->'tags') else 0 end,
+                    case when jsonb_typeof(v.attrs->'tag') = 'array' then jsonb_array_length(v.attrs->'tag') else 0 end
+                  ) desc,
+                  v.updated_at desc
          limit $1`,
         [Math.max(1, Math.min(20, limit))]
       );
@@ -9506,7 +9514,7 @@ var PostgresStore = class {
       const rows = await this.db.query(
         `select v.*,
                 case
-                  when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
+                  when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
                   else 'preference'
                 end as resident_kind
            from omb.entity_view v
@@ -9515,15 +9523,15 @@ var PostgresStore = class {
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
             and (
               (v.scope = 'global' and (
-                v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像'
-                or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+                v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像'
+                or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好'
               ))
               or (v.scope = 'project' and ${sameProjectClause("v.project_key", "$1")} and (
-                v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
-              ) and not (v.attrs @> '{"tags":["画像"]}'::jsonb or coalesce(v.attrs->>'标签', '') = '画像'))
+                v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好'
+              ) and not (v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or coalesce(v.attrs->>'标签', '') = '画像'))
             )
           order by (case
-                      when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 0
+                      when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 0
                       else 1
                     end),
                    e.salience desc, v.updated_at desc, v.entity_id asc
@@ -9622,8 +9630,13 @@ var PostgresStore = class {
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
-            and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好')
-          order by e.pinned desc, e.salience desc, v.updated_at desc, v.entity_id asc
+            and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好')
+          order by e.pinned desc, e.salience desc,
+                   greatest(
+                     case when jsonb_typeof(v.attrs->'tags') = 'array' then jsonb_array_length(v.attrs->'tags') else 0 end,
+                     case when jsonb_typeof(v.attrs->'tag') = 'array' then jsonb_array_length(v.attrs->'tag') else 0 end
+                   ) desc,
+                   v.updated_at desc, v.entity_id asc
           limit $1`,
         [Math.max(1, Math.min(20, Math.trunc(limit)))]
       );
@@ -10542,8 +10555,14 @@ var PostgresMaintenance = class {
           where v.kind = 'memory' and v.archived_at is null and v.is_current
             and v.lifecycle = 'active' and e.pinned = false
             and not (v.attrs @> '{"tags":["偏好"]}'::jsonb)
+            and not (v.attrs @> '{"tag":["偏好"]}'::jsonb)
+            and not (v.attrs @> '{"标签":["偏好"]}'::jsonb)
             and coalesce(v.attrs->>'标签', '') <> '偏好'
+            and coalesce(v.attrs->>'tag', '') <> '偏好'
+            and coalesce(v.attrs->>'tags', '') <> '偏好'
             and not (v.attrs @> '{"tags":["画像"]}'::jsonb)
+            and not (v.attrs @> '{"tag":["画像"]}'::jsonb)
+            and not (v.attrs @> '{"标签":["画像"]}'::jsonb)
             and coalesce(v.attrs->>'标签', '') <> '画像'
             and not exists (select 1 from profile_member pm where pm.member_id = v.entity_id)
        ), scored as (
@@ -31837,16 +31856,16 @@ var STATUS_VALUES = ["completed", "in_progress", "waiting", "blocked", "not_star
 var statusValue2 = external_exports.enum(STATUS_VALUES);
 var idText = external_exports.string().min(1).max(MAX_ID_CHARS);
 var rememberSchema = external_exports.object({
-  kind: external_exports.enum(["memory", "state", "chain"]).describe("memory=事实/线索/事件；state=状态机；chain=思维链/组"),
+  kind: external_exports.enum(["memory", "state", "chain"]).describe("memory=常规事实/线索/事件（任务明细）；state=状态机；chain=思维链/组/画像"),
   category: external_exports.enum(["fact", "clue", "event"]).optional(),
-  scope: external_exports.enum(["global", "project"]).optional().describe("缺省 project；global 用于用户画像/跨项目偏好"),
+  scope: external_exports.enum(["global", "project"]).optional().describe("缺省 project；global 用于用户画像/跨项目偏好；项目事实与工作区画像用 project"),
   title: external_exports.string().max(MAX_TITLE).optional().describe("memory 可选；state/chain 必填，必须放顶层，不要放 attrs"),
   status: statusValue2.optional().describe("state 必填，放顶层；更新状态用 omb_update"),
   time: external_exports.string().max(MAX_TIME_CHARS).optional().describe("state 必填，放顶层"),
   group: external_exports.array(external_exports.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional().describe("chain 成员实体 ID 数组（可为空；可嵌套链）；放顶层，不要放 attrs。创建时是初始成员；后续用 omb_update 更新时同样是整体替换，不是追加"),
-  profile: external_exports.enum(["user", "workspace"]).optional().describe("chain 专用：创建用户画像链/工作区画像链；自动补 chainRole/profileOwner/profileKey"),
-  attrs: external_exports.record(external_exports.string(), JSON_VALUE).optional().describe('普通静态属性；{"$dynamic":{...}} 是动态属性。title/status/time/group 等必填字段用顶层，不要在这里重复'),
-  confidence: external_exports.number().min(0).max(1).optional(),
+  profile: external_exports.enum(["user", "workspace"]).optional().describe("chain 专用：user=跨项目用户画像；workspace=当前项目的工作区画像。工作区画像只放稳定约定（架构/目录/命令/测试发布流程/协作方式），随阶段增量更新；任务流水账用 memory"),
+  attrs: external_exports.record(external_exports.string(), JSON_VALUE).optional().describe('普通静态属性；{"$dynamic":{...}} 是动态属性。title/status/time/group 等必填字段用顶层，不要在这里重复。偏好用 tags:["偏好"]；推断偏好正文写证据/推断依据/置信度'),
+  confidence: external_exports.number().min(0).max(1).optional().describe("0..1；推断的偏好/画像保留证据并可用较低置信度"),
   pinned: external_exports.boolean().optional(),
   origin: external_exports.string().max(MAX_ORIGIN_CHARS).optional().describe("已废弃：来源/actor 由宿主会话派生，传入会被覆盖并记录越权审计")
 });
@@ -33798,14 +33817,14 @@ function stableStringify(value) {
   return JSON.stringify(canonicalize(value));
 }
 function fnv1a64(input2) {
-  let hash3 = 0xcbf29ce484222325n;
+  let hash4 = 0xcbf29ce484222325n;
   const prime = 0x100000001b3n;
   const mask = 0xffffffffffffffffn;
   for (let index = 0; index < input2.length; index += 1) {
-    hash3 ^= BigInt(input2.charCodeAt(index));
-    hash3 = hash3 * prime & mask;
+    hash4 ^= BigInt(input2.charCodeAt(index));
+    hash4 = hash4 * prime & mask;
   }
-  return hash3.toString(16).padStart(16, "0");
+  return hash4.toString(16).padStart(16, "0");
 }
 function fingerprint2(body) {
   return fnv1a64(stableStringify(body));
@@ -36723,7 +36742,9 @@ OMB 是长期记忆；只说“我会记住”不算，必须调用工具成功�
 
 - 先判形状：问题、过程、结论都可写，不是只写事实；价值在“问题→过程→结论”能被接手。
 - 施工中先建链骨架（title；group 可空），边做边追加过程/歧路；不要最后才建链总结。
-- 画像 → \`omb_remember(kind=chain, profile=user|workspace)\`，链可初始为空；项目事实/决定不要塞画像。偏好 → \`memory(tags=["偏好"])\`，跨项目读取，不按 scope 隔离。
+- 画像分两种：用户画像记跨项目身份/环境/工具链；工作区画像记**当前项目**的稳定约定（架构边界、目录职责、命令、测试/发布流程、协作方式）。用 \`omb_remember(kind=chain, profile=user|workspace, title=..., group=[...])\` 建链；工作区画像随开发增量更新，每完成一个阶段把新出现的稳定约定挂为成员；\`group\` 是整体替换，必须带全旧成员。
+- 任务流水账、一次性 bug、临时决定写普通 \`memory\`；项目事实/决定不要塞任何画像（用户/工作区）。
+- 偏好 → \`memory(tags=["偏好"])\`，跨项目读取，不按 scope 隔离；可从用户反复选择、纠正、工作方式中提炼，正文写“证据/推断依据/置信度”，不要把一次指令或敏感推断写成偏好。
 - 状态机更新带 \`expectedRevision\`；旧结论用 \`omb_update\`/\`omb_link(supersedes)\`；链可嵌套链/多属性 Sheet，引用与嵌套是两套关系。
 - 自主记录/检索是长期授权，除非用户明确拒绝；子代理 delivery=parent 由父会话代写，delivery=caller（workflow/team）由调用方把结果带回并显式写入；Timeline 不是长期记忆。
 - \`omb_recall\` 空=无强相关记忆，不是库里没有；自动召回为空不注入。细节用 \`skill\` 加载 omb-memory/omb-recall/omb-state/omb-consolidate。`;
@@ -41510,9 +41531,9 @@ var RESIDENT_PROFILE_MAX = 2;
 var RESIDENT_PREFERENCE_MAX = 6;
 var RESIDENT_STATE_MAX = 12;
 var RESIDENT_SECTION_SHARES = Object.freeze({
-  profile: 0.3,
-  preferences: 0.28,
-  states: 0.39
+  profile: 0.34,
+  preferences: 0.2,
+  states: 0.43
 });
 var DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS = 250;
 var DEFAULT_BOARDS_WATERMARK_MAX_AGE_MS = 3e4;
@@ -41578,7 +41599,7 @@ function compactHit(hit) {
   const head = compactHitText(title.length > 0 ? title : hit.snippet);
   if (head.length === 0) return "";
   const chain = hit.chainMemberships?.[0];
-  const membership = chain === void 0 ? "" : `｜属链：${chain.title ?? chain.id}`;
+  const membership = chain === void 0 ? "" : `｜属链：${compactHitText(chain.title ?? chain.id)}`;
   return `${label.length > 0 ? `[${label}] ` : ""}${head}（${hit.entityId}${membership}）`;
 }
 function residentEntity(id, title, updatedAt) {
@@ -41590,7 +41611,7 @@ function residentEntity(id, title, updatedAt) {
   };
 }
 function sectionTokenBudget(budgetTokens, share) {
-  return Math.max(80, Math.floor(Math.max(1, budgetTokens) * share));
+  return Math.max(1, Math.floor(Math.max(1, budgetTokens) * share));
 }
 function budgetDerivedLimit(budgetTokens, max) {
   return Math.max(3, Math.min(max, Math.floor(Math.max(1, budgetTokens) / 60)));
@@ -42184,7 +42205,7 @@ var EVENT_RECALL_HEADER = "[OMB 事件召回]";
 var EVENT_RECALL_PREFIX = "相关：";
 var EVENT_RECALL_MAX_HITS = 3;
 var EVENT_RECALL_SECTION = "event-recall";
-async function buildEventRecallText(engine, context, query, scenario, budgetTokens = 400, onRecall, excludeEntityIds, focus) {
+async function buildEventRecallText(engine, context, query, scenario, budgetTokens = 300, onRecall, excludeEntityIds, focus) {
   const auditQuery = query.trim().length > 0 ? query : [focus?.intent, focus?.error, focus?.tool, focus?.context].find((part) => part !== void 0 && part.trim().length > 0) ?? "";
   if (auditQuery.length === 0) return "";
   const projectKey = context.projectKey ?? context.cwd;
@@ -42509,10 +42530,10 @@ var T1ContentWindow = class {
   seq = 0;
   isDuplicate(sessionId, text2, position = {}, entityIds = []) {
     if (text2.trim().length === 0) return false;
-    const hash3 = t1TextHash(text2);
+    const hash4 = t1TextHash(text2);
     const list = this.entries.get(sessionId);
     if (list === void 0) return false;
-    return list.some((entry) => this.withinWindow(entry, position) && (entry.hash === hash3 || overlapsRecent(entry.entityIds, entityIds)));
+    return list.some((entry) => this.withinWindow(entry, position) && (entry.hash === hash4 || overlapsRecent(entry.entityIds, entityIds)));
   }
   remember(sessionId, text2, position = {}, entityIds = []) {
     if (text2.trim().length === 0) return;
@@ -43110,7 +43131,8 @@ function writtenSignalMatches(signalText, writtenText, originText) {
 
 // plugin/v7/memory-check.ts
 var SESSION_LIMIT = 256;
-var PENDING_LIMIT = 3;
+var SIGNAL_PER_MESSAGE_LIMIT = 3;
+var PENDING_LIMIT = 4;
 var MAX_ORIGIN_CHARS2 = 2e3;
 var MAX_EXCERPT = 140;
 var FORCED_LIMIT = 4;
@@ -43129,7 +43151,8 @@ var ONBOARDING_TEXT = [
   "1. 发现问题：memory(category=clue) 或 state(in_progress/blocked)。",
   "2. 施工中：先建链骨架（title；group 可空），每写一条过程/歧路就追加为成员；不要最后才总结。",
   "3. 有结论：memory(fact)+证据+未决，update(state completed)，再 omb_link 补血缘。",
-  '画像：omb_remember(kind=chain, profile=user/workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好：memory(tags=["偏好"])，跨项目读取。',
+  "画像：先分用户画像（跨项目身份/环境/工具链）与工作区画像（当前项目稳定约定）。工作区画像随开发增量更新，任务流水账写普通 memory。",
+  '偏好：从反复选择、纠正、工作方式中提炼，memory(tags=["偏好"])，正文写证据与置信度；一次指令不算。',
   "自主记录/检索是长期授权，除非用户明确拒绝；omb_recall 空=无强相关记忆；自动召回为空不注入。",
   "细节用 skill 加载 omb-memory/omb-recall/omb-state。"
 ].join("\n");
@@ -43219,7 +43242,7 @@ var MemoryCheckpointLedger = class {
     if (state.lastUserHash === digest && state.lastUserTurn === position.turn) return;
     state.lastUserHash = digest;
     state.lastUserTurn = position.turn;
-    const signals = detectDurableSignals(trimmed, PENDING_LIMIT).filter((signal) => signal.strength === "strong");
+    const signals = detectDurableSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT).filter((signal) => signal.strength === "strong");
     const confirmation = detectConfirmationSignal(trimmed, state.lastAssistantText);
     if (confirmation !== void 0) signals.push(confirmation);
     if (signals.length === 0) return;
@@ -43241,7 +43264,7 @@ var MemoryCheckpointLedger = class {
     if (state.assistantHash === digest) return;
     state.assistantHash = digest;
     state.lastAssistantText = compact3(trimmed).slice(0, LAST_ASSISTANT_LIMIT);
-    const signals = detectAssistantSignals(trimmed, PENDING_LIMIT);
+    const signals = detectAssistantSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT);
     if (signals.length === 0) {
       this.scheduleSave(sessionId);
       return;
@@ -43298,7 +43321,7 @@ var MemoryCheckpointLedger = class {
     state.seq += 1;
     const detail = excerpt2(observation.text);
     const subject = observation.taskId.startsWith("goal:") ? `目标 ${observation.taskId.slice("goal:".length)}` : `任务 ${observation.taskId}`;
-    const text2 = detail.length === 0 ? `${subject} 已完成。请写本阶段结论、证据（测试/命令/文件）与未决问题。` : `${subject} 已完成：${detail}。请写本阶段结论、证据（测试/命令/文件）与未决问题。`;
+    const text2 = detail.length === 0 ? `${subject} 已完成。请写本阶段结论、证据（测试/命令/文件）与未决问题；并判断是否出现稳定的工作区约定（架构/目录/命令/流程）或可复用的用户偏好。` : `${subject} 已完成：${detail}。请写本阶段结论、证据（测试/命令/文件）与未决问题；并判断是否出现稳定的工作区约定（架构/目录/命令/流程）或可复用的用户偏好。`;
     this.pushForced(state, {
       key: `task:${observation.taskId}:${state.seq}`,
       reason: "task-completed",
@@ -43677,7 +43700,7 @@ var MemoryCheckpointLedger = class {
   }
   textOf(items) {
     const kinds = new Set(items.map((item) => item.kind));
-    const followup = kinds.has("stage") || kinds.has("finding") || kinds.has("project-state") ? "用 omb_remember 写结论/证据/未决；施工中先把当前链骨架建好并追加，不要留到最后再补。" : kinds.has("profile") ? "画像写进绑定的画像链；项目事实/决定不要混入画像。" : kinds.has("preference") || kinds.has("constraint") || kinds.has("correction") ? "稳定的写记忆或链成员；只适用当前项目的写 project。" : "问题记问题，过程边做边记；有结论再写结论+证据。";
+    const followup = kinds.has("stage") || kinds.has("finding") || kinds.has("project-state") ? "用 omb_remember 写结论/证据/未决；施工中先把当前链骨架建好并追加，不要留到最后再补。同时检查：稳定的项目约定/工作方式 → 更新工作区画像；项目事实/决定写普通 memory；反复出现的用户选择 → 偏好（带证据）。" : kinds.has("profile") ? "画像写进绑定的画像链；工作区画像只放当前项目的稳定约定，项目事实/决定不要混入任何画像（用户/工作区）。" : kinds.has("preference") ? '偏好用 tags=["偏好"] 并写推断证据；偏好跨项目读取，只对当前项目有效的规则写项目 memory，不要加偏好标签。' : kinds.has("constraint") || kinds.has("correction") ? "稳定的写记忆或链成员；只适用当前项目的写 project。" : "问题记问题，过程边做边记；有结论再写结论+证据。";
     const lines = [
       "[OMB 记忆检查点]",
       `新增 ${items.length} 条可记录内容（问题也算，不只写事实）：`,
@@ -44373,6 +44396,7 @@ function createT1Session(deps) {
 }
 
 // plugin/v7/hooks.ts
+var T1_EVENT_RECALL_BUDGET = 300;
 function positionOf(turn, step) {
   return {
     ...turn === void 0 ? {} : { turn },
@@ -44558,7 +44582,7 @@ function createHostHooks(deps) {
         context,
         plan.query,
         "tool-before",
-        400,
+        T1_EVENT_RECALL_BUDGET,
         (captured) => {
           notice = captured;
         },
@@ -44661,7 +44685,7 @@ function createHostHooks(deps) {
             context,
             plan.query,
             failed ? "tool-error" : "tool-before",
-            400,
+            T1_EVENT_RECALL_BUDGET,
             (notice) => {
               generatedNotice = notice;
             },
@@ -44811,7 +44835,7 @@ function createHostHooks(deps) {
             context,
             eventSource,
             scenario,
-            400,
+            T1_EVENT_RECALL_BUDGET,
             // 先捕获 notice：宿主 reject 的 step 不会追加消息，那时不该登记 receipt/采用等待。
             (captured) => {
               notice = captured;
@@ -44984,6 +45008,7 @@ async function disposeOnce(options) {
   unregister("protocol", () => options.protocolOff());
   unregister("promptSink", () => options.promptSink.dispose());
   unregister("checkpointSink", () => options.checkpointSink.dispose());
+  unregister("transferRoutes", () => options.transferRoutes?.dispose());
   unregister("preStep", () => options.hooks.preStep?.());
   unregister("toolPostExecute", () => options.hooks.toolPostExecute?.());
   unregister("toolPreExecute", () => options.hooks.toolPreExecute?.());
@@ -45703,11 +45728,1718 @@ function createToolRuntime(deps) {
   };
 }
 
-// plugin/v7/instance.ts
+// plugin/v7/transfer-routes.ts
+import { homedir } from "node:os";
+import { join as join5 } from "node:path";
+import { randomUUID as randomUUID5 } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+
+// packages/v7/src/transfer/export.ts
 import { createHash as createHash10 } from "node:crypto";
 
+// packages/v7/src/transfer/types.ts
+var PORTABLE_FORMAT = "omb-portable";
+var PORTABLE_FORMAT_VERSION = 1;
+
+// packages/v7/src/transfer/export.ts
+var MAX_HINT = 80;
+var LEGACY_KEY_LIMIT = 16;
+function hash3(value) {
+  return createHash10("sha256").update(value, "utf8").digest("hex").slice(0, 24);
+}
+function identityKindOf(projectId) {
+  if (isPathLike(projectId)) return "legacy-path";
+  if (projectId.startsWith("git-remote:")) return "git-remote";
+  if (projectId.startsWith("git-common:")) return "git-common";
+  return "workspace";
+}
+function normalizedPathSegments(value) {
+  return value.trim().replace(/\\/gu, "/").replace(/\/+/gu, "/").replace(/\/$/u, "").replace(/\.git$/iu, "").toLowerCase().split("/").filter(Boolean);
+}
+function pathSuffixHash(value) {
+  const segments = normalizedPathSegments(value);
+  if (segments.length === 0) return void 0;
+  return hash3(segments.slice(-2).join("/")).slice(0, 16);
+}
+function isPathLike(value) {
+  const text2 = value.trim();
+  return /^[a-z]:[\\/]/iu.test(text2) || /^\\\\/u.test(text2) || /^\//u.test(text2) || /^\.\.?[\\/]/u.test(text2) || /\\/u.test(text2);
+}
+function hintOf(value) {
+  const text2 = value.trim().replace(/[\\/]+$/u, "");
+  const base = text2.split(/[\\/]/u).filter(Boolean).at(-1) ?? "project";
+  return base.replace(/\.git$/iu, "").slice(0, MAX_HINT) || "project";
+}
+function safeLegacyKeys(keys) {
+  return [...new Set(keys.map((key) => key.trim()).filter((key) => key.length > 0 && !isPathLike(key)))].sort().slice(0, LEGACY_KEY_LIMIT);
+}
+function attributesOf(entityId, rows) {
+  return (rows.get(entityId) ?? []).map((row) => ({
+    name: row.name,
+    ordinal: row.ordinal,
+    valueKind: row.value_kind,
+    ...row.value_kind === "static" || row.value !== null ? { value: row.value } : {},
+    ...row.expr !== null ? { expr: row.expr } : {},
+    ...row.cached_value !== null ? { cachedValue: row.cached_value } : {},
+    ...iso(row.cached_at) !== void 0 ? { cachedAt: iso(row.cached_at) } : {},
+    ...row.stale_after_ms !== null ? { staleAfterMs: row.stale_after_ms } : {},
+    ...row.last_error !== null ? { lastError: row.last_error } : {},
+    isRequired: row.is_required,
+    ...row.confidence !== null ? { confidence: row.confidence } : {},
+    source: row.source
+  }));
+}
+function staticString2(attributes, name) {
+  const attribute = attributes.find((item) => item.name === name);
+  if (attribute === void 0 || attribute.valueKind !== "static") return void 0;
+  return typeof attribute.value === "string" && attribute.value.trim().length > 0 ? attribute.value.trim() : void 0;
+}
+function buildProjectIndex(identities, projectKeys, entityAttributes, entities) {
+  const projects = [];
+  const byIdentity = /* @__PURE__ */ new Map();
+  const byWorkspace = /* @__PURE__ */ new Map();
+  for (const [index, row] of identities.entries()) {
+    const ref = `p${index}`;
+    const legacyKeys = safeLegacyKeys(row.legacy_keys);
+    const pathKind = isPathLike(row.project_id);
+    const project = {
+      ref,
+      identityKind: identityKindOf(row.project_id),
+      projectId: pathKind ? `path:${hash3(row.project_id).slice(0, 16)}` : row.project_id,
+      ...row.repository_id === null ? {} : { repositoryId: row.repository_id },
+      ...row.branch_id === null ? {} : { branchId: row.branch_id },
+      workspaceId: row.workspace_id,
+      rootHint: hintOf(row.project_root),
+      ...pathKind ? { pathSuffixHash: pathSuffixHash(row.project_root) } : {},
+      ...legacyKeys.length === 0 ? {} : { legacyKeys }
+    };
+    projects.push(project);
+    byWorkspace.set(project.workspaceId, ref);
+    byIdentity.set(row.project_id, ref);
+    for (const key of legacyKeys) {
+      if (!byIdentity.has(key)) byIdentity.set(key, ref);
+    }
+  }
+  let orphan = 0;
+  for (const key of [...projectKeys].sort()) {
+    if (key.length === 0 || byIdentity.has(key)) continue;
+    const ref = `o${orphan++}`;
+    byIdentity.set(key, ref);
+    projects.push({
+      ref,
+      identityKind: "orphan",
+      projectId: `path:${hash3(key).slice(0, 16)}`,
+      workspaceId: `orphan:${hash3(key)}`,
+      rootHint: hintOf(key),
+      pathSuffixHash: pathSuffixHash(key)
+    });
+  }
+  for (const entity of entities) {
+    if (entity.kind !== "chain") continue;
+    const attributes = attributesOf(entity.id, entityAttributes);
+    if (staticString2(attributes, "chainRole") !== "profile") continue;
+    if (staticString2(attributes, "profileOwner") !== "workspace") continue;
+    const key = staticString2(attributes, "profileKey");
+    const projectRef = byIdentity.get(entity.project_key);
+    if (key !== void 0 && projectRef !== void 0 && !byWorkspace.has(key)) {
+      byWorkspace.set(key, projectRef);
+    }
+  }
+  return { projects, byIdentity, byWorkspace };
+}
+async function readExportCatalog(db) {
+  const identities = (await db.query(
+    `select workspace_id, project_id, repository_id, branch_id, project_root, legacy_keys, last_seen_at
+       from omb.project_identity
+      order by workspace_id asc`
+  )).rows;
+  const entities = (await db.query(
+    `select e.id, e.kind, e.revision, e.origin, e.confidence, e.pinned, e.salience,
+            e.access_count, e.adoption_count, e.last_accessed_at, e.archived_at, e.archive_reason,
+            e.is_current, e.created_at, e.updated_at, e.content_key, e.lifecycle,
+            e.superseded_by, e.superseded_at, e.supersede_reason, e.retracted_at, e.retracted_reason,
+            e.valid_from, e.valid_to, e.version_of,
+            v.scope, v.project_key
+       from omb.entity e
+       join omb.entity_view v on v.entity_id = e.id
+      order by e.created_at asc, e.id asc`
+  )).rows;
+  const attributeRows = (await db.query(
+    `select entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_at,
+            stale_after_ms, last_error, is_required, confidence, source
+       from omb.attribute
+      order by entity_id asc, ordinal asc, name asc`
+  )).rows;
+  const attributesByEntity = /* @__PURE__ */ new Map();
+  for (const row of attributeRows) {
+    const list = attributesByEntity.get(row.entity_id);
+    if (list === void 0) attributesByEntity.set(row.entity_id, [row]);
+    else list.push(row);
+  }
+  const projectKeys = [...new Set(entities.filter((entity) => entity.scope === "project").map((entity) => entity.project_key))];
+  const projectIndex = buildProjectIndex(identities, projectKeys, attributesByEntity, entities);
+  return { identities, entities, attributesByEntity, projectIndex, entityIds: new Set(entities.map((entity) => entity.id)) };
+}
+function portableEntityOf(entity, attributes, projectIndex) {
+  const projectRef = entity.scope === "project" ? projectIndex.byIdentity.get(entity.project_key) : void 0;
+  const profileKey = staticString2(attributes, "profileKey");
+  const isWorkspaceProfile = staticString2(attributes, "chainRole") === "profile" && staticString2(attributes, "profileOwner") === "workspace";
+  const profileRef = isWorkspaceProfile && profileKey !== void 0 ? projectIndex.byWorkspace.get(profileKey) ?? projectRef : void 0;
+  return {
+    id: entity.id,
+    kind: entity.kind,
+    revision: Number(entity.revision),
+    origin: entity.origin,
+    ...entity.confidence === null ? {} : { confidence: entity.confidence },
+    pinned: entity.pinned,
+    salience: entity.salience,
+    accessCount: 0,
+    adoptionCount: 0,
+    ...iso(entity.archived_at) === void 0 ? {} : { archivedAt: iso(entity.archived_at) },
+    ...entity.archive_reason === null ? {} : { archiveReason: entity.archive_reason },
+    lifecycle: entity.lifecycle,
+    ...entity.superseded_by === null ? {} : { supersededBy: entity.superseded_by },
+    ...iso(entity.superseded_at) === void 0 ? {} : { supersededAt: iso(entity.superseded_at) },
+    ...entity.supersede_reason === null ? {} : { supersedeReason: entity.supersede_reason },
+    ...iso(entity.retracted_at) === void 0 ? {} : { retractedAt: iso(entity.retracted_at) },
+    ...entity.retracted_reason === null ? {} : { retractedReason: entity.retracted_reason },
+    ...iso(entity.valid_from) === void 0 ? {} : { validFrom: iso(entity.valid_from) },
+    ...iso(entity.valid_to) === void 0 ? {} : { validTo: iso(entity.valid_to) },
+    ...entity.version_of === null ? {} : { versionOf: entity.version_of },
+    isCurrent: entity.is_current,
+    createdAt: iso(entity.created_at),
+    updatedAt: iso(entity.updated_at),
+    ...entity.content_key === null ? {} : { contentKey: entity.content_key },
+    scope: entity.scope,
+    ...projectRef === void 0 ? {} : { projectRef },
+    ...profileRef === void 0 ? {} : { profileRef },
+    attributes
+  };
+}
+async function readGraph(db, entityIds) {
+  const links = (await db.query(
+    `select id, from_id, to_id, relation, directed, strength, source, origin, created_at, updated_at, archived_at
+       from omb.link
+      order by created_at asc, id asc`
+  )).rows.filter((row) => entityIds.has(row.from_id) && entityIds.has(row.to_id));
+  const chainMembers = (await db.query(
+    `select chain_id, member_id, position, added_at from omb.chain_member
+      order by chain_id asc, position asc, member_id asc`
+  )).rows.filter((row) => entityIds.has(row.chain_id) && entityIds.has(row.member_id));
+  const evidence = (await db.query(
+    `select id, entity_id, source_type, source_id, observed_at, content_hash, confidence,
+            verification_status, subject_key
+       from omb.evidence
+      order by observed_at asc, id asc`
+  )).rows.filter((row) => entityIds.has(row.entity_id)).map((row) => ({
+    id: row.id,
+    entityId: row.entity_id,
+    sourceType: row.source_type,
+    sourceKeyHash: hash3(row.source_id),
+    observedAt: iso(row.observed_at),
+    contentHash: row.content_hash,
+    confidence: row.confidence,
+    verificationStatus: row.verification_status,
+    subjectKeyHash: row.subject_key.length === 0 ? "" : hash3(row.subject_key)
+  }));
+  return {
+    links: links.map((row) => ({
+      id: row.id,
+      fromId: row.from_id,
+      toId: row.to_id,
+      relation: row.relation,
+      directed: row.directed,
+      strength: row.strength,
+      source: row.source,
+      origin: row.origin,
+      createdAt: iso(row.created_at),
+      updatedAt: iso(row.updated_at),
+      ...iso(row.archived_at) === void 0 ? {} : { archivedAt: iso(row.archived_at) }
+    })),
+    chainMembers: chainMembers.map((row) => ({
+      chainId: row.chain_id,
+      memberId: row.member_id,
+      position: row.position,
+      addedAt: iso(row.added_at)
+    })),
+    evidence
+  };
+}
+async function readVectorsAndSchema(db, entityIds) {
+  const embeddings = (await db.query(
+    `select entity_id, model, dims, embedding::text as vector, updated_at from omb.embedding
+      order by entity_id asc`
+  )).rows.filter((row) => entityIds.has(row.entity_id)).map((row) => ({
+    entityId: row.entity_id,
+    model: row.model,
+    dims: row.dims,
+    vector: JSON.parse(row.vector),
+    updatedAt: iso(row.updated_at)
+  }));
+  const dependencies = (await db.query(
+    `select source_entity_id, source_attr_name, source_ordinal, target_entity_id,
+            target_attr_name, origin, relation, created_at
+       from omb.dynamic_dependency
+      order by source_entity_id asc, source_ordinal asc, target_entity_id asc`
+  )).rows.filter((row) => entityIds.has(row.source_entity_id) && entityIds.has(row.target_entity_id)).map((row) => ({
+    sourceEntityId: row.source_entity_id,
+    sourceAttrName: row.source_attr_name,
+    sourceOrdinal: row.source_ordinal,
+    targetEntityId: row.target_entity_id,
+    targetAttrName: row.target_attr_name,
+    origin: row.origin,
+    relation: row.relation,
+    createdAt: iso(row.created_at)
+  }));
+  const migrationRows = (await db.query(
+    "select name, checksum from omb.schema_migrations order by name asc"
+  )).rows;
+  return {
+    embeddings,
+    dependencies,
+    schemaMigrations: migrationRows.map((row) => row.name),
+    schemaChecksums: migrationRows.map((row) => ({ name: row.name, checksum: row.checksum }))
+  };
+}
+async function exportPortableSnapshotFrom(db) {
+  const catalog = await readExportCatalog(db);
+  const portableEntities = catalog.entities.map((entity) => portableEntityOf(
+    entity,
+    attributesOf(entity.id, catalog.attributesByEntity),
+    catalog.projectIndex
+  ));
+  const graph = await readGraph(db, catalog.entityIds);
+  const vectors = await readVectorsAndSchema(db, catalog.entityIds);
+  return {
+    format: PORTABLE_FORMAT,
+    formatVersion: PORTABLE_FORMAT_VERSION,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+    ...vectors,
+    projects: catalog.projectIndex.projects,
+    entities: portableEntities,
+    ...graph
+  };
+}
+async function exportPortableSnapshot(db) {
+  return db.transaction(async (client) => {
+    await client.query("set transaction isolation level repeatable read read only");
+    return exportPortableSnapshotFrom(client);
+  });
+}
+
+// packages/v7/src/transfer/import.ts
+import { createHash as createHash11 } from "node:crypto";
+
+// packages/v7/src/transfer/errors.ts
+var TransferError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "TransferError";
+    this.code = code;
+  }
+};
+
+// packages/v7/src/transfer/validation.ts
+function snapshotError(message) {
+  throw new TransferError("invalid-snapshot", message);
+}
+function recordOf2(value, label) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) snapshotError(`${label} 必须是对象`);
+  return value;
+}
+function textOf(value, label, max = 512) {
+  if (typeof value !== "string" || value.length === 0 || value.length > max) snapshotError(`${label} 必须是不超过 ${max} 字符的非空字符串`);
+  return value;
+}
+function optionalText(value, label, max = 512) {
+  if (value !== void 0 && (typeof value !== "string" || value.length > max)) snapshotError(`${label} 必须是不超过 ${max} 字符的字符串`);
+}
+function listOf(value, label) {
+  if (!Array.isArray(value)) snapshotError(`${label} 必须是数组`);
+  return value;
+}
+function assertProjects(value) {
+  const refs = /* @__PURE__ */ new Set();
+  const kinds = /* @__PURE__ */ new Set(["git-remote", "git-common", "workspace", "legacy-path", "orphan"]);
+  const projects = listOf(value, "projects");
+  if (projects.length > 5e3) throw new TransferError("snapshot-too-large", "快照项目超过 5000 条");
+  for (const [index, item] of projects.entries()) {
+    const project = recordOf2(item, `projects[${index}]`);
+    const ref = textOf(project["ref"], `projects[${index}].ref`, 64);
+    if (refs.has(ref)) snapshotError(`projects.ref 重复：${ref}`);
+    refs.add(ref);
+    textOf(project["projectId"], `projects[${index}].projectId`);
+    textOf(project["workspaceId"], `projects[${index}].workspaceId`);
+    textOf(project["rootHint"], `projects[${index}].rootHint`, 80);
+    const identityKind = textOf(project["identityKind"], `projects[${index}].identityKind`, 32);
+    if (!kinds.has(identityKind)) snapshotError(`projects[${index}].identityKind 非法：${identityKind}`);
+    optionalText(project["repositoryId"], `projects[${index}].repositoryId`);
+    optionalText(project["branchId"], `projects[${index}].branchId`);
+    optionalText(project["pathSuffixHash"], `projects[${index}].pathSuffixHash`);
+    if (project["legacyKeys"] !== void 0) {
+      for (const key of listOf(project["legacyKeys"], `projects[${index}].legacyKeys`)) {
+        textOf(key, `projects[${index}].legacyKeys[]`, 512);
+      }
+    }
+  }
+}
+function assertAttributes(value, label) {
+  const attributes = listOf(value, label);
+  if (attributes.length > 1e3) snapshotError(`${label} 属性超过 1000 条`);
+  const keys = /* @__PURE__ */ new Set();
+  for (const [index, item] of attributes.entries()) {
+    const attribute = recordOf2(item, `${label}[${index}]`);
+    const name = textOf(attribute["name"], `${label}[${index}].name`, 128);
+    const ordinal = attribute["ordinal"];
+    if (typeof ordinal !== "number" || !Number.isInteger(ordinal) || ordinal < 0) snapshotError(`${label}[${index}].ordinal 非法`);
+    if (keys.has(`${name}\0${ordinal}`)) snapshotError(`${label} 存在重复的属性名/序号：${name}`);
+    keys.add(`${name}\0${ordinal}`);
+    if (attribute["valueKind"] !== "static" && attribute["valueKind"] !== "dynamic") snapshotError(`${label}[${index}].valueKind 非法`);
+    textOf(attribute["source"], `${label}[${index}].source`, 512);
+    if (attribute["confidence"] !== void 0 && (typeof attribute["confidence"] !== "number" || attribute["confidence"] < 0 || attribute["confidence"] > 1)) {
+      snapshotError(`${label}[${index}].confidence 必须在 0..1`);
+    }
+  }
+  if (keys.size > 1e3) snapshotError(`${label} 属性超过 1000 条`);
+}
+function assertEntities(value) {
+  const ids = /* @__PURE__ */ new Set();
+  const kinds = /* @__PURE__ */ new Set(["memory", "state", "chain", "state_version"]);
+  for (const [index, item] of listOf(value, "entities").entries()) {
+    const entity = recordOf2(item, `entities[${index}]`);
+    const id = textOf(entity["id"], `entities[${index}].id`, 256);
+    if (ids.has(id)) snapshotError(`实体 ID 重复：${id}`);
+    ids.add(id);
+    const kind = textOf(entity["kind"], `entities[${index}].kind`, 32);
+    if (!kinds.has(kind)) snapshotError(`entities[${index}].kind 非法：${kind}`);
+    if (entity["scope"] !== "global" && entity["scope"] !== "project") snapshotError(`entities[${index}].scope 非法`);
+    if (entity["scope"] === "project") optionalText(entity["projectRef"], `entities[${index}].projectRef`, 64);
+    optionalText(entity["profileRef"], `entities[${index}].profileRef`, 64);
+    optionalText(entity["contentKey"], `entities[${index}].contentKey`, 256);
+    if (typeof entity["revision"] !== "number" || !Number.isFinite(entity["revision"])) snapshotError(`entities[${index}].revision 非法`);
+    if (typeof entity["pinned"] !== "boolean" || typeof entity["isCurrent"] !== "boolean") snapshotError(`entities[${index}] 缺少布尔字段`);
+    textOf(entity["origin"], `entities[${index}].origin`, 512);
+    textOf(entity["createdAt"], `entities[${index}].createdAt`, 64);
+    textOf(entity["updatedAt"], `entities[${index}].updatedAt`, 64);
+    const lifecycle = textOf(entity["lifecycle"], `entities[${index}].lifecycle`, 16);
+    if (!["active", "superseded", "retracted", "archived"].includes(lifecycle)) snapshotError(`entities[${index}].lifecycle 非法`);
+    if (typeof entity["salience"] !== "number" || entity["salience"] < 0 || entity["salience"] > 1) snapshotError(`entities[${index}].salience 非法`);
+    optionalText(entity["archivedAt"], `entities[${index}].archivedAt`, 64);
+    optionalText(entity["supersededBy"], `entities[${index}].supersededBy`, 256);
+    optionalText(entity["versionOf"], `entities[${index}].versionOf`, 256);
+    if (lifecycle === "superseded" && entity["supersededBy"] === void 0) snapshotError(`entities[${index}] superseded 但缺少 supersededBy`);
+    if (lifecycle === "retracted" && entity["retractedAt"] === void 0) snapshotError(`entities[${index}] retracted 但缺少 retractedAt`);
+    const attributes = listOf(entity["attributes"], `entities[${index}].attributes`);
+    assertAttributes(attributes, `entities[${index}].attributes`);
+    const byName = /* @__PURE__ */ new Map();
+    for (const raw of attributes) {
+      const attribute = recordOf2(raw, `entities[${index}].attributes[]`);
+      byName.set(textOf(attribute["name"], `entities[${index}].attributes[].name`, 128), attribute);
+    }
+    const staticText = (name) => {
+      const attribute = byName.get(name);
+      return attribute?.valueKind === "static" && typeof attribute["value"] === "string" ? attribute["value"] : void 0;
+    };
+    if (kind === "memory" && !["fact", "clue", "event"].includes(staticText("category") ?? "")) snapshotError(`entities[${index}] memory 缺少合法 category`);
+    if (kind === "chain" && (staticText("title") ?? "").trim().length === 0) snapshotError(`entities[${index}] chain 缺少 title`);
+    if (kind === "state") {
+      const status = staticText("status");
+      if (!["completed", "in_progress", "waiting", "blocked", "not_started", "discarded"].includes(status ?? "")) snapshotError(`entities[${index}] state 缺少合法 status`);
+      if ((staticText("title") ?? "").trim().length === 0) snapshotError(`entities[${index}] state 缺少 title`);
+      const time3 = staticText("time");
+      if (time3 === void 0 || !Number.isFinite(Date.parse(time3))) snapshotError(`entities[${index}] state 缺少合法 time`);
+    }
+    if (kind === "state_version" && typeof entity["versionOf"] !== "string") snapshotError(`entities[${index}] state_version 缺少 versionOf`);
+  }
+}
+function assertRelations(root) {
+  const linkIds = /* @__PURE__ */ new Set();
+  for (const [index, item] of listOf(root["links"], "links").entries()) {
+    const link = recordOf2(item, `links[${index}]`);
+    const id = textOf(link["id"], `links[${index}].id`, 256);
+    if (linkIds.has(id)) snapshotError(`links ID 重复：${id}`);
+    linkIds.add(id);
+    textOf(link["fromId"], `links[${index}].fromId`, 256);
+    textOf(link["toId"], `links[${index}].toId`, 256);
+    textOf(link["relation"], `links[${index}].relation`, 64);
+    if (typeof link["directed"] !== "boolean") snapshotError(`links[${index}].directed 非法`);
+    if (typeof link["strength"] !== "number" || link["strength"] < 0 || link["strength"] > 1) snapshotError(`links[${index}].strength 非法`);
+  }
+  const memberKeys = /* @__PURE__ */ new Set();
+  for (const [index, item] of listOf(root["chainMembers"], "chainMembers").entries()) {
+    const member = recordOf2(item, `chainMembers[${index}]`);
+    const chainId = textOf(member["chainId"], `chainMembers[${index}].chainId`, 256);
+    const memberId = textOf(member["memberId"], `chainMembers[${index}].memberId`, 256);
+    const key = `${chainId}\0${memberId}`;
+    if (memberKeys.has(key)) snapshotError(`chainMembers 重复：${chainId}/${memberId}`);
+    memberKeys.add(key);
+    if (typeof member["position"] !== "number" || !Number.isInteger(member["position"])) snapshotError(`chainMembers[${index}].position 非法`);
+  }
+  for (const [index, item] of listOf(root["evidence"], "evidence").entries()) {
+    const evidence = recordOf2(item, `evidence[${index}]`);
+    textOf(evidence["id"], `evidence[${index}].id`, 256);
+    textOf(evidence["entityId"], `evidence[${index}].entityId`, 256);
+    textOf(evidence["sourceType"], `evidence[${index}].sourceType`, 64);
+    if (!["user", "tool", "file", "session", "verification"].includes(evidence["sourceType"])) snapshotError(`evidence[${index}].sourceType 非法`);
+    textOf(evidence["sourceKeyHash"], `evidence[${index}].sourceKeyHash`, 128);
+    textOf(evidence["contentHash"], `evidence[${index}].contentHash`, 128);
+    textOf(evidence["observedAt"], `evidence[${index}].observedAt`, 64);
+    if (!Number.isFinite(Date.parse(evidence["observedAt"]))) snapshotError(`evidence[${index}].observedAt 非法`);
+    if (!["unverified", "verified", "refuted"].includes(evidence["verificationStatus"])) snapshotError(`evidence[${index}].verificationStatus 非法`);
+    if (typeof evidence["confidence"] !== "number" || evidence["confidence"] < 0 || evidence["confidence"] > 1) snapshotError(`evidence[${index}].confidence 非法`);
+  }
+  const embeddingIds = /* @__PURE__ */ new Set();
+  for (const [index, item] of listOf(root["embeddings"], "embeddings").entries()) {
+    const embedding = recordOf2(item, `embeddings[${index}]`);
+    const entityId = textOf(embedding["entityId"], `embeddings[${index}].entityId`, 256);
+    if (embeddingIds.has(entityId)) snapshotError(`embeddings 实体重复：${entityId}`);
+    embeddingIds.add(entityId);
+    if (typeof embedding["dims"] !== "number" || !Number.isInteger(embedding["dims"]) || embedding["dims"] <= 0) snapshotError(`embeddings[${index}].dims 非法`);
+    if (embedding["dims"] !== 512) snapshotError(`embeddings[${index}].dims 与本地 vector(512) 不一致`);
+    const vector = listOf(embedding["vector"], `embeddings[${index}].vector`);
+    if (vector.length !== embedding["dims"]) snapshotError(`embeddings[${index}].vector 长度与 dims 不一致`);
+    if (!vector.every((value) => typeof value === "number" && Number.isFinite(value))) snapshotError(`embeddings[${index}].vector 含非数值`);
+  }
+  for (const [index, item] of listOf(root["dependencies"], "dependencies").entries()) {
+    const dependency = recordOf2(item, `dependencies[${index}]`);
+    for (const field of ["sourceEntityId", "targetEntityId"]) {
+      textOf(dependency[field], `dependencies[${index}].${field}`, 256);
+    }
+  }
+}
+function assertSnapshot(value) {
+  const root = recordOf2(value, "snapshot");
+  if (root["format"] !== PORTABLE_FORMAT || root["formatVersion"] !== PORTABLE_FORMAT_VERSION) {
+    throw new TransferError("unsupported-format", `不支持快照格式：${String(root["format"])} v${String(root["formatVersion"])}`);
+  }
+  textOf(root["createdAt"], "createdAt", 64);
+  const migrations = listOf(root["schemaMigrations"], "schemaMigrations");
+  if (!migrations.every((name) => typeof name === "string")) snapshotError("schemaMigrations 必须是字符串数组");
+  const checksums = listOf(root["schemaChecksums"], "schemaChecksums");
+  for (const [index, item] of checksums.entries()) {
+    const checksum = recordOf2(item, `schemaChecksums[${index}]`);
+    textOf(checksum["name"], `schemaChecksums[${index}].name`, 256);
+    textOf(checksum["checksum"], `schemaChecksums[${index}].checksum`, 128);
+  }
+  assertProjects(root["projects"]);
+  const entities = listOf(root["entities"], "entities");
+  if (entities.length > 5e4) throw new TransferError("snapshot-too-large", "快照实体超过 50000 条");
+  assertEntities(root["entities"]);
+  listOf(root["chainMembers"], "chainMembers");
+  assertRelations(root);
+}
+
+// packages/v7/src/transfer/insert.ts
+var INSERT_CHUNK = 400;
+var STATE_BOARD_STATUSES = /* @__PURE__ */ new Set(["in_progress", "blocked", "waiting"]);
+function chunks(items, size = INSERT_CHUNK) {
+  const result = [];
+  for (let index = 0; index < items.length; index += size) result.push(items.slice(index, index + size));
+  return result;
+}
+function attributeString(attributes, name) {
+  const attribute = attributes.find((item) => item.name === name);
+  if (attribute === void 0 || attribute.valueKind !== "static") return void 0;
+  return typeof attribute.value === "string" && attribute.value.trim().length > 0 ? attribute.value.trim() : void 0;
+}
+function stateBoardStatus(attributes) {
+  const status = attributeString(attributes, "status");
+  return status !== void 0 && STATE_BOARD_STATUSES.has(status) ? status : void 0;
+}
+function isStateBoardState(planned) {
+  if (planned.reused || planned.source.kind !== "state" || planned.scope.kind !== "project") return false;
+  if (planned.source.archivedAt !== void 0 || planned.source.lifecycle !== "active" || !planned.source.isCurrent) return false;
+  return stateBoardStatus(planned.source.attributes) !== void 0 && attributeString(planned.source.attributes, "title") !== void 0;
+}
+function toAttribute(row) {
+  const common = {
+    name: row.name,
+    ordinal: row.ordinal,
+    required: row.isRequired,
+    ...row.confidence === void 0 ? {} : { confidence: row.confidence },
+    source: row.source
+  };
+  if (row.valueKind === "static") {
+    return { ...common, value: { kind: "static", value: row.value } };
+  }
+  return {
+    ...common,
+    value: {
+      kind: "dynamic",
+      spec: row.expr,
+      ...row.cachedValue === void 0 ? {} : { cachedValue: row.cachedValue },
+      ...row.cachedAt === void 0 ? {} : { cachedAt: row.cachedAt },
+      ...row.staleAfterMs === void 0 ? {} : { staleAfterMs: row.staleAfterMs },
+      ...row.lastError === void 0 ? {} : { lastError: row.lastError }
+    }
+  };
+}
+function scopeProjectKey(scope) {
+  return scope.kind === "global" ? "" : scope.projectKey;
+}
+function viewRow(planned) {
+  const entity = planned.source;
+  const attributes = planned.attributes.map((attribute) => mapAttribute({
+    entity_id: entity.id,
+    name: attribute.name,
+    ordinal: attribute.ordinal,
+    value_kind: attribute.valueKind,
+    value: attribute.value ?? null,
+    expr: attribute.expr ?? null,
+    cached_value: attribute.cachedValue ?? null,
+    cached_at: attribute.cachedAt ?? null,
+    stale_after_ms: attribute.staleAfterMs ?? null,
+    last_error: attribute.lastError ?? null,
+    is_required: attribute.isRequired,
+    confidence: attribute.confidence ?? null,
+    source: attribute.source
+  }));
+  const input2 = {
+    id: planned.targetId,
+    kind: entity.kind === "state_version" ? "state" : entity.kind,
+    scope: planned.scope,
+    origin: entity.origin,
+    ...entity.confidence === void 0 ? {} : { confidence: entity.confidence },
+    pinned: entity.pinned,
+    attributes
+  };
+  const view = buildViewValues(input2, { searchText: "", triggers: [] }, {
+    now: entity.updatedAt,
+    attributes,
+    isCurrent: entity.isCurrent,
+    archivedAt: entity.archivedAt ?? null,
+    lifecycle: entity.lifecycle,
+    ...entity.kind === "state_version" ? { kindOverride: "state_version" } : {}
+  });
+  return {
+    sql: `insert into omb.entity_view
+      (entity_id, kind, category, scope, project_key, title, status, event_time, attrs, search_text,
+       snippet, chars, is_current, archived_at, lifecycle, updated_at)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12::text[],$13,$14,$15,$16)
+      on conflict (entity_id) do nothing`,
+    values: [
+      planned.targetId,
+      view.kind,
+      view.category,
+      view.scope,
+      scopeProjectKey(planned.scope),
+      view.title,
+      view.status,
+      view.eventTime,
+      JSON.stringify(view.attrs),
+      view.searchText,
+      view.snippet,
+      view.chars,
+      view.isCurrent,
+      view.archivedAt,
+      view.lifecycle,
+      view.updatedAt
+    ]
+  };
+}
+function entityInsertValues(planned) {
+  const entity = planned.source;
+  return [
+    planned.targetId,
+    entity.kind,
+    entity.revision,
+    entity.origin,
+    entity.confidence ?? null,
+    entity.pinned,
+    entity.salience,
+    entity.accessCount,
+    entity.adoptionCount,
+    entity.lastAccessedAt ?? null,
+    entity.archivedAt ?? null,
+    entity.archiveReason ?? null,
+    entity.isCurrent,
+    entity.createdAt,
+    entity.updatedAt,
+    entity.contentKey ?? null,
+    entity.lifecycle,
+    entity.supersededBy ?? null,
+    entity.supersededAt ?? null,
+    entity.supersedeReason ?? null,
+    entity.retractedAt ?? null,
+    entity.retractedReason ?? null,
+    entity.validFrom ?? null,
+    entity.validTo ?? null,
+    entity.versionOf ?? null
+  ];
+}
+async function insertEntityBatch(client, part, conflict2) {
+  const values = [];
+  const placeholders = part.map((planned, index) => {
+    values.push(...entityInsertValues(planned));
+    const base = index * 25;
+    return `(${Array.from({ length: 25 }, (_, offset) => `$${base + offset + 1}`).join(",")})`;
+  });
+  const result = await client.query(
+    `insert into omb.entity
+      (id, kind, revision, origin, confidence, pinned, salience, access_count, adoption_count,
+       last_accessed_at, archived_at, archive_reason, is_current, created_at, updated_at, content_key,
+       lifecycle, superseded_by, superseded_at, supersede_reason, retracted_at, retracted_reason,
+       valid_from, valid_to, version_of)
+     values ${placeholders.join(",")}
+     on conflict (id) do nothing
+     returning id`,
+    values
+  );
+  if (result.rows.length !== part.length) throw new TransferError("concurrent-conflict", conflict2);
+}
+async function insertEntities(client, plan) {
+  const regular = plan.entities.filter((entity) => !entity.reused && entity.source.kind !== "state_version");
+  for (const part of chunks(regular)) {
+    await insertEntityBatch(client, part, "目标库在导入计划生成后写入了同 ID 实体，已回滚");
+  }
+  const versions = plan.entities.filter((entity) => !entity.reused && entity.source.kind === "state_version");
+  for (const part of chunks(versions)) {
+    await insertEntityBatch(client, part, "目标库在导入计划生成后写入了同 ID 状态历史，已回滚");
+  }
+}
+async function insertAttributes2(client, plan) {
+  for (const planned of plan.entities) {
+    if (planned.reused) continue;
+    for (const attribute of planned.attributes) {
+      await client.query(
+        `insert into omb.attribute
+          (entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_at,
+           stale_after_ms, last_error, is_required, confidence, source)
+         values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13)
+         on conflict (entity_id, name, ordinal) do nothing`,
+        [
+          planned.targetId,
+          attribute.name,
+          attribute.ordinal,
+          attribute.valueKind,
+          attribute.value === void 0 ? null : JSON.stringify(attribute.value),
+          attribute.expr === void 0 ? null : JSON.stringify(attribute.expr),
+          attribute.cachedValue === void 0 ? null : JSON.stringify(attribute.cachedValue),
+          attribute.cachedAt ?? null,
+          attribute.staleAfterMs ?? null,
+          attribute.lastError ?? null,
+          attribute.isRequired,
+          attribute.confidence ?? null,
+          attribute.source
+        ]
+      );
+    }
+  }
+}
+async function insertViewsAndTriggers(client, plan) {
+  const referenceIds = new Set(plan.entities.map((entity) => entity.targetId));
+  for (const planned of plan.entities) {
+    if (planned.reused) continue;
+    const row = viewRow(planned);
+    await client.query(row.sql, row.values);
+    const attributes = planned.attributes.map(toAttribute);
+    for (const trigger of deriveTriggers(attributes)) {
+      await client.query(
+        `insert into omb.trigger_key (entity_id, kind, key, weight) values ($1,$2,$3,$4)
+         on conflict (entity_id, kind, key) do nothing`,
+        [planned.targetId, trigger.kind, trigger.key, trigger.weight]
+      );
+    }
+    for (const reference of deriveReferences(attributes)) {
+      if (!referenceIds.has(reference.targetEntityId)) continue;
+      await client.query(
+        `insert into omb.reference
+          (source_entity_id, source_attr_name, source_ordinal, target_entity_id, target_attr_name, kind)
+         values ($1,$2,$3,$4,$5,$6) on conflict do nothing`,
+        [
+          planned.targetId,
+          reference.sourceAttrName,
+          reference.sourceOrdinal,
+          reference.targetEntityId,
+          reference.targetAttrName ?? "",
+          reference.kind
+        ]
+      );
+    }
+  }
+}
+async function insertLinks(client, plan) {
+  let inserted = 0;
+  for (const part of chunks(plan.links)) {
+    const values = [];
+    const placeholders = part.map((planned, index) => {
+      const link = planned.source;
+      const base = index * 11;
+      values.push(
+        planned.targetId,
+        link.fromId,
+        link.toId,
+        link.relation,
+        link.directed,
+        link.strength,
+        link.source,
+        link.origin,
+        link.createdAt,
+        link.updatedAt,
+        link.archivedAt ?? null
+      );
+      return `(${Array.from({ length: 11 }, (_, offset) => `$${base + offset + 1}`).join(",")})`;
+    });
+    const result = await client.query(
+      `insert into omb.link
+        (id, from_id, to_id, relation, directed, strength, source, origin, created_at, updated_at, archived_at)
+       values ${placeholders.join(",")}
+       on conflict do nothing
+       returning id`,
+      values
+    );
+    inserted += result.rows.length;
+  }
+  return inserted;
+}
+async function insertChainMembers2(client, plan) {
+  let inserted = 0;
+  for (const member of plan.chainMembers) {
+    const result = await client.query(
+      `insert into omb.chain_member (chain_id, member_id, position, added_at)
+       values ($1,$2,$3,$4) on conflict (chain_id, member_id) do nothing
+       returning chain_id`,
+      [member.chainId, member.memberId, member.source.position, member.source.addedAt]
+    );
+    inserted += result.rows.length;
+  }
+  return inserted;
+}
+async function insertEvidence2(client, plan) {
+  let inserted = 0;
+  for (const item of plan.evidence) {
+    const result = await client.query(
+      `insert into omb.evidence
+        (id, entity_id, source_type, source_id, observed_at, content_hash, confidence,
+         verification_status, subject_key, detail, created_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       on conflict do nothing
+       returning id`,
+      [
+        item.targetId,
+        item.source.entityId,
+        item.source.sourceType,
+        `portable:${item.source.sourceKeyHash}`,
+        item.source.observedAt,
+        item.source.contentHash,
+        item.source.confidence,
+        item.source.verificationStatus,
+        item.source.subjectKeyHash ?? "",
+        null,
+        item.source.observedAt
+      ]
+    );
+    inserted += result.rows.length;
+  }
+  return inserted;
+}
+async function insertEmbeddings(client, plan) {
+  let inserted = 0;
+  for (const item of plan.embeddings) {
+    const result = await client.query(
+      `insert into omb.embedding (entity_id, model, dims, embedding, updated_at)
+       values ($1,$2,$3,$4::vector,$5)
+       on conflict (entity_id) do nothing
+       returning entity_id`,
+      [item.entityId, item.source.model, item.source.dims, `[${item.source.vector.join(",")}]`, item.source.updatedAt]
+    );
+    inserted += result.rows.length;
+  }
+  return inserted;
+}
+async function insertDependencies(client, plan) {
+  let inserted = 0;
+  for (const item of plan.dependencies) {
+    const result = await client.query(
+      `insert into omb.dynamic_dependency
+        (source_entity_id, source_attr_name, source_ordinal, target_entity_id, target_attr_name, origin, relation, created_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict do nothing
+       returning source_entity_id`,
+      [
+        item.sourceEntityId,
+        item.source.sourceAttrName,
+        item.source.sourceOrdinal,
+        item.targetEntityId,
+        item.source.targetAttrName,
+        item.source.origin,
+        item.source.relation,
+        item.source.createdAt
+      ]
+    );
+    inserted += result.rows.length;
+  }
+  return inserted;
+}
+async function insertStateBoard(client, plan) {
+  for (const planned of plan.entities) {
+    if (!isStateBoardState(planned)) continue;
+    const view = buildViewValues({
+      id: planned.targetId,
+      kind: "state",
+      scope: planned.scope,
+      origin: planned.source.origin,
+      pinned: planned.source.pinned,
+      attributes: planned.attributes.map(toAttribute)
+    }, { searchText: "", triggers: [] }, {
+      now: planned.source.updatedAt,
+      attributes: planned.attributes.map(toAttribute),
+      isCurrent: planned.source.isCurrent,
+      archivedAt: planned.source.archivedAt ?? null,
+      lifecycle: planned.source.lifecycle
+    });
+    if (view.status === null || view.title === null) continue;
+    await client.query(
+      `insert into omb.state_board (entity_id, project_key, title, status, event_time, revision, updated_at)
+       values ($1,$2,$3,$4,$5,$6,$7)
+       on conflict (entity_id) do nothing`,
+      [
+        planned.targetId,
+        scopeProjectKey(planned.scope),
+        view.title,
+        view.status,
+        view.eventTime,
+        planned.source.revision,
+        planned.source.updatedAt
+      ]
+    );
+  }
+}
+
+// packages/v7/src/transfer/import.ts
+var ID_KIND = {
+  memory: "memory",
+  state: "state",
+  chain: "chain",
+  state_version: "stateVersion"
+};
+var INSERT_CHUNK2 = 400;
+function chunks2(items, size = INSERT_CHUNK2) {
+  const result = [];
+  for (let index = 0; index < items.length; index += size) result.push(items.slice(index, index + size));
+  return result;
+}
+function hintOf2(value) {
+  const text2 = value.trim().replace(/[\\/]+$/u, "");
+  return (text2.split(/[\\/]/u).filter(Boolean).at(-1) ?? "project").replace(/\.git$/iu, "").slice(0, 80) || "project";
+}
+function normalizedSegments(value) {
+  return value.trim().replace(/\\/gu, "/").replace(/\/+/gu, "/").replace(/\/$/u, "").replace(/\.git$/iu, "").toLowerCase().split("/").filter(Boolean);
+}
+function pathSuffixHash2(value) {
+  const segments = normalizedSegments(value);
+  if (segments.length === 0) return void 0;
+  return createHash11("sha256").update(segments.slice(-2).join("/")).digest("hex").slice(0, 16);
+}
+async function assertSchema(db, snapshot) {
+  const rows = (await db.query(
+    "select name, checksum from omb.schema_migrations order by name asc"
+  )).rows;
+  const target = new Map(rows.map((row) => [row.name, row.checksum]));
+  const missing = snapshot.schemaMigrations.filter((name) => !target.has(name));
+  if (missing.length > 0) throw new TransferError("schema-mismatch", `目标库缺少迁移：${missing.join(", ")}`);
+  for (const migration of snapshot.schemaChecksums ?? []) {
+    if (target.get(migration.name) !== migration.checksum) {
+      throw new TransferError("schema-mismatch", `迁移校验和不一致：${migration.name}`);
+    }
+  }
+  return rows.map((row) => row.name);
+}
+async function targetProjects(db) {
+  const rows = (await db.query(
+    `select workspace_id, project_id, repository_id, branch_id, project_root, legacy_keys, last_seen_at
+       from omb.project_identity
+      order by last_seen_at desc, workspace_id asc
+      limit 5000`
+  )).rows;
+  return rows.map((row) => ({
+    workspaceId: row.workspace_id,
+    projectId: row.project_id,
+    ...row.repository_id === null ? {} : { repositoryId: row.repository_id },
+    ...row.branch_id === null ? {} : { branchId: row.branch_id },
+    rootHint: hintOf2(row.project_root),
+    legacyKeys: row.legacy_keys,
+    ...pathSuffixHash2(row.project_root) === void 0 ? {} : { pathSuffixHash: pathSuffixHash2(row.project_root) },
+    ...iso(row.last_seen_at) === void 0 ? {} : { lastSeenAt: iso(row.last_seen_at) }
+  }));
+}
+function autoMatch(project, target) {
+  if (project.identityKind !== "legacy-path" && project.identityKind !== "orphan") {
+    const sameProject = target.filter((row) => row.projectId === project.projectId);
+    if (sameProject.length > 0) return sameProject[0];
+  }
+  if (project.repositoryId !== void 0) {
+    const sameRepo = target.filter((row) => row.repositoryId === project.repositoryId);
+    if (sameRepo.length > 0) return sameRepo[0];
+  }
+  if (project.pathSuffixHash !== void 0) {
+    const sameSuffix = target.filter((row) => row.pathSuffixHash === project.pathSuffixHash);
+    if (sameSuffix.length > 0) {
+      const sameRoot = sameSuffix.filter((row) => row.rootHint.toLowerCase() === project.rootHint.toLowerCase());
+      return sameRoot.length === 1 ? sameRoot[0] : sameSuffix[0];
+    }
+  }
+  if (project.legacyKeys !== void 0 && project.legacyKeys.length > 0) {
+    const keys = new Set(project.legacyKeys);
+    const sameLegacy = target.filter((row) => (row.legacyKeys ?? []).some((key) => keys.has(key)));
+    if (sameLegacy.length === 1) return sameLegacy[0];
+  }
+  const sameHint = target.filter((row) => row.rootHint.toLowerCase() === project.rootHint.toLowerCase());
+  return sameHint.length === 1 ? sameHint[0] : void 0;
+}
+function resolveProjects(projects, target, mapping) {
+  const map2 = /* @__PURE__ */ new Map();
+  const previews = [];
+  const warnings = [];
+  for (const project of projects) {
+    const explicit = mapping?.[project.ref];
+    let matched;
+    if (explicit === null) {
+      matched = void 0;
+    } else if (typeof explicit === "string") {
+      matched = target.find((row) => row.workspaceId === explicit);
+      if (matched === void 0) warnings.push(`项目 ${project.ref} 指定的目标工作区不存在：${explicit}`);
+    } else {
+      matched = autoMatch(project, target);
+    }
+    if (matched !== void 0) map2.set(project.ref, matched);
+    previews.push({
+      ref: project.ref,
+      projectId: project.projectId,
+      ...project.repositoryId === void 0 ? {} : { repositoryId: project.repositoryId },
+      rootHint: project.rootHint,
+      sourceWorkspaceId: project.workspaceId,
+      ...matched === void 0 ? {} : { matchedWorkspaceId: matched.workspaceId }
+    });
+  }
+  return { map: map2, previews, warnings };
+}
+function rewriteAttributes(entity, targetId, scope, profileKey) {
+  const scopeValue = scope.kind === "global" ? { kind: "global" } : { kind: "project", projectKey: scope.projectKey };
+  return entity.attributes.map((attribute) => {
+    if (attribute.name === "id") return { ...attribute, value: targetId };
+    if (attribute.name === "scope") return { ...attribute, value: scopeValue };
+    if (attribute.name === "profileKey" && profileKey !== void 0) return { ...attribute, value: profileKey };
+    return attribute;
+  });
+}
+var DYNAMIC_REF_KEYS = ["entityId"];
+function dynamicRefIds(value, out) {
+  if (Array.isArray(value)) {
+    for (const item of value) dynamicRefIds(item, out);
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  const record2 = value;
+  for (const key of DYNAMIC_REF_KEYS) {
+    if (typeof record2[key] === "string") out.add(record2[key]);
+  }
+  const refs = record2["refs"];
+  if (Array.isArray(refs)) {
+    for (const ref of refs) {
+      if (typeof ref === "object" && ref !== null && typeof ref["entityId"] === "string") {
+        out.add(ref["entityId"]);
+      }
+    }
+  }
+  const input2 = record2["input"];
+  if (typeof input2 === "object" && input2 !== null && typeof input2["entityId"] === "string") {
+    out.add(input2["entityId"]);
+  }
+}
+function rewriteDynamicSpec(value, idMap) {
+  if (Array.isArray(value)) return value.map((item) => rewriteDynamicSpec(item, idMap));
+  if (typeof value !== "object" || value === null) return value;
+  const record2 = { ...value };
+  if (typeof record2["entityId"] === "string") record2["entityId"] = idMap.get(record2["entityId"]) ?? record2["entityId"];
+  if (Array.isArray(record2["refs"])) {
+    record2["refs"] = record2["refs"].map((ref) => {
+      if (typeof ref !== "object" || ref === null) return ref;
+      const item = { ...ref };
+      if (typeof item["entityId"] === "string") item["entityId"] = idMap.get(item["entityId"]) ?? item["entityId"];
+      return item;
+    });
+  }
+  if (typeof record2["input"] === "object" && record2["input"] !== null) {
+    const input2 = { ...record2["input"] };
+    if (typeof input2["entityId"] === "string") input2["entityId"] = idMap.get(input2["entityId"]) ?? input2["entityId"];
+    record2["input"] = input2;
+  }
+  if (record2["kind"] === "code" && typeof record2["source"] === "string") {
+    let source = record2["source"];
+    for (const [from, to] of idMap) {
+      if (from === to) continue;
+      source = source.split(JSON.stringify(from)).join(JSON.stringify(to));
+      source = source.split(`'${from}'`).join(`'${to}'`);
+    }
+    record2["source"] = source;
+  }
+  return record2;
+}
+function dynamicRefsNeedRemap(planned, entityMap) {
+  const ids = /* @__PURE__ */ new Set();
+  for (const attribute of planned.baseAttributes) {
+    if (attribute.valueKind === "dynamic") dynamicRefIds(attribute.expr, ids);
+  }
+  for (const id of ids) {
+    const target = entityMap.get(id);
+    if (target !== void 0 && target.targetId !== id) return true;
+  }
+  return false;
+}
+async function existingEntities(db, ids) {
+  const map2 = /* @__PURE__ */ new Map();
+  for (const part of chunks2(ids)) {
+    const rows = (await db.query(
+      "select e.id, e.kind, e.content_key, e.is_current, e.lifecycle, e.archived_at, v.title, v.status, v.event_time, v.attrs from omb.entity e join omb.entity_view v on v.entity_id = e.id where e.id = any($1::text[])",
+      [part]
+    )).rows;
+    for (const row of rows) map2.set(row.id, row);
+  }
+  return map2;
+}
+async function existingLinkIds(db, ids) {
+  const map2 = /* @__PURE__ */ new Map();
+  for (const part of chunks2(ids)) {
+    const rows = (await db.query(
+      "select id, from_id, to_id, relation, directed from omb.link where id = any($1::text[])",
+      [part]
+    )).rows;
+    for (const row of rows) map2.set(row.id, row);
+  }
+  return map2;
+}
+async function existingEvidenceKeys(db, entityIds) {
+  const set2 = /* @__PURE__ */ new Set();
+  for (const part of chunks2(entityIds)) {
+    const rows = (await db.query(
+      `select entity_id, source_type, source_id, content_hash from omb.evidence
+        where entity_id = any($1::text[])`,
+      [part]
+    )).rows;
+    for (const row of rows) set2.add(`${row.entity_id}|${row.source_type}|${row.source_id}|${row.content_hash}`);
+  }
+  return set2;
+}
+async function existingEmbeddingIds(db, entityIds) {
+  const set2 = /* @__PURE__ */ new Set();
+  for (const part of chunks2(entityIds)) {
+    const rows = (await db.query(
+      "select entity_id from omb.embedding where entity_id = any($1::text[])",
+      [part]
+    )).rows;
+    for (const row of rows) set2.add(row.entity_id);
+  }
+  return set2;
+}
+function canonicalJson3(value) {
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson3(item)).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    return `{${Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson3(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+function sameNonMemoryContent(entity, current) {
+  if (current.is_current !== entity.isCurrent || current.lifecycle !== entity.lifecycle) return false;
+  if (iso(current.archived_at) !== entity.archivedAt) return false;
+  const source = {};
+  for (const attribute of entity.attributes) {
+    if (attribute.isRequired || attribute.name === "id" || attribute.name === "scope") continue;
+    const value = attribute.valueKind === "static" ? attribute.value : attribute.cachedValue;
+    if (value !== void 0) source[attribute.name] = value;
+  }
+  const target = {};
+  for (const [key, value] of Object.entries(current.attrs)) {
+    if (key === "id" || key === "scope") continue;
+    target[key] = value;
+  }
+  if (canonicalJson3(source) !== canonicalJson3(target)) return false;
+  const sourceTitle = attributeString(entity.attributes, "title") ?? null;
+  if (sourceTitle !== current.title) return false;
+  const sourceStatus = attributeString(entity.attributes, "status") ?? null;
+  if (sourceStatus !== current.status) return false;
+  const sourceTime = attributeString(entity.attributes, "time");
+  const targetTime = iso(current.event_time);
+  if (sourceTime === void 0 ? targetTime !== void 0 : Date.parse(sourceTime) !== Date.parse(targetTime ?? "")) return false;
+  return true;
+}
+function planEntities(snapshot, resolved, existing, warnings) {
+  const entityMap = /* @__PURE__ */ new Map();
+  for (const entity of snapshot.entities) {
+    const project = entity.projectRef === void 0 ? void 0 : resolved.map.get(entity.projectRef);
+    if (entity.scope === "project" && project === void 0) continue;
+    const scope = entity.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: project?.projectId };
+    const profile = entity.profileRef === void 0 ? void 0 : resolved.map.get(entity.profileRef);
+    let profileKey;
+    if (entity.kind === "chain" && entity.profileRef !== void 0) {
+      if (profile === void 0) {
+        warnings.push(`画像链 ${entity.id} 的绑定工作区未匹配，已跳过`);
+        continue;
+      }
+      profileKey = profile.workspaceId;
+    }
+    const current = existing.get(entity.id);
+    const baseAttributes = rewriteAttributes(entity, entity.id, scope, profileKey);
+    const baseKey = entity.kind === "memory" ? contentHashOf({
+      id: entity.id,
+      kind: "memory",
+      scope,
+      origin: entity.origin,
+      pinned: entity.pinned,
+      attributes: baseAttributes.map(toAttribute)
+    }) : entity.contentKey ?? null;
+    const sameContent = current !== void 0 && current.kind === entity.kind && (entity.kind === "memory" ? current.content_key === baseKey : sameNonMemoryContent({ ...entity, attributes: baseAttributes }, current));
+    const reused = sameContent;
+    const remapped = current !== void 0 && !sameContent;
+    const targetId = remapped ? newId(ID_KIND[entity.kind]) : entity.id;
+    if (remapped) warnings.push(`实体 ${entity.id} 与目标库同 ID 内容不同，已导入为新副本`);
+    entityMap.set(entity.id, {
+      source: entity,
+      targetId,
+      reused,
+      remapped,
+      scope,
+      attributes: reused ? [] : baseAttributes,
+      baseAttributes,
+      ...profileKey === void 0 ? {} : { profileKey }
+    });
+  }
+  return entityMap;
+}
+function dropConflictingProfiles(entityMap, bindingIds, warnings) {
+  let changed = false;
+  for (const [sourceId, planned] of [...entityMap.entries()]) {
+    if (planned.reused || planned.source.kind !== "chain") continue;
+    const owner = attributeString(planned.source.attributes, "profileOwner");
+    const key = attributeString(planned.source.attributes, "profileKey");
+    if (owner === void 0 || key === void 0) continue;
+    const existingId = bindingIds.get(`${owner}|${key}`);
+    if (existingId !== void 0 && existingId !== planned.targetId) {
+      entityMap.delete(sourceId);
+      warnings.push(`目标库已有 ${owner}/${key} 画像链，跳过 ${sourceId}`);
+      changed = true;
+    }
+  }
+  return changed;
+}
+function resolveLifecycleRefs(entityMap, existing, warnings) {
+  let changed = false;
+  const byTarget = new Map([...entityMap.values()].map((planned) => [planned.targetId, planned]));
+  const liveTargets = new Set(byTarget.keys());
+  const resolveRef2 = (ref) => {
+    const direct = entityMap.get(ref)?.targetId;
+    if (direct !== void 0) return direct;
+    const target = byTarget.get(ref);
+    if (target !== void 0 && liveTargets.has(target.targetId)) return target.targetId;
+    return existing.has(ref) ? ref : void 0;
+  };
+  for (const [sourceId, planned] of [...entityMap.entries()]) {
+    const source = planned.source;
+    if (source.supersededBy !== void 0) {
+      const targetSuperseded = resolveRef2(source.supersededBy);
+      if (targetSuperseded === void 0) {
+        entityMap.delete(sourceId);
+        liveTargets.delete(planned.targetId);
+        warnings.push(`取代关系目标缺失，跳过 ${sourceId}`);
+        changed = true;
+        continue;
+      }
+      if (targetSuperseded !== source.supersededBy) {
+        planned.source = { ...source, supersededBy: targetSuperseded };
+        changed = true;
+      }
+    }
+    const current = planned.source;
+    if (current.versionOf !== void 0) {
+      const targetParent = resolveRef2(current.versionOf);
+      if (targetParent === void 0) {
+        entityMap.delete(sourceId);
+        liveTargets.delete(planned.targetId);
+        warnings.push(`状态历史父实体缺失，跳过 ${sourceId}`);
+        changed = true;
+        continue;
+      }
+      if (targetParent !== current.versionOf) {
+        planned.source = { ...current, versionOf: targetParent };
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+function remapReusedGroups(entityMap) {
+  let changed = false;
+  for (const planned of entityMap.values()) {
+    if (!planned.reused) continue;
+    const needsGroupRemap = planned.baseAttributes.some(
+      (attribute) => attribute.name === "group" && Array.isArray(attribute.value) && attribute.value.some((member) => {
+        if (typeof member !== "string") return true;
+        const target = entityMap.get(member);
+        return target === void 0 || target.targetId !== member || !target.reused;
+      })
+    );
+    if (!needsGroupRemap && !dynamicRefsNeedRemap(planned, entityMap)) continue;
+    planned.reused = false;
+    planned.remapped = true;
+    planned.targetId = newId(ID_KIND[planned.source.kind]);
+    planned.attributes = planned.baseAttributes;
+    changed = true;
+  }
+  return changed;
+}
+function normalizePlan(entityMap, existing, bindingIds, warnings) {
+  for (let pass = 0; pass < Math.min(entityMap.size + 2, 16); pass += 1) {
+    const groupChanged = remapReusedGroups(entityMap);
+    const profileChanged = dropConflictingProfiles(entityMap, bindingIds, warnings);
+    const lifecycleChanged = resolveLifecycleRefs(entityMap, existing, warnings);
+    if (!groupChanged && !profileChanged && !lifecycleChanged) break;
+  }
+}
+function rewritePlannedEntities(entityMap) {
+  const idMap = new Map([...entityMap.entries()].map(([sourceId, planned]) => [sourceId, planned.targetId]));
+  for (const planned of entityMap.values()) {
+    if (planned.reused) continue;
+    const rewritten = planned.baseAttributes.map((attribute) => {
+      let next = attribute;
+      if (attribute.name === "group" && Array.isArray(attribute.value)) {
+        const members2 = attribute.value.map((member) => typeof member === "string" ? idMap.get(member) : void 0).filter((member) => member !== void 0);
+        next = { ...next, value: members2 };
+      }
+      if (next.valueKind === "dynamic" && next.expr !== void 0) {
+        next = { ...next, expr: rewriteDynamicSpec(next.expr, idMap) };
+      }
+      return next;
+    });
+    const targetAttributes = rewriteAttributes({ ...planned.source, attributes: rewritten }, planned.targetId, planned.scope, planned.profileKey);
+    const contentKey = planned.source.kind === "memory" ? contentHashOf({
+      id: planned.targetId,
+      kind: "memory",
+      scope: planned.scope,
+      origin: planned.source.origin,
+      pinned: planned.source.pinned,
+      attributes: targetAttributes.map(toAttribute)
+    }) : planned.source.contentKey;
+    planned.attributes = targetAttributes;
+    planned.source = { ...planned.source, attributes: targetAttributes, ...contentKey === null ? {} : { contentKey } };
+  }
+}
+function planLinks(snapshot, entityTarget, existingLinks) {
+  const links = [];
+  let skipped3 = 0;
+  for (const link of snapshot.links) {
+    const from = entityTarget.get(link.fromId);
+    const to = entityTarget.get(link.toId);
+    if (from === void 0 || to === void 0) {
+      skipped3 += 1;
+      continue;
+    }
+    const current = existingLinks.get(link.id);
+    const collision = current !== void 0 && (current.from_id !== from || current.to_id !== to || current.relation !== link.relation || current.directed !== link.directed);
+    links.push({ source: { ...link, fromId: from, toId: to }, targetId: collision ? newId("link") : link.id });
+  }
+  return { links, skipped: skipped3 };
+}
+function planChainMembers(snapshot, entityTarget) {
+  const chainMembers = [];
+  for (const member of snapshot.chainMembers) {
+    const chainId = entityTarget.get(member.chainId);
+    const memberId = entityTarget.get(member.memberId);
+    if (chainId === void 0 || memberId === void 0) continue;
+    chainMembers.push({ source: member, chainId, memberId });
+  }
+  return chainMembers;
+}
+async function planEvidence(db, snapshot, entityMap, entityTarget) {
+  const entityIds = [...new Set([...entityMap.values()].map((entity) => entity.targetId))];
+  const existingKeys = await existingEvidenceKeys(db, entityIds);
+  const byTarget = new Map([...entityMap.values()].map((planned) => [planned.targetId, planned]));
+  const evidence = [];
+  const seen = /* @__PURE__ */ new Set();
+  let skipped3 = 0;
+  for (const item of snapshot.evidence) {
+    const entityId = entityTarget.get(item.entityId);
+    if (entityId === void 0) {
+      skipped3 += 1;
+      continue;
+    }
+    const sourceId = `portable:${item.sourceKeyHash}`;
+    const contentHash = byTarget.get(entityId)?.source.contentKey ?? item.contentHash;
+    const key = `${entityId}|tool|${sourceId}|${contentHash}`;
+    if (existingKeys.has(key) || seen.has(key)) {
+      skipped3 += 1;
+      continue;
+    }
+    seen.add(key);
+    evidence.push({
+      source: {
+        ...item,
+        entityId,
+        sourceType: "tool",
+        contentHash,
+        verificationStatus: "unverified",
+        subjectKeyHash: createHash11("sha256").update(`portable\0${entityId}`).digest("hex").slice(0, 24)
+      },
+      targetId: newId("evidence")
+    });
+  }
+  return { evidence, skipped: skipped3 };
+}
+async function planEmbeddings(db, snapshot, entityMap, entityTarget) {
+  const entityIds = [...new Set([...entityMap.values()].map((entity) => entity.targetId))];
+  const existing = await existingEmbeddingIds(db, entityIds);
+  const embeddings = [];
+  for (const item of snapshot.embeddings) {
+    const entityId = entityTarget.get(item.entityId);
+    if (entityId === void 0 || existing.has(entityId)) continue;
+    embeddings.push({ source: { ...item, entityId }, entityId });
+  }
+  return embeddings;
+}
+function planDependencies(snapshot, entityTarget) {
+  const dependencies = [];
+  for (const item of snapshot.dependencies) {
+    const sourceEntityId = entityTarget.get(item.sourceEntityId);
+    const targetEntityId = entityTarget.get(item.targetEntityId);
+    if (sourceEntityId === void 0 || targetEntityId === void 0) continue;
+    dependencies.push({ source: { ...item, sourceEntityId, targetEntityId }, sourceEntityId, targetEntityId });
+  }
+  return dependencies;
+}
+function buildCounts(input2) {
+  const finalEntities = [...input2.entityMap.values()];
+  const newEntities = finalEntities.filter((entity) => !entity.reused);
+  return {
+    entities: newEntities.length,
+    attributes: newEntities.reduce((sum, entity) => sum + entity.attributes.length, 0),
+    links: input2.links.length,
+    chainMembers: input2.chainMembers.length,
+    evidence: input2.evidence.length,
+    embeddings: input2.embeddings.length,
+    views: newEntities.length,
+    stateBoard: newEntities.filter(isStateBoardState).length,
+    reusedEntities: finalEntities.filter((entity) => entity.reused).length,
+    remappedEntities: finalEntities.filter((entity) => entity.remapped).length,
+    skippedEntities: input2.snapshot.entities.length - finalEntities.length,
+    skippedLinks: input2.skippedLinks,
+    skippedEvidence: input2.skippedEvidence
+  };
+}
+async function buildPlan(db, snapshot, mapping, target) {
+  assertSnapshot(snapshot);
+  const warnings = [];
+  const resolved = resolveProjects(snapshot.projects, target, mapping);
+  warnings.push(...resolved.warnings);
+  const existing = await existingEntities(db, snapshot.entities.map((entity) => entity.id));
+  const entityMap = planEntities(snapshot, resolved, existing, warnings);
+  const profileBindings = (await db.query(
+    `select entity_id, attrs->>'profileOwner' as owner, attrs->>'profileKey' as key
+       from omb.entity_view
+      where kind='chain' and archived_at is null and is_current and lifecycle='active'
+        and attrs->>'chainRole'='profile'`
+  )).rows;
+  const bindingIds = new Map(profileBindings.map((row) => [`${row.owner}|${row.key}`, row.entity_id]));
+  normalizePlan(entityMap, existing, bindingIds, warnings);
+  rewritePlannedEntities(entityMap);
+  const entityTarget = new Map([...entityMap.entries()].map(([sourceId, planned]) => [sourceId, planned.targetId]));
+  const existingLinks = await existingLinkIds(db, snapshot.links.map((link) => link.id));
+  const { links, skipped: skippedLinks } = planLinks(snapshot, entityTarget, existingLinks);
+  const chainMembers = planChainMembers(snapshot, entityTarget);
+  const plannedEvidence = await planEvidence(db, snapshot, entityMap, entityTarget);
+  const embeddings = await planEmbeddings(db, snapshot, entityMap, entityTarget);
+  const dependencies = planDependencies(snapshot, entityTarget);
+  const counts = buildCounts({
+    snapshot,
+    entityMap,
+    links,
+    chainMembers,
+    evidence: plannedEvidence.evidence,
+    embeddings,
+    skippedLinks,
+    skippedEvidence: plannedEvidence.skipped
+  });
+  return {
+    entities: [...entityMap.values()],
+    links,
+    chainMembers,
+    evidence: plannedEvidence.evidence,
+    embeddings,
+    dependencies,
+    counts,
+    warnings,
+    projects: resolved.previews
+  };
+}
+async function previewPortableImport(db, snapshot, options = {}) {
+  assertSnapshot(snapshot);
+  const live = db;
+  const targetSchema = await assertSchema(live, snapshot);
+  const target = options.targetProjectRows ?? await targetProjects(live);
+  const plan = await buildPlan(live, snapshot, options.mapping, target);
+  return {
+    ok: true,
+    formatVersion: snapshot.formatVersion,
+    createdAt: snapshot.createdAt,
+    sourceSchema: snapshot.schemaMigrations,
+    targetSchema,
+    projects: plan.projects,
+    targetProjects: target,
+    counts: plan.counts,
+    warnings: plan.warnings,
+    mappingRequired: plan.projects.some((project) => project.matchedWorkspaceId === void 0)
+  };
+}
+async function importPortableSnapshot(db, snapshot, options = {}) {
+  assertSnapshot(snapshot);
+  const live = db;
+  await assertSchema(live, snapshot);
+  const target = options.targetProjectRows ?? await targetProjects(live);
+  const result = await db.transactionWithin(12e4, async (client) => {
+    const tx = client;
+    await tx.query("select pg_advisory_xact_lock(hashtext('omb:portable-import'))");
+    const plan = await buildPlan(tx, snapshot, options.mapping, target);
+    await insertEntities(tx, plan);
+    await insertAttributes2(tx, plan);
+    await insertViewsAndTriggers(tx, plan);
+    const links = await insertLinks(tx, plan);
+    const chainMembers = await insertChainMembers2(tx, plan);
+    const evidence = await insertEvidence2(tx, plan);
+    const embeddings = await insertEmbeddings(tx, plan);
+    await insertDependencies(tx, plan);
+    await insertStateBoard(tx, plan);
+    return {
+      plan,
+      counts: { ...plan.counts, links, chainMembers, evidence, embeddings }
+    };
+  });
+  return {
+    ok: true,
+    projects: result.plan.projects,
+    counts: result.counts,
+    warnings: result.plan.warnings
+  };
+}
+
+// plugin/v7/transfer-routes.ts
+var PREFIX = "/omb/transfer";
+var EXPORT_PATH = `${PREFIX}/export`;
+var IMPORT_PATH = `${PREFIX}/import`;
+var MAX_TRANSFER_BYTES = 64 * 1024 * 1024;
+var BACKUP_PREFIX = "omb-backup";
+function isOwnerPeer(peer) {
+  return typeof peer === "object" && peer !== null && peer.principal?.kind === "owner";
+}
+var UNAVAILABLE = { available: false, reason: "宿主没有可用的 webServer", dispose: () => {
+} };
+function headerValue(req, name) {
+  const value = req.headers[name];
+  return Array.isArray(value) ? value[0] : value;
+}
+function sameOrigin(req, origin) {
+  if (headerValue(req, "sec-fetch-site") === "cross-site") return false;
+  const requestOrigin = headerValue(req, "origin");
+  if (requestOrigin === void 0 || requestOrigin === "") return true;
+  const host = headerValue(req, "host");
+  if (host !== void 0 && (requestOrigin === `http://${host}` || requestOrigin === `https://${host}`)) return true;
+  if (origin !== void 0) {
+    try {
+      return requestOrigin === new URL(origin).origin;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+function sendJson(res, status, value) {
+  const text2 = JSON.stringify(value);
+  res.statusCode = status;
+  res.setHeader("cache-control", "no-store");
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("referrer-policy", "no-referrer");
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.end(text2);
+}
+function fail2(res, status, code, detail) {
+  sendJson(res, status, { ok: false, code, error: detail });
+}
+function statusForTransferError(code) {
+  if (code === "schema-mismatch" || code === "concurrent-conflict") return 409;
+  if (code === "snapshot-too-large" || code === "backup-too-large" || code === "export-too-large") return 413;
+  if (code === "internal") return 500;
+  return 400;
+}
+async function readJsonBody(req) {
+  const contentType = headerValue(req, "content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (contentType !== "application/json") return { ok: false, reason: "请求体必须是 application/json" };
+  const chunks3 = [];
+  let size = 0;
+  try {
+    for await (const chunk of req) {
+      size += chunk.byteLength;
+      if (size > MAX_TRANSFER_BYTES) {
+        req.resume?.();
+        return { ok: false, reason: "快照超过 64 MiB 上限" };
+      }
+      chunks3.push(chunk);
+    }
+  } catch {
+    return { ok: false, reason: "请求体读取失败" };
+  }
+  try {
+    return { ok: true, value: JSON.parse(Buffer.concat(chunks3.map((chunk) => Buffer.from(chunk))).toString("utf8")) };
+  } catch {
+    return { ok: false, reason: "请求体不是合法 JSON" };
+  }
+}
+function asSnapshot(value) {
+  if (typeof value !== "object" || value === null) throw new TransferError("invalid-snapshot", "缺少 snapshot");
+  return value;
+}
+function mappingOf(value) {
+  if (value === void 0) return void 0;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TransferError("invalid-mapping", "mapping 必须是对象");
+  }
+  const mapping = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item !== null && typeof item !== "string") throw new TransferError("invalid-mapping", `mapping.${key} 必须是 workspaceId 或 null`);
+    mapping[key] = item;
+  }
+  return mapping;
+}
+function timestamp() {
+  return (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/gu, "-").replace("T", "-").slice(0, 19);
+}
+async function writeBackup(db) {
+  const dir = process.env.OMB_BACKUP_DIR?.trim() || join5(homedir(), ".dsh", "omb-backups");
+  await mkdir(dir, { recursive: true, mode: 448 });
+  const path2 = join5(dir, `${BACKUP_PREFIX}-${timestamp()}-${randomUUID5().slice(0, 8)}.json`);
+  const snapshot = await exportPortableSnapshot(db);
+  const text2 = JSON.stringify(snapshot);
+  if (Buffer.byteLength(text2, "utf8") > MAX_TRANSFER_BYTES) {
+    throw new TransferError("backup-too-large", "备份快照超过 64 MiB，已中止导入");
+  }
+  await writeFile(path2, text2, { encoding: "utf8", mode: 384, flag: "wx" });
+  return path2;
+}
+function createTransferRoutes(ctx, options) {
+  const raw = readService(ctx, "webServer");
+  const register = methodOf(raw, "register");
+  if (register === void 0) return UNAVAILABLE;
+  const server = raw;
+  const origin = (() => {
+    try {
+      const value = raw.getOrigin;
+      return typeof value === "string" ? value : void 0;
+    } catch {
+      return void 0;
+    }
+  })();
+  const guard = (handler) => async (req, res, peer) => {
+    if (!isOwnerPeer(peer)) {
+      fail2(res, 403, "owner-required", "导出/导入只允许已认证的 owner");
+      return;
+    }
+    if (!sameOrigin(req, origin)) {
+      fail2(res, 403, "origin-mismatch", "请求来源与当前实例不一致");
+      return;
+    }
+    try {
+      await handler(req, res);
+    } catch (error62) {
+      const code = error62 instanceof TransferError ? error62.code : "internal";
+      const message = error62 instanceof Error ? error62.message : String(error62);
+      options.logger.warn("导出/导入失败", { code, message });
+      if (!res.headersSent) {
+        fail2(res, statusForTransferError(code), code, code === "internal" ? "导出/导入失败，请查看 OMB 日志" : message);
+      } else {
+        res.destroy?.();
+      }
+    }
+  };
+  const disposers = [];
+  try {
+    disposers.push(server.register({
+      kind: "exact",
+      path: EXPORT_PATH,
+      auth: "required",
+      handler: guard(async (req, res) => {
+        if (req.method !== "GET") {
+          fail2(res, 405, "method-not-allowed", "导出只接受 GET");
+          return;
+        }
+        const snapshot = await exportPortableSnapshot(options.db);
+        const text2 = JSON.stringify(snapshot);
+        if (Buffer.byteLength(text2, "utf8") > MAX_TRANSFER_BYTES) {
+          fail2(res, 413, "export-too-large", "快照超过 64 MiB");
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader("cache-control", "no-store");
+        res.setHeader("x-content-type-options", "nosniff");
+        res.setHeader("referrer-policy", "no-referrer");
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.setHeader("content-disposition", `attachment; filename="omb-portable-${timestamp()}.json"`);
+        res.end(text2);
+      })
+    }));
+    disposers.push(server.register({
+      kind: "exact",
+      path: IMPORT_PATH,
+      auth: "required",
+      handler: guard(async (req, res) => {
+        if (req.method !== "POST") {
+          fail2(res, 405, "method-not-allowed", "导入只接受 POST");
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!body.ok) {
+          fail2(res, 400, "body-invalid", body.reason);
+          return;
+        }
+        if (typeof body.value !== "object" || body.value === null || Array.isArray(body.value)) {
+          fail2(res, 400, "body-invalid", "请求体必须是对象");
+          return;
+        }
+        const record2 = body.value;
+        const snapshot = asSnapshot(record2["snapshot"]);
+        const dryRun = record2["dryRun"] !== false;
+        const mapping = mappingOf(record2["mapping"]);
+        if (dryRun) {
+          const preview = await previewPortableImport(options.db, snapshot, { ...mapping === void 0 ? {} : { mapping } });
+          sendJson(res, 200, preview);
+          return;
+        }
+        await previewPortableImport(options.db, snapshot, { ...mapping === void 0 ? {} : { mapping } });
+        const backupPath = await writeBackup(options.db);
+        const result = await importPortableSnapshot(options.db, snapshot, { ...mapping === void 0 ? {} : { mapping } });
+        sendJson(res, 200, { ...result, backupPath });
+      })
+    }));
+  } catch (error62) {
+    for (const dispose of disposers) dispose();
+    const reason = error62 instanceof Error ? error62.message : String(error62);
+    options.logger.warn("导出/导入路由注册失败", { reason });
+    return { available: false, reason, dispose: () => {
+    } };
+  }
+  return {
+    available: true,
+    dispose: () => {
+      for (const dispose of disposers) {
+        try {
+          dispose();
+        } catch {
+        }
+      }
+    }
+  };
+}
+
+// plugin/v7/instance.ts
+import { createHash as createHash12 } from "node:crypto";
+
 // packages/v7/src/version.ts
-var OMB_VERSION = "7.6.2";
+var OMB_VERSION = "7.6.5";
 
 // plugin/v7/instance.ts
 var states = /* @__PURE__ */ new WeakMap();
@@ -45726,7 +47458,7 @@ function keyOf(config2) {
     timeZone: config2.timeZone,
     residentBudget: config2.residentBudget
   };
-  return createHash10("sha256").update(JSON.stringify(relevant)).digest("hex");
+  return createHash12("sha256").update(JSON.stringify(relevant)).digest("hex");
 }
 function lease(state, entry) {
   let disposal;
@@ -45972,6 +47704,29 @@ function applyRuntime(ctx, parsed) {
     resolveContext: identities.resolveContext,
     resolveIdentity: identities.resolveIdentity
   });
+  let routeHandle;
+  let routesDisposed = false;
+  const transferRoutes = {
+    dispose: () => {
+      routesDisposed = true;
+      routeHandle?.dispose();
+      routeHandle = void 0;
+    }
+  };
+  const installRoutes = (scope) => {
+    if (routesDisposed) return;
+    routeHandle?.dispose();
+    routeHandle = createTransferRoutes(scope, { db: store.db, logger });
+    if (routesDisposed) {
+      routeHandle.dispose();
+      routeHandle = void 0;
+    }
+  };
+  if (typeof ctx.inject === "function") {
+    ctx.inject(["webServer"], installRoutes);
+  } else {
+    installRoutes(ctx);
+  }
   supervisor.logWiringSummary();
   return createDisposer({
     logger,
@@ -45989,7 +47744,8 @@ function applyRuntime(ctx, parsed) {
     queue,
     embedder,
     store,
-    managedDb
+    managedDb,
+    transferRoutes
   });
 }
 export {

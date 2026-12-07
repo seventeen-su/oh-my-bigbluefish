@@ -2,3 +2,5 @@
 {"component":"app","version":"7.5.15","bump":"patch","patchChanges":4,"commit":"ab41704","releasedAt":"2026-12-05","note":"review hardening: T0 direct timeout, profile forget protection, group contract, DB credential warning"}
 {"component":"app","version":"7.6.0","bump":"minor","releasedAt":"2026-12-05","note":"public deployment hardening; release withdrawn and superseded by 7.6.2"}
 {"component":"app","version":"7.6.2","bump":"patch","patchChanges":2,"releasedAt":"2026-12-05","note":"license/docs correction, installer auto setup, preference_board write amplification off"}
+{"component":"app","version":"7.6.5","bump":"patch","patchChanges":3,"releasedAt":"2026-12-07","note":"profile/preference guidance, corpus-tuned T0/T1/checkpoint parameters, portable export/import with plugin-page buttons"}
+
