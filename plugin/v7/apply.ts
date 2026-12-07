@@ -43,6 +43,7 @@ import { createStatusTool, type StatusDeps } from './status.js'
 import { createToolRuntime } from './tool-runtime.js'
 import { createT1Session } from './t1-session.js'
 import { createDisposer } from './teardown.js'
+import { createTransferRoutes } from './transfer-routes.js'
 import type { LazyInitializer } from './startup.js'
 import { acquireOmbRuntime } from './instance.js'
 import type { ParsedV7Config } from './config.js'
@@ -294,6 +295,31 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     resolveContext: identities.resolveContext,
     resolveIdentity: identities.resolveIdentity,
   })
+  // 插件页导出/导入：webServer 是可选宿主面，等它就绪后再注册精确路由；
+  // 没有 Web 宿主时保持不可用，不影响 headless/desktop 的 OMB 功能。
+  let routeHandle: ReturnType<typeof createTransferRoutes> | undefined
+  let routesDisposed = false
+  const transferRoutes = {
+    dispose: () => {
+      routesDisposed = true
+      routeHandle?.dispose()
+      routeHandle = undefined
+    },
+  }
+  const installRoutes = (scope: HostContextLike): void => {
+    if (routesDisposed) return
+    routeHandle?.dispose()
+    routeHandle = createTransferRoutes(scope, { db: store.db, logger })
+    if (routesDisposed) {
+      routeHandle.dispose()
+      routeHandle = undefined
+    }
+  }
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], installRoutes)
+  } else {
+    installRoutes(ctx)
+  }
   // 注册期事实落一条摘要日志：工具数/钩子数 + 未接线原因（audit R01）。
   supervisor.logWiringSummary()
 
@@ -314,5 +340,6 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     embedder,
     store,
     managedDb,
+    transferRoutes,
   })
 }

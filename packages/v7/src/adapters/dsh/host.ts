@@ -4,6 +4,8 @@ import type { RuntimeContext } from '../../ports/context.js'
 export interface HostContextLike {
   readonly get?: (name: string) => unknown
   readonly on?: (event: string, listener: (...args: never[]) => unknown, options?: unknown) => unknown
+  /** Cordis 的依赖域：服务就绪后回调；用于可选 webServer 等宿主面。 */
+  readonly inject?: (dependencies: readonly string[], callback: (scope: HostContextLike) => unknown) => unknown
   readonly logger?: unknown
 }
 

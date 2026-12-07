@@ -16,6 +16,7 @@ interface ExpectedBuild {
   readonly version: string
   readonly pointer: string
   readonly generation: string
+  readonly clientPointer?: string
 }
 
 interface DeployVerifyModule {
@@ -28,6 +29,7 @@ interface DeployVerifyModule {
     deployedPackage?: Record<string, unknown>
     deployedManifest?: Record<string, unknown>
     bundleExists?: boolean
+    clientBundleExists?: boolean
   }): { ok: boolean; issues: readonly DeployIssue[] }
   verifyDeployedDirectory(input: {
     deployedDir: string
@@ -68,13 +70,15 @@ const EXPECTED: ExpectedBuild = {
   generation: /v7-g(\d+)/.exec(SOURCE_POINTER)?.[1] ?? 'unknown',
 }
 
-function packageJson(version = EXPECTED.version, pointer = EXPECTED.pointer): Record<string, unknown> {
+function packageJson(version = EXPECTED.version, pointer = EXPECTED.pointer, clientPointer?: string): Record<string, unknown> {
   return {
     name: 'oh-my-bigbluefish',
     version,
+    ...(clientPointer === undefined ? {} : { dsh: { client: { platform: 'web' } } }),
     exports: {
       './package.json': './package.json',
       './v7': pointer,
+      ...(clientPointer === undefined ? {} : { './client': clientPointer }),
     },
     main: pointer,
   }
@@ -94,6 +98,23 @@ describe('部署后版本守卫 expectedBuildOf', () => {
       packageJson: packageJson(),
       versionManifest: versionManifest(),
     })).toEqual(EXPECTED)
+  })
+
+  it('声明 dsh.client 时必须同时声明 exports["./client"]，并返回浏览器指针', () => {
+    const clientPointer = './lib-gen/v7-g100/client.js'
+    expect(verify.expectedBuildOf({
+      packageJson: packageJson(EXPECTED.version, EXPECTED.pointer, clientPointer),
+      versionManifest: versionManifest(),
+    })).toMatchObject({ clientPointer })
+    expect(() => verify.expectedBuildOf({
+      packageJson: {
+        name: 'oh-my-bigbluefish',
+        version: EXPECTED.version,
+        dsh: { client: { platform: 'web' } },
+        exports: { './v7': EXPECTED.pointer },
+      },
+      versionManifest: versionManifest(),
+    })).toThrow(/exports\["\.\/client"\]/u)
   })
 
   it('版本漂移或缺少 exports["./v7"] 时直接失败，不产生一次错误部署', () => {
@@ -139,6 +160,27 @@ describe('部署后版本守卫 verifyDeployedArtifacts', () => {
     expect(result.issues[0]).toMatchObject({ expected: EXPECTED.version, actual: '7.3.0' })
     expect(verify.describeDeployIssues(result.issues)).toContain(`期望 ${EXPECTED.version}，实际 7.3.0`)
     expect(verify.describeDeployIssues(result.issues)).toContain('重新 pnpm v7:build')
+  })
+
+  it('声明 client 指针时缺少部署产物会给出独立问题', () => {
+    const clientPointer = './lib-gen/v7-g100/client.js'
+    const expected = { ...EXPECTED, clientPointer }
+    const missing = verify.verifyDeployedArtifacts({
+      expected,
+      deployedPackage: packageJson(EXPECTED.version, EXPECTED.pointer, clientPointer),
+      deployedManifest: versionManifest(),
+      bundleExists: true,
+      clientBundleExists: false,
+    })
+    expect(missing.ok).toBe(false)
+    expect(missing.issues.map(issue => issue.field)).toContain('deployed client bundle')
+    expect(verify.verifyDeployedArtifacts({
+      expected,
+      deployedPackage: packageJson(EXPECTED.version, EXPECTED.pointer, clientPointer),
+      deployedManifest: versionManifest(),
+      bundleExists: true,
+      clientBundleExists: true,
+    }).ok).toBe(true)
   })
 
   it('目标文件缺失不抛文件系统错误，按版本不匹配返回', () => {

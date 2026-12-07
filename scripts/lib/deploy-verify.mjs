@@ -30,8 +30,18 @@ export function expectedBuildOf(input) {
   if (typeof pointer !== 'string' || pointer.trim().length === 0) {
     throw new Error('package.json 没有 exports["./v7"]；先 pnpm v7:build')
   }
+  const clientPointer = input.packageJson?.exports?.['./client']
+  const declaresClient = input.packageJson?.dsh?.client !== undefined
+  if (declaresClient && (typeof clientPointer !== 'string' || clientPointer.trim().length === 0)) {
+    throw new Error('package.json 声明 dsh.client 但缺少 exports["./client"]；先 pnpm v7:build')
+  }
   const generation = /v7-g(\d+)/.exec(pointer)?.[1] ?? 'unknown'
-  return { version: manifestVersion, pointer, generation }
+  return {
+    version: manifestVersion,
+    pointer,
+    ...(typeof clientPointer === 'string' && clientPointer.trim().length > 0 ? { clientPointer } : {}),
+    generation,
+  }
 }
 
 /**
@@ -82,6 +92,27 @@ export function verifyDeployedArtifacts(input) {
       hint: 'profile 指向旧构建代际；重新 pnpm v7:build 后 --apply，勿手改 profile',
     })
   }
+  if (typeof expected.clientPointer === 'string') {
+    const actualClient = exportsRecord !== null && typeof exportsRecord === 'object'
+      ? exportsRecord['./client']
+      : undefined
+    if (actualClient !== expected.clientPointer) {
+      issues.push({
+        field: 'profile package.json exports["./client"]',
+        expected: expected.clientPointer,
+        actual: typeof actualClient === 'string' ? actualClient : '<missing>',
+        hint: 'profile 浏览器半侧指向旧构建代际；重新 pnpm v7:build 后 --apply',
+      })
+    }
+  }
+  if (expected.clientPointer !== undefined && input.clientBundleExists !== true) {
+    issues.push({
+      field: 'deployed client bundle',
+      expected: expected.clientPointer,
+      actual: '<missing>',
+      hint: '部署目标缺少 exports["./client"] 指向的浏览器产物；检查复制是否被跳过',
+    })
+  }
   if (input.bundleExists !== true) {
     issues.push({
       field: 'deployed bundle',
@@ -103,11 +134,16 @@ export function verifyDeployedDirectory(input) {
   const deployedManifest = readJsonIfExists(join(deployedDir, 'version-manifest.json'))
   const pointer = input.expected.pointer
   const bundleExists = existsSync(join(deployedDir, pointer.replace(/^\.\//, '')))
+  const clientPointer = input.expected.clientPointer
+  const clientBundleExists = typeof clientPointer === 'string'
+    ? existsSync(join(deployedDir, clientPointer.replace(/^\.\//, '')))
+    : undefined
   return verifyDeployedArtifacts({
     expected: input.expected,
     ...(deployedPackage === undefined ? {} : { deployedPackage }),
     ...(deployedManifest === undefined ? {} : { deployedManifest }),
     bundleExists,
+    ...(clientBundleExists === undefined ? {} : { clientBundleExists }),
   })
 }
 
@@ -125,3 +161,4 @@ function readJsonIfExists(path) {
     return undefined
   }
 }
+

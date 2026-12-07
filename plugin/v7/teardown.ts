@@ -69,6 +69,8 @@ export interface DisposerOptions {
   /** ONNX 会话释放（runtime 本身是进程级单例，不在这里释放）。 */
   readonly embedder: { close(): Promise<void> }
   readonly store: { close(): Promise<void> }
+  /** 插件页导出/导入路由；宿主没有 webServer 时是空句柄。 */
+  readonly transferRoutes?: { dispose(): void }
   /** 受管 PostgreSQL 的进程级句柄；`managePostgres=false` 时 undefined。 */
   readonly managedDb: {
     release(): Promise<void>
@@ -114,6 +116,7 @@ async function disposeOnce(options: DisposerOptions): Promise<void> {
   unregister('protocol', () => options.protocolOff())
   unregister('promptSink', () => options.promptSink.dispose())
   unregister('checkpointSink', () => options.checkpointSink.dispose())
+  unregister('transferRoutes', () => options.transferRoutes?.dispose())
   unregister('preStep', () => options.hooks.preStep?.())
   unregister('toolPostExecute', () => options.hooks.toolPostExecute?.())
   unregister('toolPreExecute', () => options.hooks.toolPreExecute?.())

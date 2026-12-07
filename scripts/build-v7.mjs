@@ -16,9 +16,14 @@ const GENERATION_FILE = join(LIB_GEN, 'v7-build-generation.json')
 const MANIFEST = join(ROOT, 'package.json')
 const ENTRY = 'plugin/v7/index.ts'
 const ARTIFACT = 'plugin/v7/index.js'
+const CLIENT_ENTRY = 'plugin/v7/client.ts'
+const CLIENT_ARTIFACT = 'client.js'
 const PATCH = 'cordis.patch.v7.yml'
 const EXPORT_KEY = './v7'
+const ROOT_EXPORT_KEY = '.'
+const CLIENT_EXPORT_KEY = './client'
 const MAX_BYTES = 2 * 1024 * 1024
+const MAX_CLIENT_BYTES = 512 * 1024
 const ALLOWED_EXTERNAL = [
   /^node:/,
   /^@deepseek-ai\//,
@@ -96,6 +101,44 @@ async function compile(version, outDir) {
   return { text, bytes: Buffer.byteLength(text, 'utf8'), imports, inputs: Object.keys(result.metafile?.inputs ?? {}).length, sha256: sha256(text) }
 }
 
+async function compileClient(version, outDir, packageName) {
+  const outfile = `${outDir}/${CLIENT_ARTIFACT}`
+  const result = await build({
+    entryPoints: [CLIENT_ENTRY],
+    absWorkingDir: ROOT,
+    outfile,
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    target: ['chrome120', 'firefox120'],
+    sourcemap: false,
+    legalComments: 'none',
+    charset: 'utf8',
+    logLevel: 'silent',
+    metafile: true,
+    define: { __OMB_CLIENT_ID__: JSON.stringify(packageName) },
+    banner: {
+      js: `/*! oh-my-bigbluefish v${version} — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 ${CLIENT_ENTRY} */`,
+    },
+  })
+  const output = result.outputFiles?.find(file => file.path === outfile) ?? result.outputFiles?.[0]
+  if (output === undefined) throw new Error('esbuild 没有产出浏览器 JS')
+  const text = output.text
+  return { text, bytes: Buffer.byteLength(text, 'utf8'), sha256: sha256(text) }
+}
+
+function validateClient(built, packageName) {
+  const problems = []
+  if (!built.text.includes('__ModuleLoader__')) problems.push('浏览器产物缺少 __ModuleLoader__ 注册')
+  if (!built.text.includes('plugins.bundle.config')) problems.push('浏览器产物缺少 plugins.bundle.config 注册')
+  if (!built.text.includes(`id: ${JSON.stringify(packageName)}`)) problems.push('浏览器产物缺少裸包名注册 id')
+  if (built.text.includes('__OMB_CLIENT_ID__')) problems.push('浏览器产物残留未替换的 __OMB_CLIENT_ID__')
+  if (built.bytes > MAX_CLIENT_BYTES) problems.push(`浏览器产物 ${built.bytes} bytes 超过上限 ${MAX_CLIENT_BYTES}`)
+  return problems
+}
+
+
 function validate(built) {
   const problems = []
   for (const source of built.imports) {
@@ -116,7 +159,34 @@ function generationRecord() {
   return {
     generation: typeof raw?.generation === 'number' && raw.generation > 0 ? Math.floor(raw.generation) : 0,
     outDir: typeof raw?.outDir === 'string' ? raw.outDir : undefined,
+    bytes: typeof raw?.bytes === 'number' ? raw.bytes : undefined,
+    sha256: typeof raw?.sha256 === 'string' ? raw.sha256 : undefined,
+    clientBytes: typeof raw?.clientBytes === 'number' ? raw.clientBytes : undefined,
+    clientSha256: typeof raw?.clientSha256 === 'string' ? raw.clientSha256 : undefined,
   }
+}
+
+function checkGeneration(record, built, client) {
+  if (record.generation === 0) return []
+  const problems = []
+  if (record.bytes !== built.bytes || record.sha256 !== built.sha256) {
+    problems.push('host 产物与 generation record 不一致；源码修改后需要重新 pnpm v7:build')
+  }
+  if (record.clientBytes !== client.bytes || record.clientSha256 !== client.sha256) {
+    problems.push('浏览器产物与 generation record 不一致；源码修改后需要重新 pnpm v7:build')
+  }
+  return problems
+}
+
+function checkPatchName(manifest) {
+  const patchPath = join(ROOT, PATCH)
+  if (!existsSync(patchPath)) return [`缺少 ${PATCH}；浏览器半侧只能挂在裸包名 loader row 上`]
+  const text = readFileSync(patchPath, 'utf8')
+  const row = /-\s+id:\s*omb-v7\b([\s\S]*?)(?=\n\s*-\s+id:|\s*$)/u.exec(text)
+  const name = /(?:^|\n)\s+name:\s*['"]?([^'"\s]+)['"]?\s*(?:\n|$)/u.exec(row?.[1] ?? '')?.[1]
+  return name === manifest?.name
+    ? []
+    : [`${PATCH} 的 omb-v7 row name=${String(name)} ≠ package.json name=${String(manifest?.name)}；DSH 只给裸包名挂 client bundle`]
 }
 
 function checkPointer(manifest, record) {
@@ -125,6 +195,12 @@ function checkPointer(manifest, record) {
   if (typeof pointer !== 'string' || !/^\.\/lib-gen\/v7-g[1-9][0-9]*\/plugin\/v7\/index\.js$/.test(pointer)) {
     problems.push(`package.json exports["${EXPORT_KEY}"] 未指向 v7 产物`)
   }
+  if (manifest?.exports?.[ROOT_EXPORT_KEY] !== pointer) problems.push(`package.json exports["."] 未与 v7 产物同步`)
+  const clientPointer = manifest?.exports?.[CLIENT_EXPORT_KEY]
+  if (typeof clientPointer !== 'string' || !/^\.\/lib-gen\/v7-g[1-9][0-9]*\/client\.js$/.test(clientPointer)) {
+    problems.push(`package.json exports["${CLIENT_EXPORT_KEY}"] 未指向浏览器产物`)
+  }
+  if (manifest?.dsh?.client?.platform !== 'web') problems.push('package.json dsh.client.platform 必须是 web')
   if (!Array.isArray(manifest?.files) || !manifest.files.includes(PATCH)) {
     problems.push(`package.json files 缺少 ${PATCH}`)
   }
@@ -132,27 +208,38 @@ function checkPointer(manifest, record) {
     const expected = `./lib-gen/${record.outDir}/${ARTIFACT}`
     if (pointer !== expected) problems.push(`exports 指针与代数文件不一致：${pointer} != ${expected}`)
     if (!existsSync(join(ROOT, pointer.slice(2)))) problems.push(`exports 指向的产物不存在：${pointer}`)
+    const expectedClient = `./lib-gen/${record.outDir}/${CLIENT_ARTIFACT}`
+    if (clientPointer !== expectedClient) problems.push(`浏览器 exports 指针与代数文件不一致：${clientPointer} != ${expectedClient}`)
+    if (!existsSync(join(ROOT, expectedClient.slice(2)))) problems.push(`浏览器 exports 指向的产物不存在：${expectedClient}`)
   }
   return problems
 }
 
-function publish({ built, version, manifestText, record }) {
+function publish({ built, client, version, manifestText, record }) {
   const manifest = JSON.parse(manifestText)
+  const recordText = existsSync(GENERATION_FILE) ? readFileSync(GENERATION_FILE, 'utf8') : undefined
   const generation = record.generation + 1
   const outDir = `v7-g${generation}`
   const exportPath = `./lib-gen/${outDir}/${ARTIFACT}`
+  const clientPath = `./lib-gen/${outDir}/${CLIENT_ARTIFACT}`
   const target = join(LIB_GEN, outDir)
   const stage = join(LIB_GEN, `.v7-stage-${process.pid}`)
   const next = {
     ...manifest,
     main: exportPath,
-    exports: { ...(manifest.exports ?? {}), [EXPORT_KEY]: exportPath },
+    exports: {
+      ...(manifest.exports ?? {}),
+      [ROOT_EXPORT_KEY]: exportPath,
+      [EXPORT_KEY]: exportPath,
+      [CLIENT_EXPORT_KEY]: clientPath,
+    },
     files: [...new Set([...(Array.isArray(manifest.files) ? manifest.files : []), PATCH])],
   }
   try {
     rmSync(stage, { recursive: true, force: true })
     mkdirSync(join(stage, 'plugin', 'v7'), { recursive: true })
     writeFileSync(join(stage, ARTIFACT), built.text, 'utf8')
+    writeFileSync(join(stage, CLIENT_ARTIFACT), client.text, 'utf8')
     // 把迁移放在产物旁边：GitHub/npm 安装没有仓库源码，启动时仍能直接找到 001–010。
     cpSync(
       join(ROOT, 'packages/v7/src/adapters/postgres/migrations'),
@@ -166,6 +253,10 @@ function publish({ built, version, manifestText, record }) {
       outDir,
       entry: ENTRY,
       artifact: ARTIFACT,
+      clientEntry: CLIENT_ENTRY,
+      clientArtifact: CLIENT_ARTIFACT,
+      clientBytes: client.bytes,
+      clientSha256: client.sha256,
       bytes: built.bytes,
       sha256: built.sha256,
       version,
@@ -175,9 +266,13 @@ function publish({ built, version, manifestText, record }) {
     writeJsonAtomic(MANIFEST, next)
     const verify = readJson(MANIFEST)
     if (verify?.exports?.[EXPORT_KEY] !== exportPath) throw new Error('package.json 回读不一致')
+    if (verify?.exports?.[ROOT_EXPORT_KEY] !== exportPath) throw new Error('package.json 根导出回读不一致')
+    if (verify?.exports?.[CLIENT_EXPORT_KEY] !== clientPath) throw new Error('package.json 浏览器导出回读不一致')
     if (!existsSync(join(target, ARTIFACT))) throw new Error('产物回读失败')
+    if (!existsSync(join(target, CLIENT_ARTIFACT))) throw new Error('浏览器产物回读失败')
   } catch (error) {
     writeFileSync(MANIFEST, manifestText, 'utf8')
+    if (recordText !== undefined) writeFileSync(GENERATION_FILE, recordText, 'utf8')
     rmSync(stage, { recursive: true, force: true })
     rmSync(target, { recursive: true, force: true })
     throw error
@@ -194,7 +289,7 @@ function publish({ built, version, manifestText, record }) {
       process.stderr.write(`[build:v7] 旧代删除失败 ${entry.name}: ${messageOf(error)}\n`)
     }
   }
-  return { generation, outDir, exportPath, artifactPath: join(target, ARTIFACT), removed }
+  return { generation, outDir, exportPath, clientPath, artifactPath: join(target, ARTIFACT), clientArtifactPath: join(target, CLIENT_ARTIFACT), removed }
 }
 
 async function main() {
@@ -205,37 +300,44 @@ async function main() {
   const record = generationRecord()
   const outDir = `v7-g${record.generation + 1}`
   const built = await compile(version, outDir)
-  const problems = validate(built)
+  const packageName = typeof manifest.name === 'string' ? manifest.name : 'oh-my-bigbluefish'
+  const client = await compileClient(version, outDir, packageName)
+  const problems = [...validate(built), ...validateClient(client, packageName), ...checkPatchName(manifest)]
   if (options.check) {
     const pointerProblems = checkPointer(manifest, record)
-    const all = [...problems, ...pointerProblems]
-    const summary = { ok: all.length === 0, bytes: built.bytes, inputs: built.inputs, externals: [...new Set(built.imports)], problems: all }
+    const all = [...problems, ...pointerProblems, ...checkGeneration(record, built, client)]
+    const summary = { ok: all.length === 0, bytes: built.bytes, clientBytes: client.bytes, inputs: built.inputs, externals: [...new Set(built.imports)], problems: all }
     if (options.json) process.stdout.write(`${JSON.stringify(summary)}\n`)
     else {
       for (const problem of all) process.stderr.write(`[build:v7] 问题：${problem}\n`)
-      process.stdout.write(`[build:v7] check ${all.length === 0 ? 'PASS' : 'FAIL'} bytes=${built.bytes} inputs=${built.inputs}\n`)
+      process.stdout.write(`[build:v7] check ${all.length === 0 ? 'PASS' : 'FAIL'} bytes=${built.bytes} clientBytes=${client.bytes} inputs=${built.inputs}\n`)
     }
     if (all.length > 0) process.exitCode = 1
     return
   }
   if (problems.length > 0) throw new Error(problems.join('；'))
-  const published = publish({ built, version, manifestText, record })
+  const published = publish({ built, client, version, manifestText, record })
   const summary = {
     ok: true,
     generation: published.generation,
     outDir: published.outDir,
     exportsPointer: published.exportPath,
+    clientPointer: published.clientPath,
     artifactPath: published.artifactPath,
+    clientArtifactPath: published.clientArtifactPath,
     bytes: built.bytes,
+    clientBytes: client.bytes,
     inputs: built.inputs,
     sha256: built.sha256,
+    clientSha256: client.sha256,
     externals: [...new Set(built.imports)],
     removed: published.removed,
   }
   if (options.json) process.stdout.write(`${JSON.stringify(summary)}\n`)
   else {
-    process.stdout.write(`[build:v7] OK generation=${published.generation} bytes=${built.bytes} inputs=${built.inputs}\n`)
+    process.stdout.write(`[build:v7] OK generation=${published.generation} bytes=${built.bytes} clientBytes=${client.bytes} inputs=${built.inputs}\n`)
     process.stdout.write(`[build:v7] exports["${EXPORT_KEY}"] → ${published.exportPath}\n`)
+    process.stdout.write(`[build:v7] exports["${CLIENT_EXPORT_KEY}"] → ${published.clientPath}\n`)
   }
 }
 
