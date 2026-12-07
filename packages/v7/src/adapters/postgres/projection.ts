@@ -87,10 +87,10 @@ const PREFERENCE_TAG = '偏好'
 
 /**
  * 改名会改变看板成员判定的属性：
- * `tags`/`标签` 决定偏好谓词，`status`/`title`/`time` 决定状态看板行与派生列。
+ * `tags`/`tag`/`标签` 决定偏好谓词，`status`/`title`/`time` 决定状态看板行与派生列。
  * 画像已改为 chain binding，不再进入 preference_board。
  */
-const BOARD_RELEVANT_ATTRIBUTES: ReadonlySet<string> = new Set(['tags', '标签', 'appliesTo', 'status', 'title', 'time'])
+const BOARD_RELEVANT_ATTRIBUTES: ReadonlySet<string> = new Set(['tags', 'tag', '标签', 'appliesTo', 'status', 'title', 'time'])
 
 /**
  * 当前写模型状态需要哪些已注册投影。
@@ -149,11 +149,14 @@ export function boardProjectionsForRename(
   return []
 }
 
-/** 与 PREFERENCE_DERIVE_SQL 一致：`tags` 数组含“偏好”，或 `标签` 字符串等于“偏好”。 */
+/** 与 PREFERENCE_DERIVE_SQL 一致：tags/tag 数组含“偏好”，或标签/字符串等于“偏好”。 */
 function hasPreferenceTag(entity: Entity): boolean {
-  const tags = attributeValue(entity, 'tags')
-  if (Array.isArray(tags) && tags.includes(PREFERENCE_TAG)) return true
-  return attributeValue(entity, '标签') === PREFERENCE_TAG
+  for (const name of ['tags', 'tag', '标签'] as const) {
+    const value = attributeValue(entity, name)
+    if (Array.isArray(value) && value.includes(PREFERENCE_TAG)) return true
+    if (value === PREFERENCE_TAG) return true
+  }
+  return false
 }
 
 const MAX_BOARD_LIMIT = 100
@@ -451,7 +454,7 @@ with candidate as (
          (
            exists (
              select 1 from omb.attribute tg
-              where tg.entity_id = e.id and tg.name = 'tags'
+              where tg.entity_id = e.id and tg.name in ('tags', 'tag', '标签')
                 and tg.value @> '["画像"]'::jsonb
            )
            or exists (
@@ -463,12 +466,12 @@ with candidate as (
          (
            exists (
              select 1 from omb.attribute tg
-              where tg.entity_id = e.id and tg.name = 'tags'
+              where tg.entity_id = e.id and tg.name in ('tags', 'tag', '标签')
                 and tg.value @> '["偏好"]'::jsonb
            )
            or exists (
              select 1 from omb.attribute tg
-              where tg.entity_id = e.id and tg.name = '标签'
+              where tg.entity_id = e.id and tg.name in ('标签', 'tags', 'tag')
                 and jsonb_typeof(tg.value) = 'string' and tg.value #>> '{}' = '偏好'
            )
          ) as is_preference,

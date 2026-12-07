@@ -274,6 +274,8 @@ describe('压缩/任务完成/子代理结算强制检查点', () => {
     expect(text).toContain('[OMB 记忆检查点｜阶段完成]')
     expect(text).toContain('team:task-76')
     expect(text).toContain('记忆触发扩展与主动冲刷')
+    expect(text).toContain('工作区约定')
+    expect(text).toContain('用户偏好')
     expect(ledger.render('s1', { turn: 1, step: 2 })).toBe('')
   })
 
@@ -406,5 +408,14 @@ describe('检查点持久化与转化事件', () => {
     await expiring.renderAsync('s2', { turn: 4, step: 1 })
     await expiring.flush()
     expect(journal.events.some(event => event.event === 'expired')).toBe(true)
+  })
+
+  it('待展示队列最多保留 4 条，单条消息仍只检测 3 个信号', () => {
+    const ledger = new MemoryCheckpointLedger()
+    for (let index = 0; index < 5; index += 1) {
+      ledger.observeUserMessage('s1', `以后用 pnpm 命令 ${index}`, { turn: 1, step: 1 })
+    }
+    expect(ledger.pendingCount('s1')).toBe(4)
+    expect(ledger.render('s1', { turn: 1, step: 2 })).toContain('[OMB 记忆检查点]')
   })
 })

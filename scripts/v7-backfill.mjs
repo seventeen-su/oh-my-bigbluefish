@@ -36,13 +36,19 @@ const EPOCH_ISO = '1970-01-01T00:00:00.000Z'
  */
 const PREFERENCE_PREDICATE = `(
   (v.scope = 'global' and (
-    v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像'
-    or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+    v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb
+    or v.attrs->>'标签' = '画像'
+    or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb
+    or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+    or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好'
   ))
   or (v.scope = 'project' and (
-    v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+    v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb
+    or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+    or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好'
   ) and not (
-    v.attrs @> '{"tags":["画像"]}'::jsonb or coalesce(v.attrs->>'标签', '') = '画像'
+    v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb
+    or coalesce(v.attrs->>'标签', '') = '画像'
   ))
 )`
 
@@ -121,7 +127,8 @@ async function fetchPreferencePage(client, after, limit) {
   const result = await client.query(
     `select v.entity_id, v.scope, v.project_key,
             case
-              when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
+              when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb
+                or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
               else 'preference'
             end as kind,
             v.title, v.snippet as summary, e.salience, e.revision, v.updated_at,

@@ -153,7 +153,9 @@ interface PersistedSession {
 }
 
 const SESSION_LIMIT = 256
-const PENDING_LIMIT = 3
+/** 每条消息最多检测 3 个信号；队列可保留 4 条，避免第 4 条在展示前被挤掉。 */
+const SIGNAL_PER_MESSAGE_LIMIT = 3
+const PENDING_LIMIT = 4
 /** 完整用户消息只保留到该长度；销账比对需要上下文，但不能把整段超长消息写进会话状态。 */
 const MAX_ORIGIN_CHARS = 2_000
 const MAX_EXCERPT = 140
@@ -190,7 +192,8 @@ const ONBOARDING_TEXT = [
   '1. 发现问题：memory(category=clue) 或 state(in_progress/blocked)。',
   '2. 施工中：先建链骨架（title；group 可空），每写一条过程/歧路就追加为成员；不要最后才总结。',
   '3. 有结论：memory(fact)+证据+未决，update(state completed)，再 omb_link 补血缘。',
-  '画像：omb_remember(kind=chain, profile=user/workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好：memory(tags=["偏好"])，跨项目读取。',
+  '画像：先分用户画像（跨项目身份/环境/工具链）与工作区画像（当前项目稳定约定）。工作区画像随开发增量更新，任务流水账写普通 memory。',
+  '偏好：从反复选择、纠正、工作方式中提炼，memory(tags=["偏好"])，正文写证据与置信度；一次指令不算。',
   '自主记录/检索是长期授权，除非用户明确拒绝；omb_recall 空=无强相关记忆；自动召回为空不注入。',
   '细节用 skill 加载 omb-memory/omb-recall/omb-state。',
 ].join('\n')
@@ -310,7 +313,7 @@ export class MemoryCheckpointLedger {
     state.lastUserTurn = position.turn
     // 只提醒 strong 信号。weak 结果保留给诊断，但不能进入检查点；
     // 否则“默认”“必须完成这个任务”这类当前指令会被当成长期偏好。
-    const signals = detectDurableSignals(trimmed, PENDING_LIMIT)
+    const signals = detectDurableSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT)
       .filter(signal => signal.strength === 'strong')
     // 短确认只有在上一条助手消息确实在提方案/计划/步骤时才算决定；普通“好”不触发。
     const confirmation = detectConfirmationSignal(trimmed, state.lastAssistantText)
@@ -336,7 +339,7 @@ export class MemoryCheckpointLedger {
     if (state.assistantHash === digest) return
     state.assistantHash = digest
     state.lastAssistantText = compact(trimmed).slice(0, LAST_ASSISTANT_LIMIT)
-    const signals = detectAssistantSignals(trimmed, PENDING_LIMIT)
+    const signals = detectAssistantSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT)
     if (signals.length === 0) {
       this.scheduleSave(sessionId)
       return
@@ -411,8 +414,8 @@ export class MemoryCheckpointLedger {
       ? `目标 ${observation.taskId.slice('goal:'.length)}`
       : `任务 ${observation.taskId}`
     const text = detail.length === 0
-      ? `${subject} 已完成。请写本阶段结论、证据（测试/命令/文件）与未决问题。`
-      : `${subject} 已完成：${detail}。请写本阶段结论、证据（测试/命令/文件）与未决问题。`
+      ? `${subject} 已完成。请写本阶段结论、证据（测试/命令/文件）与未决问题；并判断是否出现稳定的工作区约定（架构/目录/命令/流程）或可复用的用户偏好。`
+      : `${subject} 已完成：${detail}。请写本阶段结论、证据（测试/命令/文件）与未决问题；并判断是否出现稳定的工作区约定（架构/目录/命令/流程）或可复用的用户偏好。`
     this.pushForced(state, {
       key: `task:${observation.taskId}:${state.seq}`,
       reason: 'task-completed',
@@ -863,12 +866,14 @@ export class MemoryCheckpointLedger {
   private textOf(items: readonly PendingSignal[]): string {
     const kinds = new Set(items.map(item => item.kind))
     const followup = kinds.has('stage') || kinds.has('finding') || kinds.has('project-state')
-      ? '用 omb_remember 写结论/证据/未决；施工中先把当前链骨架建好并追加，不要留到最后再补。'
+      ? '用 omb_remember 写结论/证据/未决；施工中先把当前链骨架建好并追加，不要留到最后再补。同时检查：稳定的项目约定/工作方式 → 更新工作区画像；项目事实/决定写普通 memory；反复出现的用户选择 → 偏好（带证据）。'
       : kinds.has('profile')
-        ? '画像写进绑定的画像链；项目事实/决定不要混入画像。'
-        : kinds.has('preference') || kinds.has('constraint') || kinds.has('correction')
-          ? '稳定的写记忆或链成员；只适用当前项目的写 project。'
-          : '问题记问题，过程边做边记；有结论再写结论+证据。'
+        ? '画像写进绑定的画像链；工作区画像只放当前项目的稳定约定，项目事实/决定不要混入任何画像（用户/工作区）。'
+        : kinds.has('preference')
+          ? '偏好用 tags=["偏好"] 并写推断证据；偏好跨项目读取，只对当前项目有效的规则写项目 memory，不要加偏好标签。'
+          : kinds.has('constraint') || kinds.has('correction')
+            ? '稳定的写记忆或链成员；只适用当前项目的写 project。'
+            : '问题记问题，过程边做边记；有结论再写结论+证据。'
     const lines = [
       '[OMB 记忆检查点]',
       `新增 ${items.length} 条可记录内容（问题也算，不只写事实）：`,

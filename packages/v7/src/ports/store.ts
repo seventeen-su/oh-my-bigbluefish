@@ -254,7 +254,7 @@ export interface Store {
    */
   priorFeatures?(ids: readonly string[], timeoutMs?: number): Promise<EntityPriorFeatures[]>
   /**
-   * 旧 T0 偏好查询：全局、标签=偏好、未归档，按显著度排序。
+   * 旧 T0 偏好查询：全局、标签=偏好、未归档，按 pinned/salience 排序。
    * 保留给旧适配器/测试；新调用方优先 `residentMemories`（含画像与项目偏好）。
    */
   preferenceSummaries?(limit: number): Promise<EntitySummary[]>
@@ -268,8 +268,8 @@ export interface Store {
    */
   residentProfiles?(query: ResidentProfileQuery, timeoutMs?: number): Promise<ResidentProfileSnapshot>
   /**
-   * T0 偏好索引：跨项目读取（不按 scope/project 硬过滤），按 pinned/salience/updated 取前 N；
-   * 偏好正文仍由 T1/T2 强相关门禁按需召回。
+   * T0 偏好索引：跨项目读取（不按 scope/project 硬过滤），按 pinned/salience 取前 N；
+   * 同显著度优先标签更具体的条目，再按 updated；偏好正文仍由 T1/T2 强相关门禁按需召回。
    * `timeoutMs` 与 `residentProfiles` 同义：T0 直读预算，超时由服务端取消。
    */
   residentPreferences?(limit: number, timeoutMs?: number): Promise<EntitySummary[]>

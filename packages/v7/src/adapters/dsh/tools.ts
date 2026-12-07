@@ -41,19 +41,19 @@ const statusValue = z.enum(STATUS_VALUES)
 const idText = z.string().min(1).max(MAX_ID_CHARS)
 
 const rememberSchema = z.object({
-  kind: z.enum(['memory', 'state', 'chain']).describe('memory=事实/线索/事件；state=状态机；chain=思维链/组'),
+  kind: z.enum(['memory', 'state', 'chain']).describe('memory=常规事实/线索/事件（任务明细）；state=状态机；chain=思维链/组/画像'),
   category: z.enum(['fact', 'clue', 'event']).optional(),
-  scope: z.enum(['global', 'project']).optional().describe('缺省 project；global 用于用户画像/跨项目偏好'),
+  scope: z.enum(['global', 'project']).optional().describe('缺省 project；global 用于用户画像/跨项目偏好；项目事实与工作区画像用 project'),
   title: z.string().max(MAX_TITLE).optional().describe('memory 可选；state/chain 必填，必须放顶层，不要放 attrs'),
   status: statusValue.optional().describe('state 必填，放顶层；更新状态用 omb_update'),
   time: z.string().max(MAX_TIME_CHARS).optional().describe('state 必填，放顶层'),
   group: z.array(z.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional()
     .describe('chain 成员实体 ID 数组（可为空；可嵌套链）；放顶层，不要放 attrs。创建时是初始成员；后续用 omb_update 更新时同样是整体替换，不是追加'),
   profile: z.enum(['user', 'workspace']).optional()
-    .describe('chain 专用：创建用户画像链/工作区画像链；自动补 chainRole/profileOwner/profileKey'),
+    .describe('chain 专用：user=跨项目用户画像；workspace=当前项目的工作区画像。工作区画像只放稳定约定（架构/目录/命令/测试发布流程/协作方式），随阶段增量更新；任务流水账用 memory'),
   attrs: z.record(z.string(), JSON_VALUE).optional()
-    .describe('普通静态属性；{"$dynamic":{...}} 是动态属性。title/status/time/group 等必填字段用顶层，不要在这里重复'),
-  confidence: z.number().min(0).max(1).optional(),
+    .describe('普通静态属性；{"$dynamic":{...}} 是动态属性。title/status/time/group 等必填字段用顶层，不要在这里重复。偏好用 tags:["偏好"]；推断偏好正文写证据/推断依据/置信度'),
+  confidence: z.number().min(0).max(1).optional().describe('0..1；推断的偏好/画像保留证据并可用较低置信度'),
   pinned: z.boolean().optional(),
   origin: z.string().max(MAX_ORIGIN_CHARS).optional()
     .describe('已废弃：来源/actor 由宿主会话派生，传入会被覆盖并记录越权审计'),

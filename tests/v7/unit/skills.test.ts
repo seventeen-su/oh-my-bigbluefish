@@ -138,7 +138,7 @@ describe('registerSkills', () => {
     expect(observation.complete).toBe(true)
     expect(observation.candidates.map(candidate => candidate.name)).toEqual([...OMB_SKILL_NAMES])
     expect(observation.candidates.map(candidate => candidate.description)).toEqual([
-      '任务开始/推进/收尾时主动记录问题、过程、结论、偏好或项目事实；需要去重、归档或组织思维链时用。',
+      '任务开始/推进/收尾时主动记录问题、过程、结论、偏好、项目事实或工作区画像；需要去重、归档或组织思维链时用。',
       '任务涉及过去决定、旧结论、项目状态、错误签名、相关链接，或用户说上次/之前/原来时用；检索与展开规则。',
       '任务开始/推进/阻塞/完成，或需要状态机、历史版本、建链顺序时用；状态、归档与历史规则。',
       '需要查看/回滚后台巩固、合并冲突、清理低显著度记忆、核对证据来源时用；巩固调度、幂等与证据规则。',
@@ -157,6 +157,8 @@ describe('registerSkills', () => {
     }
     const contents = await contentsOf(provider)
     expect(contents.get('omb-memory')?.content).toContain('# 写记忆')
+    expect(contents.get('omb-memory')?.content).toContain('项目画像与常规记忆')
+    expect(contents.get('omb-memory')?.content).toContain('偏好可以从行为中提炼')
     expect(contents.get('omb-recall')?.content).toContain('# 召回')
     expect(contents.get('omb-state')?.content).toContain('# 状态机')
     expect(contents.get('omb-consolidate')?.content).toContain('# 后台巩固与审计')

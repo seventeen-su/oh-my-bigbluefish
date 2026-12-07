@@ -51,8 +51,9 @@ function entityOf(overrides: Partial<Entity> & { readonly kind?: EntityKind } = 
 const PROJECT_SCOPE = attr('scope', { kind: 'project', projectKey: 'D:/proj/a' })
 
 describe('投影注册：writer 入队谓词（纯函数）', () => {
-  it('给定全局记忆 tags 含偏好当判定则需要 preference_board', () => {
+  it('给定全局记忆 tags/tag 含偏好当判定则需要 preference_board', () => {
     expect(boardProjectionsFor(entityOf({ attributes: [attr('tags', ['偏好'])] }))).toEqual(['preference_board'])
+    expect(boardProjectionsFor(entityOf({ attributes: [attr('tag', ['偏好'])] }))).toEqual(['preference_board'])
   })
 
   it('给定全局记忆 标签=偏好 或动态缓存值为偏好当判定则需要 preference_board', () => {
@@ -123,7 +124,7 @@ describe('投影注册：writer 入队谓词（纯函数）', () => {
   })
 
   it('给定可影响看板成员的属性改名当判定则要求重新入队，不相关改名返回空', () => {
-    for (const name of ['tags', '标签', 'status', 'title', 'time']) {
+    for (const name of ['tags', 'tag', '标签', 'status', 'title', 'time']) {
       expect(boardProjectionsForRename(name, 'renamed', 'memory')).toEqual(['preference_board'])
     }
     expect(boardProjectionsForRename('tags', '标签', 'state')).toEqual(['state_board'])

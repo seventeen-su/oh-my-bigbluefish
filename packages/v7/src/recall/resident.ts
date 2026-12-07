@@ -33,13 +33,13 @@ const RESIDENT_PROFILE_MAX = 2
 const RESIDENT_PREFERENCE_MAX = 6
 const RESIDENT_STATE_MAX = 12
 /**
- * 每段最多占 T0 预算的比例。画像很小但必须稳定；偏好与状态各占 39%，
- * 留 3% 给 header/分隔符，避免某一段把其它段整段挤掉。
+ * 每段最多占 T0 预算的比例。画像需要稳定；偏好占 20%，状态占 43%，
+ * 其余 3% 留给 header/分隔符，避免某一段把其它段整段挤掉。
  */
 const RESIDENT_SECTION_SHARES = Object.freeze({
-  profile: 0.30,
-  preferences: 0.28,
-  states: 0.39,
+  profile: 0.34,
+  preferences: 0.20,
+  states: 0.43,
 })
 /** 读模型等待预算：超时立即回退写模型，不把整个 T0 预算耗在读模型上。 */
 const DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS = 250
@@ -324,7 +324,7 @@ function compactHit(hit: RecallHit): string {
   // 标题与摘要都为空时这条没有可辨识内容；输出空壳只会浪费预算。
   if (head.length === 0) return ''
   const chain = hit.chainMemberships?.[0]
-  const membership = chain === undefined ? '' : `｜属链：${chain.title ?? chain.id}`
+  const membership = chain === undefined ? '' : `｜属链：${compactHitText(chain.title ?? chain.id)}`
   return `${label.length > 0 ? `[${label}] ` : ''}${head}（${hit.entityId}${membership}）`
 }
 
@@ -338,9 +338,9 @@ function residentEntity(id: string, title?: string, updatedAt?: string): Residen
   }
 }
 
-/** 一段候选最多占用的估算 token：预算的固定比例，剩余留给其它段。 */
+/** 一段候选最多占用的估算 token：直接按预算份额分配，低预算不叠加固定下限。 */
 function sectionTokenBudget(budgetTokens: number, share: number): number {
-  return Math.max(80, Math.floor(Math.max(1, budgetTokens) * share))
+  return Math.max(1, Math.floor(Math.max(1, budgetTokens) * share))
 }
 
 /** 按 token 预算推导每段条数上限（约 60 token/条），再夹到 [3, 硬上限]。 */
@@ -1220,7 +1220,7 @@ export async function buildEventRecallText(
   context: RuntimeContext,
   query: string,
   scenario: RecallScenario,
-  budgetTokens = 400,
+  budgetTokens = 300,
   onRecall?: RecallNoticeSink,
   excludeEntityIds?: ReadonlySet<string>,
   focus?: RecallQueryFocus,

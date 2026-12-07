@@ -883,8 +883,13 @@ export class PostgresStore implements Store {
          join omb.entity e on e.id = v.entity_id
          where v.kind = 'memory' and v.scope = 'global'
            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
-           and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好')
-         order by e.salience desc, v.updated_at desc
+           and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好')
+         order by e.pinned desc, e.salience desc,
+                  greatest(
+                    case when jsonb_typeof(v.attrs->'tags') = 'array' then jsonb_array_length(v.attrs->'tags') else 0 end,
+                    case when jsonb_typeof(v.attrs->'tag') = 'array' then jsonb_array_length(v.attrs->'tag') else 0 end
+                  ) desc,
+                  v.updated_at desc
          limit $1`,
         [Math.max(1, Math.min(20, limit))],
       )
@@ -918,7 +923,7 @@ export class PostgresStore implements Store {
       const rows = await this.db.query<ViewRow & { resident_kind: 'profile' | 'preference' }>(
         `select v.*,
                 case
-                  when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
+                  when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
                   else 'preference'
                 end as resident_kind
            from omb.entity_view v
@@ -927,15 +932,15 @@ export class PostgresStore implements Store {
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
             and (
               (v.scope = 'global' and (
-                v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像'
-                or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
+                v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像'
+                or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好'
               ))
               or (v.scope = 'project' and ${sameProjectClause('v.project_key', '$1')} and (
-                v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好'
-              ) and not (v.attrs @> '{"tags":["画像"]}'::jsonb or coalesce(v.attrs->>'标签', '') = '画像'))
+                v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好'
+              ) and not (v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or coalesce(v.attrs->>'标签', '') = '画像'))
             )
           order by (case
-                      when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 0
+                      when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 0
                       else 1
                     end),
                    e.salience desc, v.updated_at desc, v.entity_id asc
@@ -1038,8 +1043,13 @@ export class PostgresStore implements Store {
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
-            and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好')
-          order by e.pinned desc, e.salience desc, v.updated_at desc, v.entity_id asc
+            and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好')
+          order by e.pinned desc, e.salience desc,
+                   greatest(
+                     case when jsonb_typeof(v.attrs->'tags') = 'array' then jsonb_array_length(v.attrs->'tags') else 0 end,
+                     case when jsonb_typeof(v.attrs->'tag') = 'array' then jsonb_array_length(v.attrs->'tag') else 0 end
+                   ) desc,
+                   v.updated_at desc, v.entity_id asc
           limit $1`,
         [Math.max(1, Math.min(20, Math.trunc(limit)))],
       )
@@ -1967,3 +1977,5 @@ export class PostgresStore implements Store {
     return result.rowCount ?? 0
   }
 }
+
+

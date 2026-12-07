@@ -1864,7 +1864,7 @@ describe('v7 plugin entry', () => {
     expect(receipt.textHash).toBe(createHash('sha256').update(row?.text ?? '').digest('hex'))
     expect(receipt.keptIds).toContain(id)
     expect(receipt.quarantinedIds).toEqual([])
-    expect(receipt.usedTokens).toBeLessThanOrEqual(400)
+    expect(receipt.usedTokens).toBeLessThanOrEqual(300)
 
     // receipt 与 recall_event 同一 trace：这次注入能在账本里对上。
     const events = await db.db.query<{ entity_id: string; injected: boolean }>(

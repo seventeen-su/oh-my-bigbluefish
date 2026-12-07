@@ -182,8 +182,14 @@ export class PostgresMaintenance implements MaintenanceQueries {
           where v.kind = 'memory' and v.archived_at is null and v.is_current
             and v.lifecycle = 'active' and e.pinned = false
             and not (v.attrs @> '{"tags":["偏好"]}'::jsonb)
+            and not (v.attrs @> '{"tag":["偏好"]}'::jsonb)
+            and not (v.attrs @> '{"标签":["偏好"]}'::jsonb)
             and coalesce(v.attrs->>'标签', '') <> '偏好'
+            and coalesce(v.attrs->>'tag', '') <> '偏好'
+            and coalesce(v.attrs->>'tags', '') <> '偏好'
             and not (v.attrs @> '{"tags":["画像"]}'::jsonb)
+            and not (v.attrs @> '{"tag":["画像"]}'::jsonb)
+            and not (v.attrs @> '{"标签":["画像"]}'::jsonb)
             and coalesce(v.attrs->>'标签', '') <> '画像'
             and not exists (select 1 from profile_member pm where pm.member_id = v.entity_id)
        ), scored as (

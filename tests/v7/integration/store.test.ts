@@ -116,6 +116,75 @@ describe('PostgresStore', () => {
     await db.close()
   })
 
+  it('T0 偏好读取兼容 tags/tag/标签 的数组与字符串标签', async () => {
+    const db = store()
+    const tagArray = await db.write(normalized({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '单数标签偏好', tag: ['偏好', '交互'] },
+    }), derived({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '单数标签偏好', tag: ['偏好', '交互'] },
+    }))
+    const tagString = await db.write(normalized({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '字符串标签偏好', tag: '偏好' },
+    }), derived({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '字符串标签偏好', tag: '偏好' },
+    }))
+    const tagsString = await db.write(normalized({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: 'tags 字符串偏好', tags: '偏好' },
+    }), derived({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: 'tags 字符串偏好', tags: '偏好' },
+    }))
+    const labelArray = await db.write(normalized({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '标签数组偏好', 标签: ['偏好', '文档'] },
+    }), derived({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '标签数组偏好', 标签: ['偏好', '文档'] },
+    }))
+    const labelString = await db.write(normalized({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '标签字符串偏好', 标签: '偏好' },
+    }), derived({
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '标签字符串偏好', 标签: '偏好' },
+    }))
+    const prefs = await db.residentPreferences(10)
+    expect(prefs.map(item => item.id).sort()).toEqual([
+      tagArray.entity.id, tagString.entity.id, tagsString.entity.id, labelArray.entity.id, labelString.entity.id,
+    ].sort())
+    await db.close()
+  })
+
+  it('T0 偏好按 pinned、显著度、标签具体度、更新时间排序', async () => {
+    const db = store()
+    const writePreference = async (title: string, attrs: Record<string, unknown>, pinned = false): Promise<string> => {
+      const input = { kind: 'memory' as const, pinned, category: 'fact' as const, scope: { kind: 'global' as const }, attrs: { title, ...attrs } }
+      const result = await db.write(normalized(input), derived(input))
+      return result.entity.id
+    }
+    const pinned = await writePreference('置顶偏好', { tags: ['偏好'] }, true)
+    const high = await writePreference('高显著度偏好', { tags: ['偏好'] })
+    const multi = await writePreference('多标签偏好', { tags: ['偏好', '文档'] })
+    const single = await writePreference('同显著度单标签', { tags: ['偏好'] })
+    const stamp = '2026-01-01T00:00:00.000Z'
+    await db.db.query('update omb.entity set salience = $2, updated_at = $3 where id = $1', [pinned, 0.01, stamp])
+    await db.db.query('update omb.entity set salience = $2, updated_at = $3 where id = $1', [high, 0.99, stamp])
+    await db.db.query('update omb.entity set salience = $2, updated_at = $3 where id = $1', [multi, 0.5, '2026-01-01T00:00:01.000Z'])
+    await db.db.query('update omb.entity set salience = $2, updated_at = $3 where id = $1', [single, 0.5, '2026-01-01T00:00:02.000Z'])
+    await db.db.query('update omb.entity_view set updated_at = $2 where entity_id = $1', [pinned, stamp])
+    await db.db.query('update omb.entity_view set updated_at = $2 where entity_id = $1', [high, stamp])
+    await db.db.query('update omb.entity_view set updated_at = $2 where entity_id = $1', [multi, '2026-01-01T00:00:01.000Z'])
+    await db.db.query('update omb.entity_view set updated_at = $2 where entity_id = $1', [single, '2026-01-01T00:00:02.000Z'])
+    const prefs = await db.residentPreferences(10)
+    expect(prefs.map(item => item.id)).toEqual([pinned, high, multi, single])
+    await db.close()
+  })
+
   it('T0 常驻查询分画像/全局偏好/项目偏好，且旧偏好摘要不混入画像', async () => {
     const db = store()
     const projectKey = 'D:/proj/resident'

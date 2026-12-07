@@ -61,6 +61,15 @@ import { rememberSessionState, type PrefetchedT1, type T1Session } from './t1-se
 import type { SubagentSettlementObservation } from './memory-check.js'
 
 /**
+ * T1 事件注入预算。
+ *
+ * 生产 receipt 的 used tokens p99=175、max=183（1,214 次注入，2026-12 语料），
+ * 400 的尾部容量从未被正常路径用到；300 覆盖常见 1–2 条命中，同时让异常长文本
+ * 可预测地落到 dropped，而不是把整段装配成本推到 400。
+ */
+const T1_EVENT_RECALL_BUDGET = 300
+
+/**
  * 一次 pre-step 里 T1 的准备结果。
  *
  * 配额/指纹不在这里登记：只有 decision 明确 `enter`、T1 消息真的追加进本步，
@@ -371,7 +380,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         context,
         plan.query,
         'tool-before',
-        400,
+        T1_EVENT_RECALL_BUDGET,
         captured => { notice = captured },
         await t1ExcludeIds(context.sessionId, session.currentStep.get(context.sessionId)?.turn),
         { tool: [name, argumentsText].filter(part => part.length > 0).join(' ') },
@@ -498,7 +507,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             context,
             plan.query,
             failed ? 'tool-error' : 'tool-before',
-            400,
+            T1_EVENT_RECALL_BUDGET,
             notice => { generatedNotice = notice },
             await t1ExcludeIds(sessionId, position?.turn),
             {
@@ -694,7 +703,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             context,
             eventSource,
             scenario,
-            400,
+            T1_EVENT_RECALL_BUDGET,
             // 先捕获 notice：宿主 reject 的 step 不会追加消息，那时不该登记 receipt/采用等待。
             captured => { notice = captured },
             await t1ExcludeIds(sessionId, turn),
