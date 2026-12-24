@@ -1,4 +1,4 @@
-import type { JsonValue } from './json.js'
+import { isJsonValue, isPlainObject, type JsonValue } from './json.js'
 
 /**
  * 动态属性值的 spec 形状（ARCHITECTURE-PLAN §3.2、SPEC §7）。
@@ -59,7 +59,71 @@ export interface UrlSpec {
   readonly allowlist?: readonly string[]
 }
 
-export type DynamicSpec = RefSpec | TemplateSpec | FileSpec | RegexSpec | CodeSpec | TaskSpec | UrlSpec
+type HostBoundDynamicSpec = FileSpec | CodeSpec | TaskSpec | UrlSpec
+
+/** 来自快照的旧值与缓存信息仅作溯源，不进入运行态缓存。旧格式字段值以 JSON 原样保留。 */
+export type DynamicSourceFields = {
+  readonly value?: JsonValue
+  readonly cachedValue?: JsonValue
+  readonly cachedAt?: JsonValue
+  readonly staleAfterMs?: JsonValue
+  readonly lastError?: JsonValue
+}
+
+export type DynamicMigrationSource = DynamicSourceFields & {
+  readonly valueKind: 'static' | 'dynamic'
+  readonly expr?: JsonValue
+}
+
+export type PortableDynamicMetadata = {
+  readonly detached?: readonly DynamicSourceFields[]
+}
+
+/** `portable` 标记将整个解析路径限制在可移植表达式，不能间接调用宿主能力。 */
+export type PortableDynamicSpec = (RefSpec | TemplateSpec | RegexSpec) & {
+  readonly portable?: PortableDynamicMetadata
+}
+
+export type MigratedDynamicReason = 'host-bound' | 'malformed' | 'missing-reference'
+
+/** 暂停的迁移表达式。original 仅是数据；启用时须用正常授权更新提供新的动态 spec。 */
+export type MigratedDynamicSpec = {
+  readonly kind: 'migrated'
+  readonly reason: MigratedDynamicReason
+  readonly original: DynamicMigrationSource
+  readonly missingReferenceIds?: readonly string[]
+  readonly portable?: PortableDynamicMetadata
+}
+
+export type DynamicSpec = PortableDynamicSpec | HostBoundDynamicSpec | MigratedDynamicSpec
+
+export function isPortableDynamicKind(kind: unknown): kind is PortableDynamicSpec['kind'] {
+  return kind === 'ref' || kind === 'template' || kind === 'regex'
+}
+
+export function isHostBoundDynamicKind(kind: unknown): kind is HostBoundDynamicSpec['kind'] {
+  return kind === 'file' || kind === 'code' || kind === 'task' || kind === 'url'
+}
+
+export function isPortableDynamicMetadata(value: unknown): value is PortableDynamicMetadata {
+  if (!isPlainObject(value)) return false
+  return Object.entries(value).every(([key, item]) => key === 'detached'
+    ? Array.isArray(item) && item.every(fields =>
+      isPlainObject(fields) && Object.values(fields).every(field => isJsonValue(field)),
+    )
+    : isJsonValue(item))
+}
+
+export function isMigratedDynamicSpec(value: unknown): value is MigratedDynamicSpec {
+  if (!isPlainObject(value) || value['kind'] !== 'migrated') return false
+  const reason = value['reason']
+  if (reason !== 'host-bound' && reason !== 'malformed' && reason !== 'missing-reference') return false
+  const original = value['original']
+  if (!isPlainObject(original) || (original['valueKind'] !== 'static' && original['valueKind'] !== 'dynamic')) return false
+  const missing = value['missingReferenceIds']
+  if (missing !== undefined && (!Array.isArray(missing) || !missing.every(id => typeof id === 'string'))) return false
+  return value['portable'] === undefined || isPortableDynamicMetadata(value['portable'])
+}
 
 export interface StaticAttributeValue {
   readonly kind: 'static'

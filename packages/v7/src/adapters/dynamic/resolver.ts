@@ -1,18 +1,20 @@
 import { realpath as fsRealpath } from 'node:fs/promises'
-import type {
-  CodeSpec,
-  DynamicSpec,
-  FileSpec,
-  RefSpec,
-  RawAttributeValue,
-  RegexSpec,
-  TaskSpec,
-  TemplateSpec,
-  UrlSpec,
+import {
+  isHostBoundDynamicKind,
+  type CodeSpec,
+  type DynamicSpec,
+  type FileSpec,
+  type RefSpec,
+  type RawAttributeValue,
+  type RegexSpec,
+  type TaskSpec,
+  type TemplateSpec,
+  type UrlSpec,
 } from '../../domain/dynamic-spec.js'
 import { OmbFailure, fail, internal, invalid, notFound, type OmbError } from '../../domain/errors.js'
 import { isJsonValue, isPlainObject, type JsonValue } from '../../domain/json.js'
 import type { CodeSandbox, DynamicContext, DynamicResolver, SandboxResult } from '../../ports/dynamic.js'
+import { REGEX_TIMEOUT_MS } from '../../security/regex-limits.js'
 import { QuickJsSandbox } from '../quickjs/sandbox.js'
 import {
   assertRegularFile,
@@ -88,11 +90,16 @@ export class DefaultDynamicResolver implements DynamicResolver {
     context: DynamicContext,
     depth: number,
     trail: string[],
+    portableOnly = false,
   ): Promise<JsonValue | undefined> {
     if (!isPlainObject(spec) || typeof spec['kind'] !== 'string') {
       throw fail(invalid('动态值必须是带 kind 的对象'))
     }
     const typed = spec as DynamicSpec
+    if (typed.kind === 'migrated') return undefined
+    const portable = portableOnly || ('portable' in typed && typed.portable !== undefined)
+    // 导入的纯表达式只能沿纯引用路径读取。目标库原有宿主动态值也不会经这条路径被触发。
+    if (portable && isHostBoundDynamicKind(typed.kind)) return undefined
     if (depth > MAX_REFERENCE_DEPTH) {
       throw fail({
         code: 'reference-cycle',
@@ -112,13 +119,13 @@ export class DefaultDynamicResolver implements DynamicResolver {
     try {
       switch (typed.kind) {
         case 'ref':
-          return await this.resolveRef(typed, context, depth, trail)
+          return await this.resolveRef(typed, context, depth, trail, portable)
         case 'template':
-          return await this.resolveTemplate(typed, context, depth, trail)
+          return await this.resolveTemplate(typed, context, depth, trail, portable)
         case 'file':
           return await this.resolveFile(typed, context)
         case 'regex':
-          return await this.resolveRegex(typed, context, depth, trail)
+          return await this.resolveRegex(typed, context, depth, trail, portable)
         case 'code':
           return await this.resolveCode(typed, context, depth, trail)
         case 'task':
@@ -133,37 +140,48 @@ export class DefaultDynamicResolver implements DynamicResolver {
     }
   }
 
-  private async resolveRef(spec: RefSpec, context: DynamicContext, depth: number, trail: string[]): Promise<JsonValue | undefined> {
-    const value = await this.readRef(context, spec.entityId, spec.attr, depth + 1, trail)
+  private async resolveRef(
+    spec: RefSpec, context: DynamicContext, depth: number, trail: string[], portable: boolean,
+  ): Promise<JsonValue | undefined> {
+    const value = await this.readRef(context, spec.entityId, spec.attr, depth + 1, trail, portable)
     if (value !== undefined) return value
     return spec.fallback
   }
 
-  private async resolveTemplate(spec: TemplateSpec, context: DynamicContext, depth: number, trail: string[]): Promise<JsonValue> {
+  private async resolveTemplate(
+    spec: TemplateSpec, context: DynamicContext, depth: number, trail: string[], portable: boolean,
+  ): Promise<JsonValue> {
     const values = new Map<string, string>()
     for (const ref of spec.refs ?? []) {
       const name = ref.as ?? ref.entityId
       if (values.has(name)) continue
-      const value = await this.readRef(context, ref.entityId, ref.attr, depth + 1, trail)
+      const value = await this.readRef(context, ref.entityId, ref.attr, depth + 1, trail, portable)
       values.set(name, templateText(value))
     }
     return renderTemplate(spec.template, values)
   }
 
-  private async resolveRegex(spec: RegexSpec, context: DynamicContext, depth: number, trail: string[]): Promise<JsonValue | undefined> {
-    const regex = compileRegex(spec.source, spec.flags, '动态正则')
+  private async resolveRegex(
+    spec: RegexSpec, context: DynamicContext, depth: number, trail: string[], portable: boolean,
+  ): Promise<JsonValue | undefined> {
+    const regex = portable ? undefined : compileRegex(spec.source, spec.flags, '动态正则')
     let input: string
     if (spec.input.kind === 'literal') {
       input = spec.input.value
     } else {
-      const value = await this.readRef(context, spec.input.entityId, spec.input.attr, depth + 1, trail)
+      const value = await this.readRef(context, spec.input.entityId, spec.input.attr, depth + 1, trail, portable)
       if (value === undefined) return undefined
       input = typeof value === 'string' ? value : JSON.stringify(value)
     }
-    const match = regex.exec(input)
-    if (match === null) return undefined
-    const captured = match[spec.group ?? 0]
-    return captured === undefined ? undefined : captured
+    if (regex === undefined) {
+      // 只运行固定程序；快照的 pattern/flags/input 是数据，且匹配有可中断的预算。
+      const { value } = await this.sandbox.run('text.match(attrs.input, new RegExp(attrs.source, attrs.flags), attrs.group)', {
+        attrs: { input, source: spec.source, flags: spec.flags ?? '', group: spec.group ?? 0 },
+        now: context.now,
+      }, { timeoutMs: REGEX_TIMEOUT_MS })
+      return typeof value === 'string' ? value : undefined
+    }
+    return regex.exec(input)?.[spec.group ?? 0]
   }
 
   private async resolveFile(spec: FileSpec, context: DynamicContext): Promise<JsonValue | undefined> {
@@ -265,6 +283,7 @@ export class DefaultDynamicResolver implements DynamicResolver {
     attr: string | undefined,
     depth: number,
     trail: string[],
+    portableOnly = false,
   ): Promise<JsonValue | undefined> {
     let raw: JsonValue | undefined
     try {
@@ -274,7 +293,7 @@ export class DefaultDynamicResolver implements DynamicResolver {
     }
     if (raw === undefined) return undefined
     if (!isJsonValue(raw)) throw fail(invalid(`引用 ${entityId}${attr === undefined ? '' : `.${attr}`} 返回的不是 JSON`))
-    return this.resolveNested(raw, context, depth, trail)
+    return this.resolveNested(raw, context, depth, trail, portableOnly)
   }
 
   private async resolveNested(
@@ -282,13 +301,15 @@ export class DefaultDynamicResolver implements DynamicResolver {
     context: DynamicContext,
     depth: number,
     trail: string[],
+    portableOnly: boolean,
   ): Promise<JsonValue | undefined> {
-    if (isPlainObject(raw) && Object.prototype.hasOwnProperty.call(raw, '$dynamic')) {
+    if (isPlainObject(raw) && Object.hasOwn(raw, '$dynamic')) {
+      if (Object.keys(raw).length !== 1) throw fail(invalid('$dynamic 必须是对象里唯一的键'))
       const marker = raw['$dynamic']
       if (!isPlainObject(marker) || typeof marker['kind'] !== 'string') {
         throw fail(invalid('$dynamic 必须是动态值 spec'))
       }
-      return this.resolveSpec(marker as unknown as DynamicSpec, context, depth, trail)
+      return this.resolveSpec(marker as unknown as DynamicSpec, context, depth, trail, portableOnly)
     }
     return raw
   }
@@ -304,12 +325,13 @@ export async function resolveRawValue(
   resolver: DynamicResolver,
 ): Promise<JsonValue | undefined> {
   if (raw === undefined) return undefined
-  if (isPlainObject(raw) && Object.prototype.hasOwnProperty.call(raw, '$dynamic')) {
+  if (isPlainObject(raw) && Object.hasOwn(raw, '$dynamic')) {
     if (Object.keys(raw).length !== 1) throw fail(invalid('$dynamic 必须是对象里唯一的键'))
     const marker = raw['$dynamic']
     if (!isPlainObject(marker) || typeof marker['kind'] !== 'string') {
       throw fail(invalid('$dynamic 必须是动态值 spec'))
     }
+    if (marker['kind'] === 'migrated') return undefined
     return resolver.resolve(marker as unknown as DynamicSpec, context)
   }
   if (!isJsonValue(raw)) throw fail(invalid('属性值必须是 JSON'))
@@ -356,7 +378,7 @@ function hashText(text: string): string {
 }
 
 /** 解析栈身份：同一 spec 重复出现即循环引用。 */
-function specKey(spec: DynamicSpec): string {
+function specKey(spec: Exclude<DynamicSpec, { kind: 'migrated' }>): string {
   switch (spec.kind) {
     case 'ref':
       return `ref|${spec.entityId}|${spec.attr ?? ''}`

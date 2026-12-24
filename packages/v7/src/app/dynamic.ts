@@ -28,11 +28,13 @@ export interface DynamicRefreshOptions {
   readonly caller?: string
 }
 
-/** 动态属性必须以 `$dynamic` 原样交给解析器，才能递归解析 A→B→C；静态属性返回值本身。 */
-function rawValueOf(attribute: Attribute): JsonValue {
-  return attribute.value.kind === 'dynamic'
-    ? { $dynamic: attribute.value.spec } as unknown as JsonValue
-    : attribute.value.value
+/** 活动动态值用 `$dynamic` 传递；暂停的原始值和源主机缓存不进入解析上下文。 */
+function rawValueOf(attribute: Attribute): JsonValue | undefined {
+  if (attribute.value.kind === 'static') return attribute.value.value
+  const { spec } = attribute.value
+  if (spec.kind === 'migrated') return undefined
+  const runtimeSpec = 'portable' in spec && spec.portable !== undefined ? { ...spec, portable: {} } : spec
+  return { $dynamic: runtimeSpec } as unknown as JsonValue
 }
 
 function staleAt(attribute: Attribute): number | undefined {
@@ -101,7 +103,9 @@ export class DynamicService {
   async refreshEntity(entity: Entity, options: DynamicRefreshOptions = {}): Promise<Entity> {
     const now = this.deps.clock.iso()
     const nowMs = Date.parse(now)
-    const dynamic = entity.attributes.filter(attribute => attribute.value.kind === 'dynamic')
+    const dynamic = entity.attributes.filter(attribute =>
+      attribute.value.kind === 'dynamic' && attribute.value.spec.kind !== 'migrated',
+    )
     if (dynamic.length === 0) return entity
     const scope = scopeOf(entity)
     // 后台 refresh 没有调用方传入 projectRoot：projectKey 现在是稳定 projectId（remote URL /
@@ -181,7 +185,10 @@ export class DynamicService {
     attributes?: readonly Attribute[],
   ): DynamicContext {
     const attrs: Record<string, JsonValue> = {}
-    for (const attribute of attributes ?? []) attrs[attribute.name] = rawValueOf(attribute)
+    for (const attribute of attributes ?? []) {
+      const value = rawValueOf(attribute)
+      if (value !== undefined) attrs[attribute.name] = value
+    }
     return {
       depth: 0,
       now: this.deps.clock.iso(),
@@ -198,7 +205,10 @@ export class DynamicService {
         const record: Record<string, JsonValue> = {}
         // 引用不带 attr 时返回全部属性，包括 title/status/time 等必填属性；
         // 不能只返回可选属性，否则 ref 只能取到用户随手写的字段。
-        for (const attribute of entity.attributes) record[attribute.name] = rawValueOf(attribute)
+        for (const attribute of entity.attributes) {
+          const value = rawValueOf(attribute)
+          if (value !== undefined) record[attribute.name] = value
+        }
         return record
       },
       readFile: async (path: string): Promise<string> => {

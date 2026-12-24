@@ -10,9 +10,13 @@ import {
   type StateStatus,
   type WriteEntityInput,
 } from './entity.js'
-import type {
-  DynamicSpec,
-  RawAttributeValue,
+import {
+  isMigratedDynamicSpec,
+  isPortableDynamicKind,
+  isPortableDynamicMetadata,
+  type DynamicSpec,
+  type PortableDynamicSpec,
+  type RawAttributeValue,
 } from './dynamic-spec.js'
 import type {
   ValidationIssue,
@@ -34,6 +38,8 @@ const MAX_TOTAL_ATTRIBUTE_BYTES = 1024 * 1024
 export const MAX_TITLE = 500
 const MAX_CODE_BYTES = 32 * 1024
 const MAX_TEMPLATE_BYTES = 16 * 1024
+// 快照的正则还会派生数据库索引键，按编码后的字节数限制，超限原样暂停。
+const MAX_PORTABLE_REGEX_KEY_BYTES = 2 * 1024
 
 export interface NormalizedWrite {
   readonly id: string
@@ -89,6 +95,56 @@ function normalizeGroup(input: unknown, selfId: string): string[] | undefined {
   return unique
 }
 
+function isPortableRef(input: unknown, needsKind: boolean): boolean {
+  return isPlainObject(input)
+    && (!needsKind || input['kind'] === 'ref')
+    && typeof input['entityId'] === 'string' && isId(input['entityId'])
+    && (input['attr'] === undefined
+      || (typeof input['attr'] === 'string' && input['attr'].length <= MAX_ATTRIBUTE_NAME
+        && (!needsKind || input['attr'].trim().length > 0)))
+}
+
+/** 快照只恢复明确匹配的纯表达式；不猜测缺失的 kind，也不剥离任何原始字段。 */
+export function parsePortableDynamicSpec(spec: unknown): PortableDynamicSpec | undefined {
+  if (!isPlainObject(spec) || Object.hasOwn(spec, '$dynamic') || !isPortableDynamicKind(spec['kind'])) return undefined
+  if (spec['portable'] !== undefined && !isPortableDynamicMetadata(spec['portable'])) return undefined
+  if (Object.entries(spec).some(([key, value]) => key !== 'portable' && !isJsonValue(value))) return undefined
+  switch (spec['kind']) {
+    case 'ref':
+      if (!isPortableRef(spec, true)) return undefined
+      break
+    case 'template':
+      if (typeof spec['template'] !== 'string' || new TextEncoder().encode(spec['template']).length > MAX_TEMPLATE_BYTES) {
+        return undefined
+      }
+      if (spec['refs'] !== undefined && (!Array.isArray(spec['refs']) || spec['refs'].some(ref =>
+        !isPlainObject(ref) || !isPortableRef(ref, false) || (ref['as'] !== undefined && typeof ref['as'] !== 'string'),
+      ))) return undefined
+      break
+    case 'regex': {
+      const source = spec['source']
+      const flags = spec['flags']
+      const group = spec['group']
+      if (typeof source !== 'string' || source.length === 0 || source.length > MAX_PORTABLE_REGEX_KEY_BYTES
+        || (flags !== undefined && (typeof flags !== 'string' || flags.length > 8))
+        || (group !== undefined && (typeof group !== 'number' || !Number.isInteger(group) || group < 0))) return undefined
+      if (new TextEncoder().encode(encodeRegexTriggerKey(source, flags)).length > MAX_PORTABLE_REGEX_KEY_BYTES) return undefined
+      const input = spec['input']
+      if (!isPlainObject(input) || (input['kind'] === 'literal' ? typeof input['value'] !== 'string' : !isPortableRef(input, true))) {
+        return undefined
+      }
+      try {
+        // 这里只验证语法；导入正则的匹配在沙箱中执行。
+        new RegExp(source, flags)
+      } catch {
+        return undefined
+      }
+      break
+    }
+  }
+  return spec as unknown as PortableDynamicSpec
+}
+
 function normalizeDynamicSpec(spec: unknown, path: string, errors: ValidationIssue[], depth = 0): DynamicSpec | undefined {
   if (depth > 8) {
     errors.push(issue(path, '动态值嵌套超过 8 层'))
@@ -99,6 +155,18 @@ function normalizeDynamicSpec(spec: unknown, path: string, errors: ValidationIss
     return undefined
   }
   const kind = spec['kind']
+  if (kind === 'migrated') {
+    // 补丁会重过完整写入校验。保持暂停形状原样，不解包 original 或引入其引用。
+    if (isMigratedDynamicSpec(spec) && Object.values(spec).every(value => isJsonValue(value))) return spec
+    errors.push(issue(path, '迁移动态值的原始记录无效'))
+    return undefined
+  }
+  if (isPortableDynamicKind(kind) && Object.hasOwn(spec, 'portable')) {
+    const portable = parsePortableDynamicSpec(spec)
+    if (portable !== undefined) return portable
+    errors.push(issue(path, '可移植动态值形状无效'))
+    return undefined
+  }
   if (kind === 'ref') {
     if (typeof spec['entityId'] !== 'string' || !isId(spec['entityId'])) {
       errors.push(issue(`${path}.entityId`, '必须是合法实体 id'))
@@ -488,6 +556,7 @@ export function deriveSearchText(attributes: readonly Attribute[]): string {
   const parts: string[] = []
   for (const attribute of attributes) {
     if (attribute.name === 'id' || attribute.name === 'scope' || attribute.name === 'group') continue
+    if (attribute.value.kind === 'dynamic' && attribute.value.spec.kind === 'migrated') continue
     const value = attribute.value.kind === 'static' ? attribute.value.value : attribute.value.cachedValue
     if (value === undefined) continue
     if (attribute.name === 'category' && typeof value === 'string' && isCategory(value)) {
@@ -626,6 +695,7 @@ export function deriveTriggers(attributes: readonly Attribute[]): Array<{ kind: 
     // 动态 spec 的 regex/entity 触发键来自 spec 本身，写入时动态属性还没有 cachedValue；
     // 必须在按值判空之前派生，否则 trigger_key 永远为空（CORE-02）。
     if (attribute.value.kind === 'dynamic') {
+      if (attribute.value.spec.kind === 'migrated') continue
       if (attribute.value.spec.kind === 'regex') {
         push('regex', encodeRegexTriggerKey(attribute.value.spec.source, attribute.value.spec.flags), 1.2)
       }
