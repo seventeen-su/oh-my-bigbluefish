@@ -52,8 +52,10 @@ export interface SurfaceCheck {
   readonly expectedHooks: number
   readonly wiredHooks: number
   readonly missingHooks: readonly HostHookName[]
-  /** `live` = 本次通过宿主 tools.get 实测；`records` = 宿主无 get，退回注册记录。 */
+  /** `live` 只用于旧宿主可直接读取注册的服务；其余依据实际注册记录。 */
   readonly toolProbe: 'live' | 'records'
+  /** 新宿主独立读取无 Agent 作用域的根入口；这不是 PTC 绑定清单。 */
+  readonly unscopedVisibleTools?: number | 'unavailable'
   readonly healthy: boolean
 }
 
@@ -105,27 +107,30 @@ export class Supervisor {
   }
 
   /**
-   * 运行期自检。宿主 `tools.get(name)` 可用时逐项实测；否则如实退回注册记录，
-   * 并在 `toolProbe` 标 `records`，不把注册记录冒充成实时结果。
+   * 旧宿主的 tools.get 能实测注册；有 setRoot 的宿主只返回所选根的入口，
+   * 因此直接可调用与已注册分开报告，避免把 PTC 中已绑定的工具报成注册失败。
    */
   check(): SurfaceCheck {
     const tools = readTools(this.ctx)
     const get = tools !== undefined && typeof tools.get === 'function' ? tools.get : undefined
+    const rooted = typeof tools?.setRoot === 'function'
+    const live = get !== undefined && !rooted
     const missingTools: string[] = []
     let registeredTools = 0
+    let unscopedVisibleTools: number | 'unavailable' | undefined = rooted ? (get === undefined ? 'unavailable' : 0) : undefined
     for (const name of this.expectedTools) {
-      let visible: boolean
-      if (get !== undefined) {
+      let registered = this.registered.has(name)
+      if (get !== undefined && (live || typeof unscopedVisibleTools === 'number')) {
         try {
-          visible = get.call(tools, name) !== undefined
+          const visible = get.call(tools, name) !== undefined
+          if (live) registered = visible
+          else if (visible && typeof unscopedVisibleTools === 'number') unscopedVisibleTools += 1
         } catch {
-          // 宿主探测自身失败按缺失处理：宁可报 degraded，也不伪造 7/7。
-          visible = false
+          if (live) registered = false
+          else unscopedVisibleTools = 'unavailable'
         }
-      } else {
-        visible = this.registered.has(name)
       }
-      if (visible) registeredTools += 1
+      if (registered) registeredTools += 1
       else missingTools.push(name)
     }
     const missingHooks = this.expectedHooks.filter(name => !this.wiredHooks.has(name))
@@ -138,7 +143,8 @@ export class Supervisor {
       expectedHooks: this.expectedHooks.length,
       wiredHooks: this.wiredHooks.size,
       missingHooks,
-      toolProbe: get === undefined ? 'records' : 'live',
+      toolProbe: live ? 'live' : 'records',
+      ...(unscopedVisibleTools === undefined ? {} : { unscopedVisibleTools }),
       healthy: !unhealthy,
     }
   }
@@ -151,6 +157,10 @@ export class Supervisor {
       `hooks=${check.wiredHooks}/${check.expectedHooks}`,
     ]
     if (check.toolProbe === 'records') lines.push('toolsProbe=records')
+    if (check.unscopedVisibleTools !== undefined) {
+      lines.push(check.unscopedVisibleTools === 'unavailable' ? 'toolsUnscopedVisible=unavailable'
+        : `toolsUnscopedVisible=${check.unscopedVisibleTools}/${check.expectedTools}`)
+    }
     if (!check.healthy) {
       lines.push('surface=degraded')
       if (check.missingTools.length > 0) lines.push(`toolsMissing=${check.missingTools.join(',')}`)

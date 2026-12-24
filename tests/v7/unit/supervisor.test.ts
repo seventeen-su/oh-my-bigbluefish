@@ -17,7 +17,7 @@ interface HostFixture {
 }
 
 /** 宿主替身：tools.register 真实增减 map；liveProbe=false 时模拟没有 tools.get 的老宿主。 */
-function fakeHost(options: { tools?: readonly string[]; liveProbe?: boolean; probeThrows?: boolean } = {}): HostFixture {
+function fakeHost(options: { tools?: readonly string[]; liveProbe?: boolean; probeThrows?: boolean; rooted?: boolean } = {}): HostFixture {
   const definitions = new Map<string, unknown>((options.tools ?? []).map(name => [name, { name }]))
   const service: Record<string, unknown> = {
     register: (definition: { name: string }) => {
@@ -25,6 +25,7 @@ function fakeHost(options: { tools?: readonly string[]; liveProbe?: boolean; pro
       return () => definitions.delete(definition.name)
     },
   }
+  if (options.rooted === true) service['setRoot'] = () => () => {}
   if (options.liveProbe !== false) {
     service['get'] = (name: string) => {
       if (options.probeThrows === true) throw new Error('probe failed')
@@ -149,6 +150,30 @@ describe('supervisor 自检读数', () => {
     expect(lines).toContain('tools=0/7')
     expect(lines).toContain('surface=degraded')
     expect(lines).not.toContain('tools=7/7')
+  })
+
+  it('给定 PTC 根入口不列出已绑定工具，保留真实注册记录并独立显示无作用域的入口数', () => {
+    const host = fakeHost({ rooted: true, tools: ['run_code'] })
+    const supervisor = new Supervisor({ ctx: host.ctx })
+    supervisor.recordToolRegistration({ registered: EXPECTED_TOOL_NAMES, unavailable: [] })
+    wireAllHooks(supervisor)
+
+    expect(supervisor.statusLines()).toEqual(['tools=7/7', 'hooks=4/4', 'toolsProbe=records', 'toolsUnscopedVisible=0/7'])
+  })
+
+  it('给定新宿主没有活跃根，入口不可用且不掩盖实际注册失败', () => {
+    const host = fakeHost({ rooted: true, probeThrows: true })
+    const supervisor = new Supervisor({ ctx: host.ctx })
+    supervisor.recordToolRegistration({
+      registered: EXPECTED_TOOL_NAMES.filter(name => name !== 'omb_recall'),
+      unavailable: [{ name: 'omb_recall', reason: 'registration failed' }],
+    })
+    wireAllHooks(supervisor)
+
+    expect(supervisor.statusLines()).toEqual([
+      'tools=6/7', 'hooks=4/4', 'toolsProbe=records', 'toolsUnscopedVisible=unavailable', 'surface=degraded',
+      'toolsMissing=omb_recall', 'toolErrors=omb_recall:registration failed',
+    ])
   })
 
   it('给定接线齐全当写摘要则 info 一条且带 tools/hooks 计数', () => {
