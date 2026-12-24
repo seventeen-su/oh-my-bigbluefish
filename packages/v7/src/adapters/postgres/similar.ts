@@ -106,10 +106,12 @@ export function similarCandidateQuery(input: SimilarInput): SimilarQuery | undef
       with candidates as materialized (
         select v.entity_id, v.kind, v.category, v.scope, v.project_key, v.title, v.status,
                v.archived_at, v.updated_at, v.snippet, v.search_text
-        from omb.available_entity_view v
+        from omb.entity_view v
         where v.entity_id <> $1
           and v.kind = $2
           and v.search_tsv @@ to_tsquery('simple', $3)
+          -- 点查等待标记。在全文索引候选节点就完成过滤，避免连接先收集大于窗口的候选。
+          and (select 1 from omb.transfer_binding b where b.entity_id = v.entity_id and b.assigned_at is null) is null
           -- 当前相似建议只提 active 候选；已有归档候选保留（写前查重需要看归档冲突），
           -- 被取代/被证伪的历史条目不作为“相似记忆”建议，避免把旧事实当参考。
           and (v.lifecycle = 'active' or v.archived_at is not null)

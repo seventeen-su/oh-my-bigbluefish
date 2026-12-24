@@ -1,6 +1,6 @@
 # AGENTS.md
 
-维护者与 AI agent 的操作约束。当前版本 **7.6.5**；架构见 `docs/ARCHITECTURE.md`，开发流程见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
+维护者与 AI agent 的操作约束。版本由 `version-manifest.json` 管理；架构见 `docs/ARCHITECTURE.md`，开发流程见 `docs/CONTRIBUTING.md`，安全边界见 `docs/SECURITY.md`。
 
 ## 命令
 
@@ -53,6 +53,7 @@ domain <- ports <- app/retrieval/recall/jobs <- adapters <- plugin/v7
 20. 生产数据库、profile 和真实用户会话不得用于实验。
 21. 链嵌套只用 `group`/`chain_member`，允许链嵌链、多父与环，遍历必须 visited + 深度上限（8）；动态 `reference` 仍是计算依赖，解析栈必须检测环并限制深度（8），两类关系不得混用。嵌套成员变更写 `origin='nest'` 依赖边，与 reference/link 共用同写事务失效与事件刷新。
 22. 上下文注入遵循三态：空则完全无内容（不注入 header/空壳）；需要反馈的空结果给明确提示（如 T2“无强相关记忆”）；应当动态生成的内容按当前绑定/结构/预算生成，不每轮重复固定大段。
+23. 待分配实体保留元数据和图谱，以 `transfer_binding` 与可用视图隔离常规读取和巩固；新读写路径不得绕过等待标记。自动分配只认当前宿主清单的强身份和空闲信号。可移植动态表达式不继承源缓存和宿主执行能力。
 
 ## 文档与提交
 
@@ -63,4 +64,4 @@ domain <- ports <- app/retrieval/recall/jobs <- adapters <- plugin/v7
 - 提交信息 `type: subject`，空行后编号正文；正文必须真实换行，不能出现字面量 `\n`。
 - 作者/提交者：`苏拾柒 <seventeen_su@proton.me>`；维护者可直接 push `main`，第三方走 PR + Merge commit。
 - 发布用 annotated tag + GitHub Release，首行标注当前 DSH 适配版本。
-- 发布闸门：`typecheck`/`lint`/`test`/`test:pg`/`build` 全过；7.6.5 基线 91 文件/1093 unit、48 文件/499 PG、`g103`/1,821,920 bytes。没跑的检查写“未验证”。
+- 发布闸门：`typecheck`/`lint`/`test`/`test:pg`/`build` 和构建一致性检查全过；没跑的检查写“未验证”。

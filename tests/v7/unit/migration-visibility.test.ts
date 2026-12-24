@@ -63,10 +63,14 @@ describe('迁移等待区可见性', () => {
     expect(targets).toContain(`join ${view} target`)
     expect(targets).toContain(`join ${view} root`)
     expect(targets).toContain("a.expr->>'kind' is distinct from 'migrated'")
-    for (const sql of [STATE_BOARD_READ_SQL, PREFERENCE_BOARD_READ_SQL, PREFERENCE_BOARD_PROJECT_READ_SQL,
-      boardDerivationSql('state', { entityId }).text, boardDerivationSql('preference', { entityId }).text]) {
+    for (const sql of [STATE_BOARD_READ_SQL, boardDerivationSql('state', { entityId }).text,
+      boardDerivationSql('preference', { entityId }).text]) {
       expect(sql).toContain(`join ${view}`)
       expect(sql).not.toContain(`left join ${view}`)
+    }
+    for (const sql of [PREFERENCE_BOARD_READ_SQL, PREFERENCE_BOARD_PROJECT_READ_SQL]) {
+      expect(sql).toContain('not exists (select 1 from omb.transfer_binding')
+      expect(sql).toContain('b.assigned_at is null')
     }
   })
 
