@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.6.5 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.7.0 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -573,6 +573,40 @@ function canonicalJson(value) {
 function jsonEqual(left, right) {
   return canonicalJson(left) === canonicalJson(right);
 }
+
+// packages/v7/src/domain/dynamic-spec.ts
+function isPortableDynamicKind(kind) {
+  return kind === "ref" || kind === "template" || kind === "regex";
+}
+function isHostBoundDynamicKind(kind) {
+  return kind === "file" || kind === "code" || kind === "task" || kind === "url";
+}
+function isPortableDynamicMetadata(value) {
+  if (!isPlainObject(value)) return false;
+  return Object.entries(value).every(([key, item]) => key === "detached" ? Array.isArray(item) && item.every(
+    (fields) => isPlainObject(fields) && Object.values(fields).every((field) => isJsonValue(field))
+  ) : isJsonValue(item));
+}
+function isMigratedDynamicSpec(value) {
+  if (!isPlainObject(value) || value["kind"] !== "migrated") return false;
+  const reason = value["reason"];
+  if (reason !== "host-bound" && reason !== "malformed" && reason !== "missing-reference") return false;
+  const original = value["original"];
+  if (!isPlainObject(original) || original["valueKind"] !== "static" && original["valueKind"] !== "dynamic") return false;
+  const missing = value["missingReferenceIds"];
+  if (missing !== void 0 && (!Array.isArray(missing) || !missing.every((id) => typeof id === "string"))) return false;
+  return value["portable"] === void 0 || isPortableDynamicMetadata(value["portable"]);
+}
+
+// packages/v7/src/security/regex-limits.ts
+var REGEX_TIMEOUT_MS = 50;
+var REGEX_MAX_TOTAL_MS = 100;
+var REGEX_MAX_INPUT_CHARS = 16384;
+var REGEX_MAX_SOURCE_CHARS = 2048;
+var REGEX_MAX_CANDIDATES = 500;
+var REGEX_MAX_CONCURRENCY = 4;
+var REGEX_QUEUE_LIMIT = 8;
+var REGEX_MAX_QUANTIFIERS = 64;
 
 // packages/v7/src/adapters/quickjs/sandbox.ts
 import {
@@ -1812,11 +1846,14 @@ var DefaultDynamicResolver = class {
     const startDepth = Number.isFinite(context.depth) ? Math.max(0, Math.trunc(context.depth)) : 0;
     return this.resolveSpec(spec, context, startDepth, []);
   }
-  async resolveSpec(spec, context, depth, trail) {
+  async resolveSpec(spec, context, depth, trail, portableOnly = false) {
     if (!isPlainObject(spec) || typeof spec["kind"] !== "string") {
       throw fail(invalid("动态值必须是带 kind 的对象"));
     }
     const typed = spec;
+    if (typed.kind === "migrated") return void 0;
+    const portable = portableOnly || "portable" in typed && typed.portable !== void 0;
+    if (portable && isHostBoundDynamicKind(typed.kind)) return void 0;
     if (depth > MAX_REFERENCE_DEPTH) {
       throw fail({
         code: "reference-cycle",
@@ -1836,13 +1873,13 @@ var DefaultDynamicResolver = class {
     try {
       switch (typed.kind) {
         case "ref":
-          return await this.resolveRef(typed, context, depth, trail);
+          return await this.resolveRef(typed, context, depth, trail, portable);
         case "template":
-          return await this.resolveTemplate(typed, context, depth, trail);
+          return await this.resolveTemplate(typed, context, depth, trail, portable);
         case "file":
           return await this.resolveFile(typed, context);
         case "regex":
-          return await this.resolveRegex(typed, context, depth, trail);
+          return await this.resolveRegex(typed, context, depth, trail, portable);
         case "code":
           return await this.resolveCode(typed, context, depth, trail);
         case "task":
@@ -1856,35 +1893,39 @@ var DefaultDynamicResolver = class {
       trail.pop();
     }
   }
-  async resolveRef(spec, context, depth, trail) {
-    const value = await this.readRef(context, spec.entityId, spec.attr, depth + 1, trail);
+  async resolveRef(spec, context, depth, trail, portable) {
+    const value = await this.readRef(context, spec.entityId, spec.attr, depth + 1, trail, portable);
     if (value !== void 0) return value;
     return spec.fallback;
   }
-  async resolveTemplate(spec, context, depth, trail) {
+  async resolveTemplate(spec, context, depth, trail, portable) {
     const values = /* @__PURE__ */ new Map();
     for (const ref of spec.refs ?? []) {
       const name = ref.as ?? ref.entityId;
       if (values.has(name)) continue;
-      const value = await this.readRef(context, ref.entityId, ref.attr, depth + 1, trail);
+      const value = await this.readRef(context, ref.entityId, ref.attr, depth + 1, trail, portable);
       values.set(name, templateText(value));
     }
     return renderTemplate(spec.template, values);
   }
-  async resolveRegex(spec, context, depth, trail) {
-    const regex = compileRegex(spec.source, spec.flags, "动态正则");
+  async resolveRegex(spec, context, depth, trail, portable) {
+    const regex = portable ? void 0 : compileRegex(spec.source, spec.flags, "动态正则");
     let input2;
     if (spec.input.kind === "literal") {
       input2 = spec.input.value;
     } else {
-      const value = await this.readRef(context, spec.input.entityId, spec.input.attr, depth + 1, trail);
+      const value = await this.readRef(context, spec.input.entityId, spec.input.attr, depth + 1, trail, portable);
       if (value === void 0) return void 0;
       input2 = typeof value === "string" ? value : JSON.stringify(value);
     }
-    const match = regex.exec(input2);
-    if (match === null) return void 0;
-    const captured = match[spec.group ?? 0];
-    return captured === void 0 ? void 0 : captured;
+    if (regex === void 0) {
+      const { value } = await this.sandbox.run("text.match(attrs.input, new RegExp(attrs.source, attrs.flags), attrs.group)", {
+        attrs: { input: input2, source: spec.source, flags: spec.flags ?? "", group: spec.group ?? 0 },
+        now: context.now
+      }, { timeoutMs: REGEX_TIMEOUT_MS });
+      return typeof value === "string" ? value : void 0;
+    }
+    return regex.exec(input2)?.[spec.group ?? 0];
   }
   async resolveFile(spec, context) {
     const root = context.projectRoot;
@@ -1979,7 +2020,7 @@ var DefaultDynamicResolver = class {
     assertTextWithinLimit(originalPath, text2, this.maxFileBytes);
     return text2;
   }
-  async readRef(context, entityId, attr, depth, trail) {
+  async readRef(context, entityId, attr, depth, trail, portableOnly = false) {
     let raw;
     try {
       raw = await context.getAttribute(entityId, attr);
@@ -1988,15 +2029,16 @@ var DefaultDynamicResolver = class {
     }
     if (raw === void 0) return void 0;
     if (!isJsonValue(raw)) throw fail(invalid(`引用 ${entityId}${attr === void 0 ? "" : `.${attr}`} 返回的不是 JSON`));
-    return this.resolveNested(raw, context, depth, trail);
+    return this.resolveNested(raw, context, depth, trail, portableOnly);
   }
-  async resolveNested(raw, context, depth, trail) {
-    if (isPlainObject(raw) && Object.prototype.hasOwnProperty.call(raw, "$dynamic")) {
+  async resolveNested(raw, context, depth, trail, portableOnly) {
+    if (isPlainObject(raw) && Object.hasOwn(raw, "$dynamic")) {
+      if (Object.keys(raw).length !== 1) throw fail(invalid("$dynamic 必须是对象里唯一的键"));
       const marker = raw["$dynamic"];
       if (!isPlainObject(marker) || typeof marker["kind"] !== "string") {
         throw fail(invalid("$dynamic 必须是动态值 spec"));
       }
-      return this.resolveSpec(marker, context, depth, trail);
+      return this.resolveSpec(marker, context, depth, trail, portableOnly);
     }
     return raw;
   }
@@ -2212,6 +2254,7 @@ var MAX_TOTAL_ATTRIBUTE_BYTES = 1024 * 1024;
 var MAX_TITLE = 500;
 var MAX_CODE_BYTES = 32 * 1024;
 var MAX_TEMPLATE_BYTES = 16 * 1024;
+var MAX_PORTABLE_REGEX_KEY_BYTES = 2 * 1024;
 function issue(field, message) {
   return { field, message };
 }
@@ -2246,6 +2289,45 @@ function normalizeGroup(input2, selfId) {
   }
   return unique;
 }
+function isPortableRef(input2, needsKind) {
+  return isPlainObject(input2) && (!needsKind || input2["kind"] === "ref") && typeof input2["entityId"] === "string" && isId(input2["entityId"]) && (input2["attr"] === void 0 || typeof input2["attr"] === "string" && input2["attr"].length <= MAX_ATTRIBUTE_NAME && (!needsKind || input2["attr"].trim().length > 0));
+}
+function parsePortableDynamicSpec(spec) {
+  if (!isPlainObject(spec) || Object.hasOwn(spec, "$dynamic") || !isPortableDynamicKind(spec["kind"])) return void 0;
+  if (spec["portable"] !== void 0 && !isPortableDynamicMetadata(spec["portable"])) return void 0;
+  if (Object.entries(spec).some(([key, value]) => key !== "portable" && !isJsonValue(value))) return void 0;
+  switch (spec["kind"]) {
+    case "ref":
+      if (!isPortableRef(spec, true)) return void 0;
+      break;
+    case "template":
+      if (typeof spec["template"] !== "string" || new TextEncoder().encode(spec["template"]).length > MAX_TEMPLATE_BYTES) {
+        return void 0;
+      }
+      if (spec["refs"] !== void 0 && (!Array.isArray(spec["refs"]) || spec["refs"].some(
+        (ref) => !isPlainObject(ref) || !isPortableRef(ref, false) || ref["as"] !== void 0 && typeof ref["as"] !== "string"
+      ))) return void 0;
+      break;
+    case "regex": {
+      const source = spec["source"];
+      const flags = spec["flags"];
+      const group = spec["group"];
+      if (typeof source !== "string" || source.length === 0 || source.length > MAX_PORTABLE_REGEX_KEY_BYTES || flags !== void 0 && (typeof flags !== "string" || flags.length > 8) || group !== void 0 && (typeof group !== "number" || !Number.isInteger(group) || group < 0)) return void 0;
+      if (new TextEncoder().encode(encodeRegexTriggerKey(source, flags)).length > MAX_PORTABLE_REGEX_KEY_BYTES) return void 0;
+      const input2 = spec["input"];
+      if (!isPlainObject(input2) || (input2["kind"] === "literal" ? typeof input2["value"] !== "string" : !isPortableRef(input2, true))) {
+        return void 0;
+      }
+      try {
+        new RegExp(source, flags);
+      } catch {
+        return void 0;
+      }
+      break;
+    }
+  }
+  return spec;
+}
 function normalizeDynamicSpec(spec, path2, errors, depth = 0) {
   if (depth > 8) {
     errors.push(issue(path2, "动态值嵌套超过 8 层"));
@@ -2256,6 +2338,17 @@ function normalizeDynamicSpec(spec, path2, errors, depth = 0) {
     return void 0;
   }
   const kind = spec["kind"];
+  if (kind === "migrated") {
+    if (isMigratedDynamicSpec(spec) && Object.values(spec).every((value) => isJsonValue(value))) return spec;
+    errors.push(issue(path2, "迁移动态值的原始记录无效"));
+    return void 0;
+  }
+  if (isPortableDynamicKind(kind) && Object.hasOwn(spec, "portable")) {
+    const portable = parsePortableDynamicSpec(spec);
+    if (portable !== void 0) return portable;
+    errors.push(issue(path2, "可移植动态值形状无效"));
+    return void 0;
+  }
   if (kind === "ref") {
     if (typeof spec["entityId"] !== "string" || !isId(spec["entityId"])) {
       errors.push(issue(`${path2}.entityId`, "必须是合法实体 id"));
@@ -2609,6 +2702,7 @@ function deriveSearchText(attributes) {
   const parts = [];
   for (const attribute of attributes) {
     if (attribute.name === "id" || attribute.name === "scope" || attribute.name === "group") continue;
+    if (attribute.value.kind === "dynamic" && attribute.value.spec.kind === "migrated") continue;
     const value = attribute.value.kind === "static" ? attribute.value.value : attribute.value.cachedValue;
     if (value === void 0) continue;
     if (attribute.name === "category" && typeof value === "string" && isCategory(value)) {
@@ -2714,6 +2808,7 @@ function deriveTriggers(attributes) {
   };
   for (const attribute of attributes) {
     if (attribute.value.kind === "dynamic") {
+      if (attribute.value.spec.kind === "migrated") continue;
       if (attribute.value.spec.kind === "regex") {
         push("regex", encodeRegexTriggerKey(attribute.value.spec.source, attribute.value.spec.flags), 1.2);
       }
@@ -2759,18 +2854,6 @@ import {
   newQuickJSWASMModule as newQuickJSWASMModule2,
   shouldInterruptAfterDeadline as shouldInterruptAfterDeadline2
 } from "quickjs-emscripten";
-
-// packages/v7/src/security/regex-limits.ts
-var REGEX_TIMEOUT_MS = 50;
-var REGEX_MAX_TOTAL_MS = 100;
-var REGEX_MAX_INPUT_CHARS = 16384;
-var REGEX_MAX_SOURCE_CHARS = 2048;
-var REGEX_MAX_CANDIDATES = 500;
-var REGEX_MAX_CONCURRENCY = 4;
-var REGEX_QUEUE_LIMIT = 8;
-var REGEX_MAX_QUANTIFIERS = 64;
-
-// packages/v7/src/security/regex.ts
 var REGEX_MEMORY_LIMIT_BYTES = 16 * 1024 * 1024;
 var REGEX_STACK_BYTES = 512 * 1024;
 var REGEX_ALLOWED_FLAGS = /* @__PURE__ */ new Set(["d", "g", "i", "m", "s", "u", "v", "y"]);
@@ -3644,7 +3727,7 @@ async function writeAdoptionReceipt(client, input2) {
   const present = /* @__PURE__ */ new Set();
   if (entityIds.length > 0) {
     const rows = await client.query(
-      "select id from omb.entity where id = any($1::text[])",
+      "select entity_id as id from omb.available_entity_view where entity_id = any($1::text[])",
       [entityIds]
     );
     for (const row of rows.rows) present.add(row.id);
@@ -3737,6 +3820,7 @@ async function hasKeptReceipt(client, entityId, sessionId, traceId, taskId) {
     `select 1
        from omb.adoption_receipt_hit h
        join omb.adoption_receipt r on r.trace_id = h.trace_id
+       join omb.available_entity_view v on v.entity_id = h.entity_id
       where h.entity_id = $1
         and h.disposition = 'kept'
         and (r.session_id = $2 or (r.session_id is null and $3::text is not null and h.trace_id = $3))
@@ -4703,11 +4787,13 @@ var PostgresDependencyGraph = class {
   async edgesTargeting(targetEntityIds) {
     if (targetEntityIds.length === 0) return [];
     const rows = await this.db.query(
-      `select source_entity_id, source_attr_name, source_ordinal,
-              target_entity_id, target_attr_name, origin, relation
-       from omb.dynamic_dependency
-       where target_entity_id = any($1::text[])
-       order by target_entity_id, source_entity_id, source_attr_name, source_ordinal, origin, relation`,
+      `select d.source_entity_id, d.source_attr_name, d.source_ordinal,
+              d.target_entity_id, d.target_attr_name, d.origin, d.relation
+       from omb.dynamic_dependency d
+       join omb.available_entity_view source on source.entity_id = d.source_entity_id
+       join omb.available_entity_view target on target.entity_id = d.target_entity_id
+       where d.target_entity_id = any($1::text[])
+       order by d.target_entity_id, d.source_entity_id, d.source_attr_name, d.source_ordinal, d.origin, d.relation`,
       [[...targetEntityIds]]
     );
     return rows.rows.map((row) => ({
@@ -4724,10 +4810,12 @@ var PostgresDependencyGraph = class {
     const found = /* @__PURE__ */ new Map();
     if (entityIds.length === 0) return found;
     const rows = await this.db.query(
-      `select entity_id, name, ordinal
-       from omb.attribute
-       where entity_id = any($1::text[]) and value_kind = 'dynamic'
-       order by entity_id, ordinal, name`,
+      `select a.entity_id, a.name, a.ordinal
+       from omb.attribute a
+       join omb.available_entity_view v on v.entity_id = a.entity_id
+       where a.entity_id = any($1::text[]) and a.value_kind = 'dynamic'
+         and a.expr->>'kind' is distinct from 'migrated'
+       order by a.entity_id, a.ordinal, a.name`,
       [[...entityIds]]
     );
     for (const row of rows.rows) {
@@ -4747,6 +4835,8 @@ var PostgresDependencyGraph = class {
               e->>'root_entity_id', e->>'operation', coalesce((e->>'depth')::int, 0),
               e->>'reason', (e->>'marked_at')::timestamptz
        from jsonb_array_elements($1::jsonb) as e
+       join omb.available_entity_view target on target.entity_id = e->>'entity_id'
+       join omb.available_entity_view root on root.entity_id = e->>'root_entity_id'
        on conflict (entity_id, attr_name, ordinal) do update set
          root_entity_id = excluded.root_entity_id,
          operation = excluded.operation,
@@ -4886,10 +4976,13 @@ async function rebuildDependencyEdges(client, entity, attributes) {
 }
 async function readDependencyMarks(db, entityId) {
   const rows = await db.query(
-    `select entity_id, attr_name, ordinal, depth, reason, root_entity_id, operation, marked_at
-     from omb.dynamic_stale
-     where entity_id = $1
-     order by depth asc, marked_at asc, attr_name asc, ordinal asc`,
+    `select s.entity_id, s.attr_name, s.ordinal, s.depth, s.reason, s.root_entity_id, s.operation, s.marked_at
+     from omb.dynamic_stale s
+     join omb.available_entity_view target on target.entity_id = s.entity_id
+     join omb.available_entity_view root on root.entity_id = s.root_entity_id
+     join omb.attribute a on a.entity_id = s.entity_id and a.name = s.attr_name and a.ordinal = s.ordinal
+     where s.entity_id = $1 and a.value_kind = 'dynamic' and a.expr->>'kind' is distinct from 'migrated'
+     order by s.depth asc, s.marked_at asc, s.attr_name asc, s.ordinal asc`,
     [entityId]
   );
   return rows.rows.map((row) => ({
@@ -4905,7 +4998,11 @@ async function readDependencyMarks(db, entityId) {
 }
 async function clearDependencyMarks(db, entityId, attrs) {
   if (attrs === void 0) {
-    await db.query("delete from omb.dynamic_stale where entity_id = $1", [entityId]);
+    await db.query(
+      `delete from omb.dynamic_stale s using omb.available_entity_view v
+       where s.entity_id = $1 and v.entity_id = s.entity_id`,
+      [entityId]
+    );
     return;
   }
   if (attrs.length === 0) return;
@@ -4914,8 +5011,8 @@ async function clearDependencyMarks(db, entityId, attrs) {
      using (
        select e->>'name' as name, coalesce((e->>'ordinal')::int, 0) as ordinal
        from jsonb_array_elements($2::jsonb) as e
-     ) as k
-     where s.entity_id = $1 and s.attr_name = k.name and s.ordinal = k.ordinal`,
+     ) as k, omb.available_entity_view v
+     where s.entity_id = $1 and v.entity_id = s.entity_id and s.attr_name = k.name and s.ordinal = k.ordinal`,
     [entityId, jsonRecords2(attrs.map((attr) => ({ name: attr.name, ordinal: attr.ordinal })))]
   );
 }
@@ -4938,7 +5035,11 @@ async function readDependencyTargets(db, rootEntityId, limit) {
               s.entity_id, s.depth, s.marked_at, e.last_accessed_at
        from omb.dynamic_stale s
        join omb.entity e on e.id = s.entity_id
+       join omb.available_entity_view target on target.entity_id = s.entity_id
+       join omb.available_entity_view root on root.entity_id = s.root_entity_id
+       join omb.attribute a on a.entity_id = s.entity_id and a.name = s.attr_name and a.ordinal = s.ordinal
        where s.root_entity_id = $1 and e.archived_at is null
+         and a.value_kind = 'dynamic' and a.expr->>'kind' is distinct from 'migrated'
        order by s.entity_id, s.depth asc, s.marked_at asc
      ) as targets
      order by depth asc, marked_at asc, last_accessed_at desc nulls last
@@ -4989,6 +5090,8 @@ function similarCandidateQuery(input2) {
         where v.entity_id <> $1
           and v.kind = $2
           and v.search_tsv @@ to_tsquery('simple', $3)
+          -- 点查等待标记。在全文索引候选节点就完成过滤，避免连接先收集大于窗口的候选。
+          and (select 1 from omb.transfer_binding b where b.entity_id = v.entity_id and b.assigned_at is null) is null
           -- 当前相似建议只提 active 候选；已有归档候选保留（写前查重需要看归档冲突），
           -- 被取代/被证伪的历史条目不作为“相似记忆”建议，避免把旧事实当参考。
           and (v.lifecycle = 'active' or v.archived_at is not null)
@@ -6267,21 +6370,23 @@ select status, revision::bigint as revision
  where entity_id = $1 and projection = $2
 `;
 var PREFERENCE_BOARD_READ_SQL = `
-select entity_id, title, summary, salience::real as salience, kind, scope,
-       project_key, applies_to, revision::bigint as revision, updated_at
-  from omb.preference_board
- where scope = $1
+select pb.entity_id, pb.title, pb.summary, pb.salience::real as salience, pb.kind, pb.scope,
+       pb.project_key, pb.applies_to, pb.revision::bigint as revision, pb.updated_at
+  from omb.preference_board pb
+ where pb.scope = $1
+   and not exists (select 1 from omb.transfer_binding b where b.entity_id = pb.entity_id and b.assigned_at is null)
  -- profile 的词序大于 preference；DESC 让画像段先出现，同时匹配 global_order 索引。
- order by kind desc, salience desc, updated_at desc, entity_id asc
+ order by pb.kind desc, pb.salience desc, pb.updated_at desc, pb.entity_id asc
  limit $2
 `;
 var PREFERENCE_BOARD_PROJECT_READ_SQL = `
-select entity_id, title, summary, salience::real as salience, kind, scope,
-       project_key, applies_to, revision::bigint as revision, updated_at
-  from omb.preference_board
- where scope = 'project' and kind = 'preference'
-   and ${sameProjectClause("project_key", "$1")}
- order by salience desc, updated_at desc, entity_id asc
+select pb.entity_id, pb.title, pb.summary, pb.salience::real as salience, pb.kind, pb.scope,
+       pb.project_key, pb.applies_to, pb.revision::bigint as revision, pb.updated_at
+  from omb.preference_board pb
+ where pb.scope = 'project' and pb.kind = 'preference'
+   and not exists (select 1 from omb.transfer_binding b where b.entity_id = pb.entity_id and b.assigned_at is null)
+   and ${sameProjectClause("pb.project_key", "$1")}
+ order by pb.salience desc, pb.updated_at desc, pb.entity_id asc
  limit $2
 `;
 var STATE_BOARD_READ_SQL = `
@@ -6289,7 +6394,7 @@ select sb.entity_id, sb.title, sb.status, sb.project_key, sb.event_time,
        coalesce(nullif(v.attrs->>'taskId', ''), nullif(v.attrs->>'goalId', '')) as task_id,
        sb.revision::bigint as revision, sb.updated_at
   from omb.state_board sb
-  left join omb.entity_view v on v.entity_id = sb.entity_id
+  join omb.available_entity_view v on v.entity_id = sb.entity_id
  where ${sameProjectClause("sb.project_key", "$1")}
  order by (case sb.status when 'in_progress' then 0 when 'blocked' then 1 else 2 end),
           sb.event_time desc nulls last, sb.entity_id asc
@@ -6305,11 +6410,12 @@ select board.projection,
   from (values ('preference_board'), ('state_board')) as board(projection)
   left join omb.projection_watermark w on w.projection = board.projection
   left join (
-    select projection, count(*)::int as unprojected
-      from omb.projection_task
-     where projection in ('preference_board', 'state_board')
-       and status in ('pending', 'claimed')
-     group by projection
+    select pt.projection, count(*)::int as unprojected
+      from omb.projection_task pt
+      join omb.available_entity_view v on v.entity_id = pt.entity_id
+     where pt.projection in ('preference_board', 'state_board')
+       and pt.status in ('pending', 'claimed')
+     group by pt.projection
   ) t on t.projection = board.projection
 `;
 var PREFERENCE_DERIVE_SQL = `
@@ -6366,7 +6472,7 @@ with candidate as (
        where a.entity_id = e.id and a.name = 'appliesTo'
        order by a.ordinal limit 1
     ) at on true
-    left join omb.entity_view v on v.entity_id = e.id
+    join omb.available_entity_view v on v.entity_id = e.id
    where e.kind = 'memory'
      and e.archived_at is null and e.is_current and e.lifecycle = 'active'
 ),
@@ -6408,6 +6514,7 @@ select e.id as entity_id,
        e.revision::bigint as revision,
        e.updated_at as updated_at
   from omb.entity e
+  join omb.available_entity_view v on v.entity_id = e.id
   join lateral (
     select a.value from omb.attribute a
      where a.entity_id = e.id and a.name = 'scope'
@@ -6489,25 +6596,27 @@ on conflict (entity_id) do update
 var PREFERENCE_BOARD_DELETE_SQL = "delete from omb.preference_board where entity_id = $1";
 var STATE_BOARD_DELETE_SQL = "delete from omb.state_board where entity_id = $1";
 var PREFERENCE_BOARD_ROW_SQL = `
-select entity_id, title, summary, salience::real as salience, kind, scope,
-       project_key, applies_to, revision::bigint as revision, updated_at
-  from omb.preference_board
- where entity_id = $1
+select pb.entity_id, pb.title, pb.summary, pb.salience::real as salience, pb.kind, pb.scope,
+       pb.project_key, pb.applies_to, pb.revision::bigint as revision, pb.updated_at
+  from omb.preference_board pb
+ where pb.entity_id = $1
+   and not exists (select 1 from omb.transfer_binding b where b.entity_id = pb.entity_id and b.assigned_at is null)
 `;
 var STATE_BOARD_ROW_SQL = `
 select sb.entity_id, sb.title, sb.status, sb.project_key, sb.event_time,
        coalesce(nullif(v.attrs->>'taskId', ''), nullif(v.attrs->>'goalId', '')) as task_id,
        sb.revision::bigint as revision, sb.updated_at
   from omb.state_board sb
-  left join omb.entity_view v on v.entity_id = sb.entity_id
+  join omb.available_entity_view v on v.entity_id = sb.entity_id
  where sb.entity_id = $1
 `;
 var SOURCE_UPDATED_AT_SQL = `
-select greatest(e.updated_at, coalesce(max(a.updated_at), e.updated_at)) as source_updated_at
+select case when exists (select 1 from omb.available_entity_view v where v.entity_id = e.id)
+       then greatest(e.updated_at, (select max(a.updated_at) from omb.attribute a where a.entity_id = e.id))
+       end as source_updated_at
   from omb.entity e
-  left join omb.attribute a on a.entity_id = e.id
  where e.id = $1
- group by e.id, e.updated_at
+ for share of e
 `;
 var PostgresProjectionTaskStore = class {
   constructor(db) {
@@ -7009,11 +7118,26 @@ async function nextStreamVersion(client, streamId) {
   );
   return Number(result.rows[0]?.next ?? 1);
 }
+async function pendingTransferIds(db, ids) {
+  if (ids.length === 0) return /* @__PURE__ */ new Set();
+  const rows = await db.query(
+    "select entity_id from omb.transfer_binding where entity_id = any($1::text[]) and assigned_at is null",
+    [ids]
+  );
+  return new Set(rows.rows.map((row) => row.entity_id));
+}
+async function lockTransferTargets(client, ids, mode = "reference") {
+  if (ids.length === 0) return;
+  await client.query(mode === "update" ? "select id from omb.entity where id = any($1::text[]) order by id for update" : "select id from omb.entity where id = any($1::text[]) order by id for key share", [ids]);
+  if ((await pendingTransferIds(client, ids)).size !== 0) throw new OmbFailure(notFound("实体不存在"));
+}
 async function readAuditAccessRow(db, auditId) {
   const result = await db.query(
     `select id::text as id, action, actor, actor_kind, source, target_ids, rolled_back_at
-       from omb.audit_log
-      where id = $1`,
+       from omb.audit_log a
+      where a.id = $1 and not exists (
+        select 1 from omb.transfer_binding b where b.entity_id = any(a.target_ids) and b.assigned_at is null
+      )`,
     [auditId]
   );
   return result.rows[0] === void 0 ? void 0 : auditAccessOf(result.rows[0]);
@@ -7044,7 +7168,7 @@ async function readEntityScopes(db, ids) {
   if (unique.length === 0) return /* @__PURE__ */ new Map();
   const result = await db.query(
     `select entity_id, scope, project_key
-       from omb.entity_view
+       from omb.available_entity_view
       where entity_id = any($1::text[])`,
     [unique]
   );
@@ -7066,7 +7190,10 @@ async function readAuthorizationTargets(db, ids) {
 }
 async function readLinkEndpoints(db, linkId) {
   const result = await db.query(
-    "select from_id, to_id from omb.link where id = $1",
+    `select l.from_id, l.to_id from omb.link l
+     join omb.available_entity_view f on f.entity_id = l.from_id
+     join omb.available_entity_view t on t.entity_id = l.to_id
+     where l.id = $1`,
     [linkId]
   );
   const row = result.rows[0];
@@ -7102,7 +7229,7 @@ async function listAuditWithinTenant(db, options) {
            ) as ids,
            count(*) filter (where v.entity_id is null)::int as hidden_count
            from unnest(a.target_ids) with ordinality as t(entity_id, ordinality)
-           left join omb.entity_view v
+           left join omb.available_entity_view v
              on v.entity_id = t.entity_id
             and (v.scope = 'global' or v.project_key = any($2::text[]))
        ) visible
@@ -7323,10 +7450,12 @@ async function createLinkCommand(client, input2, meta3) {
     throw new OmbFailure(conflict("supersedes 必须通过取代（omb_link relation=supersedes / omb_admin action=supersede）建立"));
   }
   const endpoints = await client.query(
-    "select * from omb.entity where id = any($1::text[])",
+    "select * from omb.entity where id = any($1::text[]) order by id for key share",
     [[input2.fromId, input2.toId]]
   );
-  if (endpoints.rowCount !== 2) throw new OmbFailure(notFound("链接端点不存在"));
+  if (endpoints.rowCount !== 2 || (await pendingTransferIds(client, [input2.fromId, input2.toId])).size !== 0) {
+    throw new OmbFailure(notFound("链接端点不存在"));
+  }
   if (input2.allowArchived !== true && endpoints.rows.some((row) => row.archived_at !== null)) {
     throw new OmbFailure({ code: "archived", message: "不能链接已归档实体" });
   }
@@ -7399,9 +7528,12 @@ async function createLinkCommand(client, input2, meta3) {
   };
 }
 async function unlinkCommand(client, id, meta3) {
-  const current = await client.query("select * from omb.link where id = $1 for update", [id]);
+  const current = await client.query("select * from omb.link where id = $1", [id]);
   const row = current.rows[0];
   if (row === void 0 || row.archived_at !== null) return noopOutcome("");
+  await lockTransferTargets(client, [row.from_id, row.to_id]);
+  const locked = await client.query("select 1 from omb.link where id = $1 and archived_at is null for update", [id]);
+  if (locked.rowCount === 0) return noopOutcome("");
   if (row.relation === "supersedes") {
     const target = await client.query(
       "select lifecycle, superseded_by from omb.entity where id = $1",
@@ -7512,6 +7644,20 @@ async function rollbackAudit(client, auditId, actor, authorization) {
     throw new OmbFailure(internal(`审计记录没有可执行 inverse：${auditId}`));
   }
   const inverse = row.inverse;
+  const affected = [...row.target_ids];
+  for (const field of ["entityId", "oldId", "newId"]) {
+    const id = asString(inverse[field]);
+    if (id !== void 0) affected.push(id);
+  }
+  const inverseLinkId = asString(inverse["linkId"]);
+  if (inverseLinkId !== void 0) {
+    const endpoints = await client.query(
+      "select from_id, to_id from omb.link where id = $1",
+      [inverseLinkId]
+    );
+    for (const link of endpoints.rows) affected.push(link.from_id, link.to_id);
+  }
+  await lockTransferTargets(client, affected, "update");
   await assertRollbackTenantAllowed(
     client,
     rollbackFactsOf({
@@ -7740,18 +7886,20 @@ async function rollbackAudit(client, auditId, actor, authorization) {
       throw new OmbFailure(internal("restore_attr_rows inverse 缺少 from/to/rows"));
     }
     const names = [from, to];
+    const snapshots = rows.filter((raw) => isPlainObject(raw));
+    const targets = new Set(row.target_ids.length > 0 ? row.target_ids : snapshots.filter((record2) => record2["name"] === from).flatMap((record2) => typeof record2["entity_id"] === "string" ? [record2["entity_id"]] : []));
     const entityIds = /* @__PURE__ */ new Set();
     const grouped = /* @__PURE__ */ new Map();
-    for (const raw of rows) {
-      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+    for (const raw of snapshots) {
       const record2 = raw;
       const entityId = asString(record2["entity_id"]);
-      if (entityId === void 0) continue;
+      if (entityId === void 0 || !targets.has(entityId)) continue;
       entityIds.add(entityId);
       const list = grouped.get(entityId) ?? [];
       list.push(record2);
       grouped.set(entityId, list);
     }
+    if (row.target_ids.length === 0) await lockTransferTargets(client, [...entityIds], "update");
     for (const entityId of entityIds) {
       await client.query("delete from omb.attribute where entity_id = $1 and name = any($2::text[])", [entityId, names]);
       for (const record2 of grouped.get(entityId) ?? []) {
@@ -7910,8 +8058,15 @@ var AttributeWriter = class {
     try {
       return await this.db.transaction(async (client) => {
         await client.query("select pg_advisory_xact_lock(hashtext($1))", [meta3.commandId]);
-        const seen = await client.query("select 1 from omb.audit_log where command_id = $1", [meta3.commandId]);
-        if ((seen.rowCount ?? 0) > 0) throw new OmbFailure(duplicateCommandFailure(meta3.commandId));
+        const seen = await client.query(
+          "select target_ids from omb.audit_log where command_id = $1",
+          [meta3.commandId]
+        );
+        const prior = seen.rows[0];
+        if (prior !== void 0) {
+          if ((await pendingTransferIds(client, prior.target_ids)).size > 0) throw new OmbFailure(notFound("实体不存在"));
+          throw new OmbFailure(duplicateCommandFailure(meta3.commandId));
+        }
         return await this.dispatch(client, command, meta3);
       });
     } catch (error62) {
@@ -7928,7 +8083,9 @@ var AttributeWriter = class {
         `select a.id::text as id, a.stream_id, a.stream_version, o.payload
          from omb.audit_log a
          left join omb.outbox o on o.event_id = a.id
-         where a.command_id = $1
+         where a.command_id = $1 and not exists (
+           select 1 from omb.transfer_binding b where b.entity_id = any(a.target_ids) and b.assigned_at is null
+         )
          order by a.id asc
          limit 1`,
         [commandId]
@@ -7941,7 +8098,11 @@ var AttributeWriter = class {
       const events = payload === void 0 ? [] : [payload];
       let entity;
       if (entityId.length > 0) {
-        const entityRow = await this.db.query("select * from omb.entity where id = $1", [entityId]);
+        const entityRow = await this.db.query(
+          `select e.* from omb.entity e
+           join omb.available_entity_view v on v.entity_id = e.id where e.id = $1`,
+          [entityId]
+        );
         const current = entityRow.rows[0];
         if (current !== void 0) {
           const attributes = await selectAttributes(asAttributeQuery(this.db), entityId);
@@ -7986,14 +8147,15 @@ var AttributeWriter = class {
     if (contentHash !== null) {
       await client.query("select pg_advisory_xact_lock(hashtext($1))", [`omb:content:${contentHash}`]);
       const existing = await client.query(
-        `select * from omb.entity
-          where content_key = $1 and kind = $2 and archived_at is null and is_current and lifecycle = 'active'
-          order by created_at asc
-          limit 1`,
+        `select e.* from omb.entity e
+          join omb.available_entity_view v on v.entity_id = e.id
+          where e.content_key = $1 and e.kind = $2 and e.archived_at is null and e.is_current and e.lifecycle = 'active'
+          order by e.created_at asc
+          limit 1 for key share of e`,
         [contentHash, input2.kind]
       );
       const row = existing.rows[0];
-      if (row !== void 0) {
+      if (row !== void 0 && !(await pendingTransferIds(client, [row.id])).has(row.id)) {
         await insertEvidence(client, row.id, meta3.evidence, contentHash);
         const attributes = await selectAttributes(asAttributeQuery(client), row.id);
         const revision2 = Number(row.revision);
@@ -8051,6 +8213,7 @@ var AttributeWriter = class {
     await upsertRegistry(client, input2.attributes);
     const persisted = await selectAttributes(asAttributeQuery(client), input2.id);
     const references = deriveReferences(persisted);
+    await lockTransferTargets(client, [...references.map((reference) => reference.targetEntityId), ...input2.group ?? []]);
     await replaceReferences(client, input2.id, references);
     await replaceReferenceDependencyEdges(client, input2.id, input2.kind, references);
     await insertTriggers(client, input2.id, deriveTriggers(persisted));
@@ -8086,8 +8249,7 @@ var AttributeWriter = class {
   async patchEntity(client, input2, patch, meta3) {
     const now = nowIso();
     const contentHash = contentHashOf(input2);
-    const currentResult = await client.query("select * from omb.entity where id = $1 for update", [input2.id]);
-    const current = currentResult.rows[0];
+    const current = await this.lockAvailableEntity(client, input2.id);
     if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${input2.id}`));
     if (current.archived_at !== null) throw new OmbFailure({ code: "archived", message: `实体已归档：${input2.id}` });
     if (current.kind !== input2.kind) throw new OmbFailure(conflict(`实体类型不能从 ${current.kind} 改为 ${input2.kind}`));
@@ -8115,6 +8277,16 @@ var AttributeWriter = class {
     const oldScope = scopeOf(oldEntity);
     const scopeChanged = oldScope.kind !== input2.scope.kind || oldScope.kind === "project" && input2.scope.kind === "project" && oldScope.projectKey !== input2.scope.projectKey;
     if (scopeChanged) throw new OmbFailure(conflict("补丁不能改变作用域"));
+    const oldReferenceIds = new Set(deriveReferences(oldAttributes).map((reference) => reference.targetEntityId));
+    const changedTargets = new Set(deriveReferences(input2.attributes).map((reference) => reference.targetEntityId).filter((id) => !oldReferenceIds.has(id)));
+    if (input2.kind === "chain" && input2.group !== void 0) {
+      const group = attributeValue(oldEntity, "group");
+      const oldMembers = new Set(Array.isArray(group) ? group.filter((id) => typeof id === "string") : []);
+      const newMembers = new Set(input2.group);
+      for (const id of newMembers) if (!oldMembers.has(id)) changedTargets.add(id);
+      for (const id of oldMembers) if (!newMembers.has(id)) changedTargets.add(id);
+    }
+    await lockTransferTargets(client, [...changedTargets]);
     let history;
     if (current.kind === "state") history = await this.snapshotState(client, current, oldAttributes, now);
     await client.query("delete from omb.attribute where entity_id = $1", [input2.id]);
@@ -8273,8 +8445,7 @@ var AttributeWriter = class {
   }
   async archiveEntity(client, id, reason, meta3) {
     const expected = meta3.expectedRevision;
-    const currentResult = await client.query("select * from omb.entity where id = $1 for update", [id]);
-    const current = currentResult.rows[0];
+    const current = await this.lockAvailableEntity(client, id);
     if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${id}`));
     if (current.archived_at !== null) {
       if (expected === void 0) return noopOutcome(id);
@@ -8322,8 +8493,7 @@ var AttributeWriter = class {
   }
   async unarchiveEntity(client, id, reason, meta3) {
     const expected = meta3.expectedRevision;
-    const currentResult = await client.query("select * from omb.entity where id = $1 for update", [id]);
-    const current = currentResult.rows[0];
+    const current = await this.lockAvailableEntity(client, id);
     if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${id}`));
     if (current.archived_at === null) {
       if (expected === void 0) return noopOutcome(id);
@@ -8384,9 +8554,9 @@ var AttributeWriter = class {
     const targetNewId = command.newId;
     if (oldId === targetNewId) throw new OmbFailure(conflict("不能把实体取代为它自己"));
     const effectiveAt = command.effectiveAt ?? nowIso();
-    const oldResult = await client.query("select * from omb.entity where id = $1 for update", [oldId]);
-    const old = oldResult.rows[0];
+    const old = await this.lockAvailableEntity(client, oldId);
     if (old === void 0) throw new OmbFailure(notFound(`实体不存在：${oldId}`));
+    if (old.lifecycle === "superseded") await lockTransferTargets(client, [old.superseded_by ?? targetNewId]);
     if (old.archived_at !== null) throw new OmbFailure({ code: "archived", message: `实体已归档，不能取代：${oldId}` });
     if (old.lifecycle === "superseded") {
       if (old.superseded_by === targetNewId) {
@@ -8441,8 +8611,7 @@ var AttributeWriter = class {
       createdEvents.push(...createdOutcome.events);
       newIdForRow = entity.id;
     } else {
-      const newResult = await client.query("select * from omb.entity where id = $1 for update", [targetNewId]);
-      newRow = newResult.rows[0];
+      newRow = await this.lockAvailableEntity(client, targetNewId);
       if (newRow === void 0) throw new OmbFailure(notFound(`取代的新实体不存在：${targetNewId}`));
       if (newRow.archived_at !== null) throw new OmbFailure({ code: "archived", message: `取代的新实体已归档：${targetNewId}` });
     }
@@ -8574,8 +8743,7 @@ var AttributeWriter = class {
    */
   async retractEntity(client, id, reason, effectiveAtInput, expectedRevision, meta3) {
     const effectiveAt = effectiveAtInput ?? nowIso();
-    const currentResult = await client.query("select * from omb.entity where id = $1 for update", [id]);
-    const current = currentResult.rows[0];
+    const current = await this.lockAvailableEntity(client, id);
     if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${id}`));
     if (current.archived_at !== null) throw new OmbFailure({ code: "archived", message: `实体已归档，不能撤回：${id}` });
     if (current.lifecycle === "retracted") {
@@ -8663,24 +8831,33 @@ var AttributeWriter = class {
     const { from, to, reason } = command;
     await client.query("select pg_advisory_xact_lock(hashtext($1))", [`omb:rename-attr:${from}->${to}`]);
     const affected = await client.query(
-      "select distinct entity_id from omb.attribute where name = $1 order by entity_id asc",
+      `select e.id as entity_id from omb.entity e
+       join omb.available_entity_view v on v.entity_id = e.id
+       where exists (select 1 from omb.attribute a where a.entity_id = e.id and a.name = $1)
+       order by e.id for update of e`,
       [from]
     );
-    const entityIds = affected.rows.map((row) => row.entity_id);
+    const candidates = affected.rows.map((row) => row.entity_id);
+    const pending = await pendingTransferIds(client, candidates);
+    const entityIds = candidates.filter((id) => !pending.has(id));
     if (entityIds.length === 0) return noopOutcome(from);
     const before = await client.query(
       `select entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_at,
               stale_after_ms, last_error, is_required, confidence, source
-       from omb.attribute where name in ($1, $2) order by entity_id, name, ordinal`,
-      [from, to]
+       from omb.attribute where name in ($1, $2) and entity_id = any($3::text[])
+       order by entity_id, name, ordinal`,
+      [from, to, entityIds]
     );
     await client.query(
       `delete from omb.attribute f
        using omb.attribute t
-       where f.entity_id = t.entity_id and f.name = $1 and t.name = $2`,
-      [from, to]
+       where f.entity_id = t.entity_id and f.name = $1 and t.name = $2 and f.entity_id = any($3::text[])`,
+      [from, to, entityIds]
     );
-    await client.query("update omb.attribute set name = $2, updated_at = now() where name = $1", [from, to]);
+    await client.query(
+      "update omb.attribute set name = $2, updated_at = now() where name = $1 and entity_id = any($3::text[])",
+      [from, to, entityIds]
+    );
     const canonical2 = await client.query("select 1 from omb.attr_registry where name = $1", [to]);
     if (canonical2.rowCount === 0) {
       await client.query("update omb.attr_registry set name = $2, last_seen = now() where name = $1", [from, to]);
@@ -8758,9 +8935,11 @@ var AttributeWriter = class {
       entityIds
     };
   }
-  async currentEntity(client, id) {
-    const result = await client.query("select * from omb.entity where id = $1", [id]);
-    return result.rows[0];
+  async lockAvailableEntity(client, id) {
+    const result = await client.query("select * from omb.entity where id = $1 for update", [id]);
+    const row = result.rows[0];
+    if (row === void 0 || (await pendingTransferIds(client, [id])).has(id)) return void 0;
+    return row;
   }
   /**
    * 归档/取消归档的冲突上下文：只在冲突路径多读一次属性行，正常写路径没有额外查询。
@@ -8792,12 +8971,14 @@ var AttributeWriter = class {
   async setAttributeCache(entityId, name, ordinal, value, cachedAt, error62) {
     try {
       await this.db.transaction(async (client) => {
+        if (await this.lockAvailableEntity(client, entityId) === void 0) return;
         const updated = await client.query(
           `update omb.attribute
            set cached_value = case when $6::text is null then $4::jsonb else coalesce($4::jsonb, cached_value) end,
                cached_at = $5,
                last_error = $6
-           where entity_id = $1 and name = $2 and ordinal = $3`,
+           where entity_id = $1 and name = $2 and ordinal = $3
+             and value_kind = 'dynamic' and expr->>'kind' is distinct from 'migrated'`,
           [entityId, name, ordinal, value === void 0 ? null : JSON.stringify(value), cachedAt, error62 ?? null]
         );
         if (updated.rowCount === 0) return;
@@ -8816,8 +8997,7 @@ var AttributeWriter = class {
     const now = nowIso();
     try {
       await this.db.transaction(async (client) => {
-        const entityResult = await client.query("select * from omb.entity where id = $1 for update", [id]);
-        const row = entityResult.rows[0];
+        const row = await this.lockAvailableEntity(client, id);
         if (row === void 0) return;
         const attributes = await selectAttributes(asAttributeQuery(client), id);
         const { view, triggers, references } = buildViewFromRows(row, attributes, now, iso(row.archived_at) ?? null);
@@ -9176,6 +9356,7 @@ var PostgresStore = class {
       const rows = await this.db.query(
         `select e.id
          from omb.entity e
+         join omb.available_entity_view v on v.entity_id = e.id
          join omb.attribute a on a.entity_id = e.id
          where e.archived_at is null and e.lifecycle = 'active'
            and a.name = $1 and a.value = $2::jsonb ${kindClause}
@@ -9189,7 +9370,14 @@ var PostgresStore = class {
   async get(id, options = {}) {
     return this.run(async () => {
       const entityResult = await this.db.query(
-        `select e.*,
+        // 作用域、属性和历史数量使用同一语句快照，避免排队交接时读到一半新一半旧的属性。
+        `select e.*, successor.entity_id as visible_superseded_by,
+                (select coalesce(jsonb_agg(to_jsonb(a) order by a.ordinal, a.name), '[]'::jsonb)
+                   from omb.attribute a where a.entity_id = e.id) as attribute_rows,
+                case when e.kind = 'state' then (
+                   select count(*)::int from omb.entity h
+                   join omb.available_entity_view hv on hv.entity_id = h.id where h.version_of = e.id
+                 ) else 0 end as history_count,
                 case when coalesce(m.opportunities, 0) = 0 then 0
                      else ((greatest(0,
                               least(m.opportunities,
@@ -9201,28 +9389,33 @@ var PostgresStore = class {
                      else least(1.0, m.refuted_count::float / m.opportunities)
                 end as refutation_rate
            from omb.entity e
+           join omb.available_entity_view v on v.entity_id = e.id
+           left join omb.available_entity_view successor on successor.entity_id = e.superseded_by
            left join omb.adoption_metric m on m.entity_id = e.id
-          where e.id = $1`,
-        [id]
+          where e.id = $1 and ($2::boolean or e.archived_at is null)
+            and (e.version_of is null or exists (
+              select 1 from omb.available_entity_view parent where parent.entity_id = e.version_of
+            ))`,
+        [id, options.includeArchived === true]
       );
       const row = entityResult.rows[0];
       if (row === void 0) return void 0;
-      if (row.archived_at !== null && options.includeArchived !== true) return void 0;
-      const attributes = await selectAttributes(this.db, id);
-      const historyCount = row.kind === "state" ? Number((await this.db.query("select count(*)::text as count from omb.entity where version_of = $1", [id])).rows[0]?.count ?? 0) : 0;
-      return mapEntity(row, attributes, historyCount);
+      return mapEntity({ ...row, superseded_by: row.visible_superseded_by }, row.attribute_rows.map(mapAttribute), row.history_count);
     });
   }
   async history(stateId, limit) {
     return this.run(async () => {
       const rows = await this.db.query(
-        "select * from omb.entity where version_of = $1 order by revision desc limit $2",
+        `select e.*,
+                (select coalesce(jsonb_agg(to_jsonb(a) order by a.ordinal, a.name), '[]'::jsonb)
+                   from omb.attribute a where a.entity_id = e.id) as attribute_rows
+         from omb.entity e
+         join omb.available_entity_view v on v.entity_id = e.id
+         join omb.available_entity_view parent on parent.entity_id = e.version_of
+         where e.version_of = $1 order by e.revision desc limit $2`,
         [stateId, Math.max(1, Math.min(100, limit))]
       );
-      return Promise.all(rows.rows.map(async (row) => {
-        const attributes = await selectAttributes(this.db, row.id);
-        return this.toStateVersion(row, stateId, attributes);
-      }));
+      return rows.rows.map((row) => this.toStateVersion(row, stateId, row.attribute_rows.map(mapAttribute)));
     });
   }
   toStateVersion(row, stateId, attributes) {
@@ -9250,8 +9443,9 @@ var PostgresStore = class {
       const linkRows = await this.searchQuery(
         options,
         `with recursive walk (id, hop, score, via_link_id, from_id, relation, path) as (
-           select seed, 0, 1.0, null::text, null::text, null::text, array[seed]
-           from unnest($1::text[]) as seed
+           select s.id, 0, 1.0, null::text, null::text, null::text, array[s.id]
+           from unnest($1::text[]) as s(id)
+           join omb.available_entity_view seed on seed.entity_id = s.id
            union all
            select n.next_id,
                   w.hop + 1,
@@ -9267,6 +9461,7 @@ var PostgresStore = class {
            cross join lateral (
              select case when l.from_id = w.id then l.to_id else l.from_id end as next_id
            ) n
+           join omb.available_entity_view next on next.entity_id = n.next_id
            where w.hop < $2 and not (n.next_id = any(w.path))
          )
          select id as entity_id, min(hop) as hop, max(score) as score,
@@ -9284,28 +9479,32 @@ var PostgresStore = class {
       const chainRows = await this.searchQuery(
         options,
         `with recursive up (seed_id, chain_id, depth, path) as (
-           select seed::text, seed::text, 0, array[seed::text]
-           from unnest($1::text[]) as seed
+           select s.id, s.id, 0, array[s.id]
+           from unnest($1::text[]) as s(id)
+           join omb.available_entity_view seed on seed.entity_id = s.id
            union all
            select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
            from up
            join omb.chain_member cm on cm.member_id = up.chain_id
+           join omb.available_entity_view parent on parent.entity_id = cm.chain_id
            where up.depth < $2 and not (cm.chain_id = any(up.path))
          ),
          roots as (
            select up.seed_id, up.chain_id
            from up
-           join omb.entity e on e.id = up.chain_id
-           where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'
+           join omb.available_entity_view v on v.entity_id = up.chain_id
+           where v.kind = 'chain' and v.archived_at is null and v.lifecycle = 'active'
          ),
          walk (seed_id, chain_id, member_id, depth, path) as (
            select r.seed_id, r.chain_id, cm.member_id, 1, array[r.chain_id, cm.member_id]
            from roots r
            join omb.chain_member cm on cm.chain_id = r.chain_id
+           join omb.available_entity_view member on member.entity_id = cm.member_id
            union all
            select w.seed_id, w.chain_id, cm.member_id, w.depth + 1, w.path || cm.member_id
            from walk w
            join omb.chain_member cm on cm.chain_id = w.member_id
+           join omb.available_entity_view member on member.entity_id = cm.member_id
            where w.depth < $2 and not (cm.member_id = any(w.path))
          )
          select distinct on (member_id)
@@ -9350,7 +9549,7 @@ var PostgresStore = class {
         const ids = [...byId.keys()];
         const active = await this.searchQuery(
           options,
-          `select entity_id from omb.entity_view
+          `select entity_id from omb.available_entity_view
            where entity_id = any($1::text[]) and archived_at is null and lifecycle = 'active'`,
           [ids],
           startedAt
@@ -9366,18 +9565,20 @@ var PostgresStore = class {
     const rows = await this.queryWithinOptional(
       timeoutMs,
       `with recursive up (seed_id, chain_id, depth, path) as (
-         select seed::text, seed::text, 0, array[seed::text]
-         from unnest($1::text[]) as seed
+         select s.id, s.id, 0, array[s.id]
+         from unnest($1::text[]) as s(id)
+         join omb.available_entity_view seed on seed.entity_id = s.id
          union all
          select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
          from up
          join omb.chain_member cm on cm.member_id = up.chain_id
+         join omb.available_entity_view parent on parent.entity_id = cm.chain_id
          where up.depth < $2 and not (cm.chain_id = any(up.path))
        )
        select distinct up.chain_id
        from up
-       join omb.entity e on e.id = up.chain_id
-       where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'
+       join omb.available_entity_view v on v.entity_id = up.chain_id
+       where v.kind = 'chain' and v.archived_at is null and v.lifecycle = 'active'
        limit 200`,
       [ids, MAX_CHAIN_DEPTH]
     );
@@ -9388,10 +9589,14 @@ var PostgresStore = class {
     return this.run(async () => {
       const rows = await this.queryWithinOptional(
         timeoutMs,
-        `select v.*, e.origin, e.superseded_by, e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
-                (select count(*)::int from omb.entity h where h.version_of = v.entity_id) as history_count
-         from omb.entity_view v
+        `select v.*, e.origin, successor.entity_id as superseded_by,
+                e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
+                (select count(*)::int from omb.entity h
+                 join omb.available_entity_view hv on hv.entity_id = h.id
+                 where h.version_of = v.entity_id) as history_count
+         from omb.available_entity_view v
          join omb.entity e on e.id = v.entity_id
+         left join omb.available_entity_view successor on successor.entity_id = e.superseded_by
          where v.entity_id = any($1::text[])`,
         [ids]
       );
@@ -9438,7 +9643,7 @@ var PostgresStore = class {
         `select e.id, e.confidence, e.pinned, e.origin, e.access_count, e.adoption_count, v.attrs,
                 m.opportunities, m.referenced_count, m.utilized_count, m.validated_count, m.refuted_count
          from omb.entity e
-         join omb.entity_view v on v.entity_id = e.id
+         join omb.available_entity_view v on v.entity_id = e.id
          left join omb.adoption_metric m on m.entity_id = e.id
          where e.id = any($1::text[])`,
         [ids]
@@ -9471,7 +9676,7 @@ var PostgresStore = class {
     return this.run(async () => {
       const rows = await this.db.query(
         `select v.*, 0 as history_count
-         from omb.entity_view v
+         from omb.available_entity_view v
          join omb.entity e on e.id = v.entity_id
          where v.kind = 'memory' and v.scope = 'global'
            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
@@ -9517,7 +9722,7 @@ var PostgresStore = class {
                   when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
                   else 'preference'
                 end as resident_kind
-           from omb.entity_view v
+           from omb.available_entity_view v
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
@@ -9590,11 +9795,11 @@ var PostgresStore = class {
                     'updatedAt', m.updated_at
                   ) order by cm.position, cm.member_id)
                   from omb.chain_member cm
-                  join omb.entity_view m on m.entity_id = cm.member_id
+                  join omb.available_entity_view m on m.entity_id = cm.member_id
                    and m.archived_at is null and m.is_current
                   where cm.chain_id = v.entity_id
                 ), '[]'::jsonb) as members
-           from omb.entity_view v
+           from omb.available_entity_view v
           where v.kind = 'chain'
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
             and v.attrs->>'chainRole' = 'profile'
@@ -9626,7 +9831,7 @@ var PostgresStore = class {
       const rows = await this.queryWithinOptional(
         timeoutMs,
         `select v.*, 0 as history_count
-           from omb.entity_view v
+           from omb.available_entity_view v
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
@@ -9662,7 +9867,7 @@ var PostgresStore = class {
     await this.run(async () => {
       await this.db.query(
         `insert into omb.embedding (entity_id, model, dims, embedding)
-         values ($1,$2,$3,$4::vector)
+         select v.entity_id, $2, $3, $4::vector from omb.available_entity_view v where v.entity_id = $1
          on conflict (entity_id) do update
            set model = excluded.model, dims = excluded.dims, embedding = excluded.embedding, updated_at = now()`,
         [entityId, model, dims, `[${embedding.join(",")}]`]
@@ -9671,7 +9876,11 @@ var PostgresStore = class {
   }
   async deleteEmbedding(entityId) {
     await this.run(async () => {
-      await this.db.query("delete from omb.embedding where entity_id = $1", [entityId]);
+      await this.db.query(
+        `delete from omb.embedding e using omb.available_entity_view v
+         where e.entity_id = $1 and v.entity_id = e.entity_id`,
+        [entityId]
+      );
     });
   }
   async setAttributeCache(entityId, name, ordinal, value, cachedAt, error62) {
@@ -9723,7 +9932,8 @@ var PostgresStore = class {
            from unnest(
              $1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
              $6::text[], $7::text[], $8::int[], $9::real[], $10::real[], $11::boolean[]
-           ) as t(trace_id, session_id, turn_id, query, trigger, entity_id, channel, rank, raw_score, fused_score, injected)`,
+           ) as t(trace_id, session_id, turn_id, query, trigger, entity_id, channel, rank, raw_score, fused_score, injected)
+           join omb.available_entity_view v on v.entity_id = t.entity_id`,
         [
           rows.traceId,
           rows.sessionId,
@@ -9772,7 +9982,7 @@ var PostgresStore = class {
    * 实现要点：
    * - 实体 id 先去重再 unnest：同一条语句 upsert 两次同一主键会被 PostgreSQL 拒绝
    *   （`ON CONFLICT DO UPDATE command cannot affect row a second time`）；
-   * - join omb.entity：并发删除/伪造 id 不会让整批冷却失败；真实写入返回的 id 必然存在；
+   * - 只记可用实体：并发删除、等待分配或伪造 id 不会让整批冷却失败；
    * - turn 必须是安全非负整数（缺失由调用方跳过），拒绝而不是伪造成 0。
    */
   async markSessionCooldown(sessionId, entityIds, turn) {
@@ -9782,9 +9992,9 @@ var PostgresStore = class {
     await this.run(async () => {
       await this.db.query(
         `insert into omb.recall_cooldown (entity_id, session_id, recorded_turn, recorded_at)
-         select en.id, $2, $3::int, now()
+         select v.entity_id, $2, $3::int, now()
            from unnest($1::text[]) as ids(entity_id)
-           join omb.entity en on en.id = ids.entity_id
+           join omb.available_entity_view v on v.entity_id = ids.entity_id
          on conflict (entity_id, session_id) do update
            set recorded_turn = excluded.recorded_turn,
                recorded_at = excluded.recorded_at`,
@@ -9804,12 +10014,13 @@ var PostgresStore = class {
     assertCooldownTurn("turn", turn);
     assertCooldownTurn("turns", turns);
     const rows = await this.run(() => this.db.query(
-      `select entity_id
-         from omb.recall_cooldown
-        where session_id = $1
-          and recorded_turn > $2::int - $3::int
-          and recorded_turn <= $2::int
-        order by recorded_turn desc, recorded_at desc`,
+      `select c.entity_id
+         from omb.recall_cooldown c
+         join omb.available_entity_view v on v.entity_id = c.entity_id
+        where c.session_id = $1
+          and c.recorded_turn > $2::int - $3::int
+          and c.recorded_turn <= $2::int
+        order by c.recorded_turn desc, c.recorded_at desc`,
       [sessionId, turn, turns]
     ));
     return rows.rows.map((row) => row.entity_id);
@@ -9854,9 +10065,10 @@ var PostgresStore = class {
     await this.run(async () => {
       await this.queryWithinOptional(
         timeoutMs,
-        `update omb.entity
-         set access_count = access_count + 1, last_accessed_at = now()
-         where id = any($1::text[]) and lifecycle = 'active' and archived_at is null`,
+        `update omb.entity e
+         set access_count = e.access_count + 1, last_accessed_at = now()
+         from omb.available_entity_view v
+         where e.id = any($1::text[]) and v.entity_id = e.id and e.lifecycle = 'active' and e.archived_at is null`,
         [ids]
       );
     });
@@ -9879,16 +10091,18 @@ var PostgresStore = class {
     await this.run(async () => {
       await this.db.transaction(async (client) => {
         const updated = await client.query(
-          `update omb.recall_event
+          `update omb.recall_event r
            set adopted_at = now(), adoption_kind = $3
-           where trace_id = $1 and entity_id = $2 and adopted_at is null`,
+           from omb.available_entity_view v
+           where r.trace_id = $1 and r.entity_id = $2 and v.entity_id = r.entity_id and r.adopted_at is null`,
           [traceId, entityId, kind]
         );
         if (updated.rowCount !== null && updated.rowCount > 0) {
           await client.query(
-            `update omb.entity
-             set adoption_count = adoption_count + 1
-             where id = $1 and lifecycle = 'active' and archived_at is null`,
+            `update omb.entity e
+             set adoption_count = e.adoption_count + 1
+             from omb.available_entity_view v
+             where e.id = $1 and v.entity_id = e.id and e.lifecycle = 'active' and e.archived_at is null`,
             [entityId]
           );
         }
@@ -9950,7 +10164,7 @@ var PostgresStore = class {
       const counts = await this.db.query(
         `select kind, count(*) filter (where archived_at is null)::text as count,
                 count(*) filter (where archived_at is not null)::text as archived
-         from omb.entity group by kind`
+         from omb.available_entity_view group by kind`
       );
       const byKind = new Map(counts.rows.map((row) => [row.kind, row]));
       const attrs = await this.db.query(
@@ -9958,7 +10172,7 @@ var PostgresStore = class {
       );
       const facets = await this.db.query(
         `select category, scope, count(*)::text as count
-         from omb.entity_view
+         from omb.available_entity_view
          where archived_at is null and is_current and lifecycle = 'active'
          group by category, scope`
       );
@@ -9972,7 +10186,7 @@ var PostgresStore = class {
       }
       const states2 = await this.db.query(
         `select entity_id as id, title, status
-         from omb.entity_view
+         from omb.available_entity_view
          where kind = 'state' and archived_at is null and is_current and lifecycle = 'active'
            and status is not null
          order by updated_at desc limit 3`
@@ -9998,8 +10212,11 @@ var PostgresStore = class {
       const rows = await this.db.query(
         `select id, actor, action, target_ids, inverse, created_at, rolled_back_at,
                 actor_kind, source, expected_revision, current_revision
-         from omb.audit_log
-         where ($2::text is null or $2 = any(target_ids))
+         from omb.audit_log a
+         where ($2::text is null or $2 = any(a.target_ids))
+           and not exists (
+             select 1 from omb.transfer_binding b where b.entity_id = any(a.target_ids) and b.assigned_at is null
+           )
          order by id desc limit $1`,
         [Math.max(1, Math.min(200, limit)), targetId ?? null]
       );
@@ -10099,7 +10316,7 @@ var PostgresStore = class {
     const sql = `select c.entity_id, ${fineRank}(c.search_tsv, q) as raw
        from (
          select v.entity_id, v.search_tsv, v.updated_at, ts_rank(v.search_tsv, q) as coarse
-         from omb.entity_view v, to_tsquery('simple', $1) q
+         from omb.available_entity_view v, to_tsquery('simple', $1) q
          where v.search_tsv @@ q ${filter}
          order by coarse desc, v.updated_at desc, v.entity_id asc
          limit ${prefilterParam}
@@ -10125,7 +10342,7 @@ var PostgresStore = class {
       // search_text 是 tokenize 后以空格分隔的词，去空格近似原文，用于给连续子串更高 raw。
       `select v.entity_id,
               case when strpos(replace(v.search_text, ' ', ''), $1) > 0 then 1.0 else 0.5 end as raw
-       from omb.entity_view v
+       from omb.available_entity_view v
        where v.chars @> string_to_array($1, NULL) ${filter}
        order by raw desc, v.updated_at desc, v.entity_id asc
        limit $${params.length}`,
@@ -10155,7 +10372,7 @@ var PostgresStore = class {
       const rows = await client.query(
         `select v.entity_id, 1 - (e.embedding <=> $1::vector) as raw
          from omb.embedding e
-         join omb.entity_view v on v.entity_id = e.entity_id
+         join omb.available_entity_view v on v.entity_id = e.entity_id
          where true ${filter}
          order by e.embedding <=> $1::vector
          limit $${params.length}`,
@@ -10172,7 +10389,7 @@ var PostgresStore = class {
       spec,
       `select v.entity_id,
               1.0 / (1.0 + greatest(0, extract(epoch from ($3::timestamptz - v.event_time)) / 86400.0 / 30.0)) as raw
-       from omb.entity_view v
+       from omb.available_entity_view v
        where v.event_time >= $1::timestamptz and v.event_time <= $2::timestamptz ${filter}
        order by v.event_time desc
        limit $${params.length}`,
@@ -10190,7 +10407,7 @@ var PostgresStore = class {
       `select v.entity_id,
               case v.status when 'blocked' then 1.0 when 'in_progress' then 0.9 when 'waiting' then 0.7 else 0.5 end
               + 0.1 / (1.0 + greatest(0, extract(epoch from ($1::timestamptz - v.event_time)) / 86400.0 / 30.0)) as raw
-       from omb.entity_view v
+       from omb.available_entity_view v
        where v.kind = 'state' and v.status in ('in_progress','blocked','waiting') ${filter}
        order by raw desc, v.updated_at desc
        limit $${params.length}`,
@@ -10211,7 +10428,7 @@ var PostgresStore = class {
          from (select distinct key from unnest($1::text[]) as input(key)) as cand
          cross join (values ('path'),('tool'),('error'),('entity'),('text')) as k(kind)
          join omb.trigger_key t on t.kind = k.kind and t.key = cand.key
-         join omb.entity_view v on v.entity_id = t.entity_id
+         join omb.available_entity_view v on v.entity_id = t.entity_id
          where true ${filter}
          group by t.entity_id
          order by raw desc
@@ -10228,7 +10445,7 @@ var PostgresStore = class {
         spec,
         `select t.entity_id, t.key, t.weight
          from omb.trigger_key t
-         join omb.entity_view v on v.entity_id = t.entity_id
+         join omb.available_entity_view v on v.entity_id = t.entity_id
          where t.kind = 'regex' ${filter}
          order by t.entity_id asc, t.key asc
          limit ${TRIGGER_REGEX_CANDIDATE_LIMIT}`,
@@ -10430,8 +10647,9 @@ var PostgresMaintenance = class {
     const rows = await this.db.query(
       `select distinct a.entity_id
        from omb.attribute a
-       join omb.entity e on e.id = a.entity_id
-       where a.value_kind = 'dynamic' and e.archived_at is null and e.lifecycle = 'active'
+       join omb.available_entity_view v on v.entity_id = a.entity_id
+       where a.value_kind = 'dynamic' and v.archived_at is null and v.lifecycle = 'active'
+         and a.expr->>'kind' is distinct from 'migrated'
          and (a.cached_at is null
               or a.last_error is not null
               or a.cached_at + (coalesce(a.stale_after_ms, 300000) * interval '1 millisecond') <= now())
@@ -10447,7 +10665,7 @@ var PostgresMaintenance = class {
   async missingEmbeddings(limit) {
     const rows = await this.db.query(
       `select v.entity_id
-       from omb.entity_view v
+       from omb.available_entity_view v
        left join omb.embedding e on e.entity_id = v.entity_id
        where v.archived_at is null and v.is_current and v.lifecycle = 'active' and e.entity_id is null
        order by v.updated_at desc
@@ -10460,7 +10678,7 @@ var PostgresMaintenance = class {
     const rows = await this.db.query(
       `select v.entity_id, v.kind, v.category, v.status, v.title, v.snippet, v.attrs,
               e.origin, e.confidence, e.pinned, e.salience, e.adoption_count, e.access_count, v.updated_at
-       from omb.entity_view v
+       from omb.available_entity_view v
        join omb.entity e on e.id = v.entity_id
        where v.archived_at is null and v.is_current and v.lifecycle = 'active'
        order by v.updated_at desc
@@ -10499,9 +10717,9 @@ var PostgresMaintenance = class {
        from adopted a
        join adopted b
          on a.trace_id = b.trace_id and a.entity_id < b.entity_id
-       join omb.entity_view av on av.entity_id = a.entity_id
+       join omb.available_entity_view av on av.entity_id = a.entity_id
          and av.archived_at is null and av.is_current and av.lifecycle = 'active'
-       join omb.entity_view bv on bv.entity_id = b.entity_id
+       join omb.available_entity_view bv on bv.entity_id = b.entity_id
          and bv.archived_at is null and bv.is_current and bv.lifecycle = 'active'
        where av.kind in ('memory', 'state', 'state_version')
          and bv.kind in ('memory', 'state', 'state_version')
@@ -10527,7 +10745,8 @@ var PostgresMaintenance = class {
       `with recursive profile_member(member_id, depth) as (
          select cm.member_id, 0
            from omb.chain_member cm
-           join omb.entity_view chain on chain.entity_id = cm.chain_id
+           join omb.available_entity_view chain on chain.entity_id = cm.chain_id
+           join omb.available_entity_view member on member.entity_id = cm.member_id
           where chain.kind = 'chain'
             and chain.archived_at is null and chain.is_current and chain.lifecycle = 'active'
             and chain.attrs->>'chainRole' = 'profile'
@@ -10535,6 +10754,7 @@ var PostgresMaintenance = class {
          select cm.member_id, pm.depth + 1
            from profile_member pm
            join omb.chain_member cm on cm.chain_id = pm.member_id
+           join omb.available_entity_view member on member.entity_id = cm.member_id
           where pm.depth < 8
        ), evidence as (
          select v.entity_id, v.category, v.kind, e.confidence, e.pinned, v.updated_at,
@@ -10549,7 +10769,7 @@ var PostgresMaintenance = class {
                 (case when coalesce(m.opportunities, 0) = 0 then 0
                       else least(1.0, m.refuted_count::float / m.opportunities)
                  end) as refutation_rate
-           from omb.entity_view v
+           from omb.available_entity_view v
            join omb.entity e on e.id = v.entity_id
            left join omb.adoption_metric m on m.entity_id = v.entity_id
           where v.kind = 'memory' and v.archived_at is null and v.is_current
@@ -10628,7 +10848,8 @@ var PostgresMaintenance = class {
       `select r.source_entity_id, r.source_attr_name, r.source_ordinal,
               r.target_entity_id, r.target_attr_name, r.kind
        from omb.reference r
-       join omb.entity target on target.id = r.target_entity_id
+       join omb.available_entity_view source on source.entity_id = r.source_entity_id
+       join omb.available_entity_view target on target.entity_id = r.target_entity_id
        where r.target_attr_name <> '' and not exists (
                select 1 from omb.attribute a
                where a.entity_id = r.target_entity_id and a.name = r.target_attr_name
@@ -10652,15 +10873,17 @@ var PostgresMaintenance = class {
   }
   async evidenceFor(entityId) {
     const entity = await this.db.query(
-      "select content_key from omb.entity where id = $1",
+      `select e.content_key from omb.entity e
+       join omb.available_entity_view v on v.entity_id = e.id where e.id = $1`,
       [entityId]
     );
     const records = await this.db.query(
-      `select id, entity_id, source_type, source_id, observed_at, content_hash,
-              confidence, verification_status, subject_key, detail, created_at
-       from omb.evidence
-       where entity_id = $1
-       order by observed_at asc, id asc
+      `select ev.id, ev.entity_id, ev.source_type, ev.source_id, ev.observed_at, ev.content_hash,
+              ev.confidence, ev.verification_status, ev.subject_key, ev.detail, ev.created_at
+       from omb.evidence ev
+       join omb.available_entity_view v on v.entity_id = ev.entity_id
+       where ev.entity_id = $1
+       order by ev.observed_at asc, ev.id asc
        limit 200`,
       [entityId]
     );
@@ -32253,7 +32476,11 @@ async function resolveToolContext(exec, options = {}) {
 // packages/v7/src/app/dynamic.ts
 var DEFAULT_STALE_MS = 5 * 60 * 1e3;
 function rawValueOf(attribute) {
-  return attribute.value.kind === "dynamic" ? { $dynamic: attribute.value.spec } : attribute.value.value;
+  if (attribute.value.kind === "static") return attribute.value.value;
+  const { spec } = attribute.value;
+  if (spec.kind === "migrated") return void 0;
+  const runtimeSpec = "portable" in spec && spec.portable !== void 0 ? { ...spec, portable: {} } : spec;
+  return { $dynamic: runtimeSpec };
 }
 function staleAt(attribute) {
   if (attribute.value.kind !== "dynamic") return void 0;
@@ -32309,7 +32536,9 @@ var DynamicService = class {
   async refreshEntity(entity, options = {}) {
     const now = this.deps.clock.iso();
     const nowMs = Date.parse(now);
-    const dynamic = entity.attributes.filter((attribute) => attribute.value.kind === "dynamic");
+    const dynamic = entity.attributes.filter(
+      (attribute) => attribute.value.kind === "dynamic" && attribute.value.spec.kind !== "migrated"
+    );
     if (dynamic.length === 0) return entity;
     const scope = scopeOf(entity);
     const needsProjectRoot = dynamic.some((attribute) => attribute.value.kind === "dynamic" && attribute.value.spec.kind === "file");
@@ -32374,7 +32603,10 @@ var DynamicService = class {
   }
   contextFor(entityId, options, attributes) {
     const attrs = {};
-    for (const attribute of attributes ?? []) attrs[attribute.name] = rawValueOf(attribute);
+    for (const attribute of attributes ?? []) {
+      const value = rawValueOf(attribute);
+      if (value !== void 0) attrs[attribute.name] = value;
+    }
     return {
       depth: 0,
       now: this.deps.clock.iso(),
@@ -32389,7 +32621,10 @@ var DynamicService = class {
           return attribute === void 0 ? void 0 : rawValueOf(attribute);
         }
         const record2 = {};
-        for (const attribute of entity.attributes) record2[attribute.name] = rawValueOf(attribute);
+        for (const attribute of entity.attributes) {
+          const value = rawValueOf(attribute);
+          if (value !== void 0) record2[attribute.name] = value;
+        }
         return record2;
       },
       readFile: async (path2) => {
@@ -36313,26 +36548,30 @@ var Supervisor = class {
     this.logger?.warn(`宿主钩子未接线：${name}`, reason ?? "ctx.on 未返回 disposer");
   }
   /**
-   * 运行期自检。宿主 `tools.get(name)` 可用时逐项实测；否则如实退回注册记录，
-   * 并在 `toolProbe` 标 `records`，不把注册记录冒充成实时结果。
+   * 旧宿主的 tools.get 能实测注册；有 setRoot 的宿主只返回所选根的入口，
+   * 因此直接可调用与已注册分开报告，避免把 PTC 中已绑定的工具报成注册失败。
    */
   check() {
     const tools = readTools(this.ctx);
     const get = tools !== void 0 && typeof tools.get === "function" ? tools.get : void 0;
+    const rooted = typeof tools?.setRoot === "function";
+    const live = get !== void 0 && !rooted;
     const missingTools = [];
     let registeredTools = 0;
+    let unscopedVisibleTools = rooted ? get === void 0 ? "unavailable" : 0 : void 0;
     for (const name of this.expectedTools) {
-      let visible;
-      if (get !== void 0) {
+      let registered = this.registered.has(name);
+      if (get !== void 0 && (live || typeof unscopedVisibleTools === "number")) {
         try {
-          visible = get.call(tools, name) !== void 0;
+          const visible = get.call(tools, name) !== void 0;
+          if (live) registered = visible;
+          else if (visible && typeof unscopedVisibleTools === "number") unscopedVisibleTools += 1;
         } catch {
-          visible = false;
+          if (live) registered = false;
+          else unscopedVisibleTools = "unavailable";
         }
-      } else {
-        visible = this.registered.has(name);
       }
-      if (visible) registeredTools += 1;
+      if (registered) registeredTools += 1;
       else missingTools.push(name);
     }
     const missingHooks = this.expectedHooks.filter((name) => !this.wiredHooks.has(name));
@@ -36345,7 +36584,8 @@ var Supervisor = class {
       expectedHooks: this.expectedHooks.length,
       wiredHooks: this.wiredHooks.size,
       missingHooks,
-      toolProbe: get === void 0 ? "records" : "live",
+      toolProbe: live ? "live" : "records",
+      ...unscopedVisibleTools === void 0 ? {} : { unscopedVisibleTools },
       healthy: !unhealthy
     };
   }
@@ -36357,6 +36597,9 @@ var Supervisor = class {
       `hooks=${check2.wiredHooks}/${check2.expectedHooks}`
     ];
     if (check2.toolProbe === "records") lines.push("toolsProbe=records");
+    if (check2.unscopedVisibleTools !== void 0) {
+      lines.push(check2.unscopedVisibleTools === "unavailable" ? "toolsUnscopedVisible=unavailable" : `toolsUnscopedVisible=${check2.unscopedVisibleTools}/${check2.expectedTools}`);
+    }
     if (!check2.healthy) {
       lines.push("surface=degraded");
       if (check2.missingTools.length > 0) lines.push(`toolsMissing=${check2.missingTools.join(",")}`);
@@ -37253,6 +37496,15 @@ async function migrateDatabase(connectionString, adminConnectionString) {
   } finally {
     await client.end().catch(() => {
     });
+  }
+}
+async function assertTransferSchema(db) {
+  const result = await db.queryWithin(2e3, `select
+    to_regclass('omb.transfer_binding') is not null
+    and to_regclass('omb.transfer_group') is not null
+    and to_regclass('omb.available_entity_view') is not null as ready`);
+  if (result.rows[0]?.ready !== true) {
+    throw new Error("OMB 数据库需要升级到迁移 028；用迁移角色运行 scripts/v7-db-setup.mjs --check 检查，再执行升级");
   }
 }
 
@@ -38638,6 +38890,7 @@ function eventText(value) {
 function createBoot(deps) {
   const { config: config2, logger, clock, store, embedder, queue } = deps;
   let migrated = false;
+  let schemaVerified = false;
   let embedJobRegistered = false;
   let consolidationJobsRegistered = false;
   let queueStarted = false;
@@ -38664,6 +38917,11 @@ function createBoot(deps) {
           logger.warn("清理过期检查点状态失败", { reason: messageOf8(error62) });
         });
         migrated = true;
+      }
+      assertOpen();
+      if (!schemaVerified) {
+        await assertTransferSchema(store.db);
+        schemaVerified = true;
       }
       assertOpen();
       if (!deps.projection.started) await deps.projection.start();
@@ -38697,6 +38955,7 @@ function createBoot(deps) {
       assertOpen();
       await deps.consolidation.ensure();
       assertOpen();
+      deps.onReady?.();
     }
   });
   async function requireReady() {
@@ -42504,13 +42763,13 @@ function isRecallTriggerEvent(type) {
   return TRIGGER_PREFIXES.some((prefix) => type.startsWith(prefix)) || TRIGGER_TYPES.has(type);
 }
 function recallContentFingerprint(input2) {
-  const digest = createHash7("sha256");
-  digest.update(input2.sessionId);
-  digest.update("\0");
-  digest.update(input2.query);
-  digest.update("\0");
-  digest.update(input2.result ?? "");
-  return digest.digest("hex").slice(0, 32);
+  const digest2 = createHash7("sha256");
+  digest2.update(input2.sessionId);
+  digest2.update("\0");
+  digest2.update(input2.query);
+  digest2.update("\0");
+  digest2.update(input2.result ?? "");
+  return digest2.digest("hex").slice(0, 32);
 }
 var T1_DEDUP_WINDOW_STEPS = 90;
 var T1_DEDUP_WINDOW_TURNS = 7;
@@ -43238,9 +43497,9 @@ var MemoryCheckpointLedger = class {
     if (trimmed.length === 0) return;
     this.hydrateLater(sessionId);
     const state = this.stateOf(sessionId);
-    const digest = hash2(trimmed);
-    if (state.lastUserHash === digest && state.lastUserTurn === position.turn) return;
-    state.lastUserHash = digest;
+    const digest2 = hash2(trimmed);
+    if (state.lastUserHash === digest2 && state.lastUserTurn === position.turn) return;
+    state.lastUserHash = digest2;
     state.lastUserTurn = position.turn;
     const signals = detectDurableSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT).filter((signal) => signal.strength === "strong");
     const confirmation = detectConfirmationSignal(trimmed, state.lastAssistantText);
@@ -43260,9 +43519,9 @@ var MemoryCheckpointLedger = class {
     if (isOmbEcho(trimmed)) return;
     this.hydrateLater(sessionId);
     const state = this.stateOf(sessionId);
-    const digest = hash2(compact3(trimmed));
-    if (state.assistantHash === digest) return;
-    state.assistantHash = digest;
+    const digest2 = hash2(compact3(trimmed));
+    if (state.assistantHash === digest2) return;
+    state.assistantHash = digest2;
     state.lastAssistantText = compact3(trimmed).slice(0, LAST_ASSISTANT_LIMIT);
     const signals = detectAssistantSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT);
     if (signals.length === 0) {
@@ -44959,6 +45218,7 @@ function createIdentityWiring(deps) {
     const promise2 = record2.call(deps.store, identity).then(() => {
       recorded.add(key);
       warned.delete(key);
+      deps.onRegistered?.();
     }, (error62) => {
       if (!warned.has(key)) {
         warned.add(key);
@@ -45009,6 +45269,9 @@ async function disposeOnce(options) {
   unregister("promptSink", () => options.promptSink.dispose());
   unregister("checkpointSink", () => options.checkpointSink.dispose());
   unregister("transferRoutes", () => options.transferRoutes?.dispose());
+  const migrationDrain = options.migration?.stop().catch((error62) => {
+    logger.warn("迁移分配器关闭失败", { reason: messageOf8(error62) });
+  });
   unregister("preStep", () => options.hooks.preStep?.());
   unregister("toolPostExecute", () => options.hooks.toolPostExecute?.());
   unregister("toolPreExecute", () => options.hooks.toolPreExecute?.());
@@ -45036,6 +45299,7 @@ async function disposeOnce(options) {
         { name: "session.flush", run: () => options.session.flush?.() ?? Promise.resolve() },
         { name: "eventRuntime.stop", run: () => options.eventRuntime.stop() },
         { name: "projection.stop", run: () => options.projection.stop() },
+        ...migrationDrain === void 0 ? [] : [{ name: "migration.stop", run: () => migrationDrain }],
         { name: "queue.stop", run: () => options.queue.stop() },
         { name: "embedder.close", run: () => options.embedder.close() }
       ]
@@ -45095,6 +45359,482 @@ function logReport(logger, report, managedDbAfter) {
       timedOut: report.timedOut,
       failed: report.failed.map((item) => `${item.name}: ${messageOf8(item.reason)}`)
     });
+  }
+}
+
+// packages/v7/src/transfer/errors.ts
+var TransferError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "TransferError";
+    this.code = code;
+  }
+};
+
+// packages/v7/src/transfer/projects.ts
+import { createHash as createHash9 } from "node:crypto";
+var PENDING_PROJECT_PREFIX = "omb-transfer-pending:";
+function digest(value, length) {
+  return createHash9("sha256").update(value).digest("hex").slice(0, length);
+}
+function pathLike(value) {
+  const text2 = value.trim();
+  return /^[a-z]:[\\/]/iu.test(text2) || /^(?:~|\.{1,2})?[\\/]/u.test(text2) || /\\/u.test(text2);
+}
+function projectHint(value) {
+  return (value.trim().split(/[\\/]/u).filter(Boolean).at(-1) ?? "project").replace(/\.git$/iu, "").slice(0, 80) || "project";
+}
+function portablePathId(value) {
+  return `path:${digest(value, 16)}`;
+}
+function projectGroupId(project) {
+  return digest(JSON.stringify([project.identityKind, project.projectId, project.workspaceId, project.repositoryId ?? ""]), 40);
+}
+function pendingProjectKey(groupId) {
+  return `${PENDING_PROJECT_PREFIX}${groupId}`;
+}
+function safeSourceProject(project) {
+  const projectIsPath = pathLike(project.projectId);
+  const workspaceIsPath = pathLike(project.workspaceId);
+  const legacyKeys = [...new Set((project.legacyKeys ?? []).filter((key) => key.length > 0 && !pathLike(key)))].slice(0, 16);
+  return {
+    ref: project.ref,
+    identityKind: projectIsPath ? "legacy-path" : project.identityKind,
+    projectId: projectIsPath ? portablePathId(project.projectId) : project.projectId,
+    workspaceId: workspaceIsPath ? portablePathId(project.workspaceId) : project.workspaceId,
+    rootHint: projectHint(project.rootHint),
+    ...project.repositoryId === void 0 || pathLike(project.repositoryId) ? {} : { repositoryId: project.repositoryId },
+    ...project.branchId === void 0 ? {} : { branchId: project.branchId },
+    ...typeof project.pathSuffixHash === "string" && /^[0-9a-f]{16}$/u.test(project.pathSuffixHash) ? { pathSuffixHash: project.pathSuffixHash } : {},
+    ...legacyKeys.length === 0 ? {} : { legacyKeys }
+  };
+}
+function missingSourceProject(ref) {
+  const digestRef = digest(ref, 24);
+  return { ref, identityKind: "orphan", projectId: `unknown:${digestRef}`, workspaceId: `orphan:${digestRef}`, rootHint: "project" };
+}
+function exactPathKeys(projectRoot, projectId, legacyKeys) {
+  return [.../* @__PURE__ */ new Set([projectRoot, projectId, ...legacyKeys])].map(portablePathId);
+}
+function matchProject(project, targets) {
+  const source = safeSourceProject(project);
+  const exactKeys = new Set(source.legacyKeys);
+  const sameLogical = (target) => source.identityKind !== "legacy-path" && source.identityKind !== "orphan" && target.projectId === source.projectId;
+  const sameRepo = (target) => source.repositoryId !== void 0 && target.repositoryId === source.repositoryId;
+  const samePath = (target) => (target.legacyPathIds ?? []).includes(source.projectId) || (target.legacyKeys ?? []).some((key) => exactKeys.has(key));
+  const compatibleWorkspace = (target) => sameLogical(target) || sameRepo(target) || source.repositoryId === void 0 && source.identityKind !== "git-remote" && samePath(target);
+  const candidates = targets.filter((target) => compatibleWorkspace(target));
+  const sameWorkspace = candidates.filter((target) => target.workspaceId === source.workspaceId);
+  if (sameWorkspace.length === 1) return sameWorkspace[0];
+  if (candidates.length === 1) return candidates[0];
+  return void 0;
+}
+function resolveProjects(projects, targets, mapping) {
+  const map2 = /* @__PURE__ */ new Map();
+  const previews = [];
+  const warnings = [];
+  for (const raw of projects) {
+    const project = safeSourceProject(raw);
+    const explicit = mapping !== void 0 && Object.hasOwn(mapping, project.ref) ? mapping[project.ref] : void 0;
+    const matched = typeof explicit === "string" ? targets.find((row) => row.workspaceId === explicit) : explicit === null ? void 0 : matchProject(project, targets);
+    if (typeof explicit === "string" && matched === void 0) warnings.push(`项目 ${project.ref} 指定的目标工作区不存在，已转入等待区`);
+    if (matched !== void 0) map2.set(project.ref, matched);
+    previews.push({
+      ref: project.ref,
+      projectId: project.projectId,
+      ...project.repositoryId === void 0 ? {} : { repositoryId: project.repositoryId },
+      rootHint: project.rootHint,
+      sourceWorkspaceId: project.workspaceId,
+      ...matched === void 0 ? {} : { matchedWorkspaceId: matched.workspaceId }
+    });
+  }
+  return { map: map2, previews, warnings };
+}
+async function targetProjects(db) {
+  const rows = (await db.query(
+    `select workspace_id, project_id, repository_id, branch_id, project_root, legacy_keys, last_seen_at
+       from omb.project_identity
+      where workspace_id not like 'legacy:%'
+      order by workspace_id asc
+      limit 5001`
+  )).rows;
+  if (rows.length > 5e3) return [];
+  return rows.map((row) => ({
+    workspaceId: row.workspace_id,
+    projectId: row.project_id,
+    ...row.repository_id === null ? {} : { repositoryId: row.repository_id },
+    ...row.branch_id === null ? {} : { branchId: row.branch_id },
+    rootHint: projectHint(row.project_root),
+    legacyKeys: row.legacy_keys.filter((key) => !pathLike(key)),
+    legacyPathIds: exactPathKeys(row.project_root, row.project_id, row.legacy_keys),
+    lastSeenAt: iso(row.last_seen_at)
+  }));
+}
+
+// packages/v7/src/transfer/dynamic-format.ts
+function hasEnvelope(value) {
+  return isPlainObject(value) && Object.hasOwn(value, "$dynamic");
+}
+function expressionOf(attribute) {
+  const fromValue = hasEnvelope(attribute.value);
+  if (attribute.valueKind === "static" && attribute.expr === void 0 && !fromValue) return { kind: "static" };
+  if (attribute.expr !== void 0 && (fromValue || attribute.valueKind === "static")) {
+    return { kind: "inert", reason: "malformed" };
+  }
+  let expr = fromValue ? attribute.value : attribute.expr;
+  if (hasEnvelope(expr)) {
+    if (Object.keys(expr).length !== 1) return { kind: "inert", reason: "malformed" };
+    expr = expr["$dynamic"];
+  }
+  if (hasEnvelope(expr)) return { kind: "inert", reason: "malformed" };
+  if (isMigratedDynamicSpec(expr)) return { kind: "migrated", spec: expr, fromValue };
+  if (isPlainObject(expr) && isHostBoundDynamicKind(expr["kind"])) return { kind: "inert", reason: "host-bound" };
+  const spec = parsePortableDynamicSpec(expr);
+  return spec === void 0 ? { kind: "inert", reason: "malformed" } : { kind: "portable", spec, fromValue };
+}
+function declaredIds(spec) {
+  switch (spec.kind) {
+    case "ref":
+      return [spec.entityId];
+    case "template":
+      return [...new Set(spec.refs?.map((ref) => ref.entityId))];
+    case "regex":
+      return spec.input.kind === "ref" ? [spec.input.entityId] : [];
+  }
+}
+function portableDynamicRefIds(attribute) {
+  const expression = expressionOf(attribute);
+  return expression.kind === "portable" ? declaredIds(expression.spec) : [];
+}
+function rebind(spec, resolveId) {
+  switch (spec.kind) {
+    case "ref": {
+      const entityId = resolveId(spec.entityId);
+      return entityId === spec.entityId ? spec : { ...spec, entityId };
+    }
+    case "template": {
+      if (spec.refs === void 0) return spec;
+      let changed = false;
+      const refs = spec.refs.map((ref) => {
+        const entityId = resolveId(ref.entityId);
+        if (entityId === ref.entityId) return ref;
+        changed = true;
+        return { ...ref, entityId, as: ref.as ?? ref.entityId };
+      });
+      return changed ? { ...spec, refs } : spec;
+    }
+    case "regex": {
+      const input2 = spec.input;
+      if (input2.kind === "literal") return spec;
+      const entityId = resolveId(input2.entityId);
+      return entityId === input2.entityId ? spec : { ...spec, input: { ...input2, entityId } };
+    }
+  }
+}
+function sourceFieldsOf(attribute, includeValue) {
+  const { value, cachedValue, cachedAt, staleAfterMs, lastError } = attribute;
+  return {
+    ...includeValue && value !== void 0 ? { value } : {},
+    ...cachedValue !== void 0 ? { cachedValue } : {},
+    ...cachedAt !== void 0 ? { cachedAt } : {},
+    ...staleAfterMs !== void 0 ? { staleAfterMs } : {},
+    ...lastError !== void 0 ? { lastError } : {}
+  };
+}
+function originalOf(attribute) {
+  return {
+    valueKind: attribute.valueKind,
+    ...attribute.expr === void 0 ? {} : { expr: attribute.expr },
+    ...sourceFieldsOf(attribute, true)
+  };
+}
+function wrapSuspended(attribute, reason, missingReferenceIds) {
+  return {
+    kind: "migrated",
+    reason,
+    original: originalOf(attribute),
+    ...missingReferenceIds === void 0 ? {} : { missingReferenceIds }
+  };
+}
+function withDetached(metadata, fields) {
+  if (Object.keys(fields).length === 0) return metadata ?? {};
+  return { ...metadata, detached: [...metadata?.detached ?? [], fields] };
+}
+function dynamicRow(attribute, spec) {
+  const { expr: prior, value, cachedValue, cachedAt, staleAfterMs, lastError, ...base } = attribute;
+  const expr = spec;
+  if (base.valueKind === "dynamic" && prior === expr && value === void 0 && cachedValue === void 0 && cachedAt === void 0 && staleAfterMs === void 0 && lastError === void 0) return attribute;
+  return { ...base, valueKind: "dynamic", expr };
+}
+function normalizePortableDynamic(attribute, entityIds) {
+  const expression = expressionOf(attribute);
+  if (expression.kind === "static") return attribute;
+  if (expression.kind === "inert") return dynamicRow(attribute, wrapSuspended(attribute, expression.reason));
+  const detached = sourceFieldsOf(attribute, !expression.fromValue);
+  if (expression.kind === "migrated") {
+    const spec = expression.spec;
+    return dynamicRow(attribute, Object.keys(detached).length === 0 ? spec : { ...spec, portable: withDetached(spec.portable, detached) });
+  }
+  const missing = [];
+  const bindings = /* @__PURE__ */ new Map();
+  for (const id of declaredIds(expression.spec)) {
+    const target = entityIds.get(id);
+    if (target === void 0 || !isId(target)) missing.push(id);
+    else bindings.set(id, target);
+  }
+  if (missing.length > 0) return dynamicRow(attribute, wrapSuspended(attribute, "missing-reference", missing));
+  const rebound = rebind(expression.spec, (id) => bindings.get(id) ?? id);
+  const portable = withDetached(rebound.portable, detached);
+  return dynamicRow(attribute, portable === rebound.portable ? rebound : { ...rebound, portable });
+}
+
+// packages/v7/src/transfer/rebind.ts
+var SCOPE_ATTRIBUTE = "scope";
+async function rebindEntity(client, row, scope, options) {
+  const id = row.id;
+  const scopeUpdate = await client.query(
+    `update omb.attribute set value = $2::jsonb, updated_at = now()
+      where entity_id = $1 and name = $3 and value_kind = 'static'`,
+    [id, JSON.stringify(scope), SCOPE_ATTRIBUTE]
+  );
+  if (scopeUpdate.rowCount !== 1) throw new TransferError("invalid-snapshot", `实体 ${id} 缺少唯一的 scope 属性`);
+  if (options.profileKey !== void 0) {
+    const profileUpdate = await client.query(
+      `update omb.attribute set value = to_jsonb($2::text), updated_at = now()
+         where entity_id = $1 and name = 'profileKey' and value_kind = 'static'`,
+      [id, options.profileKey]
+    );
+    if (profileUpdate.rowCount !== 1) throw new TransferError("invalid-snapshot", `画像链 ${id} 缺少唯一的 profileKey`);
+  }
+  const rows = (await client.query(
+    `select *, value is not null as has_value, cached_value is not null as has_cached_value
+       from omb.attribute where entity_id = $1 order by ordinal, name`,
+    [id]
+  )).rows;
+  const original = rows.map((attr) => ({
+    name: attr.name,
+    ordinal: attr.ordinal,
+    valueKind: attr.value_kind,
+    ...attr.value_kind === "dynamic" ? { expr: attr.expr } : {},
+    ...attr.has_value ? { value: attr.value } : {},
+    ...attr.has_cached_value ? { cachedValue: attr.cached_value } : {},
+    ...attr.cached_at === null ? {} : { cachedAt: iso(attr.cached_at) },
+    ...attr.stale_after_ms === null ? {} : { staleAfterMs: attr.stale_after_ms },
+    ...attr.last_error === null ? {} : { lastError: attr.last_error },
+    isRequired: attr.is_required,
+    source: attr.source
+  }));
+  const rebound = /* @__PURE__ */ new Map();
+  if (options.recoverLegacy === true) {
+    const refs = [...new Set(original.flatMap(portableDynamicRefIds))];
+    if (refs.length > 0) {
+      const found = await client.query("select id from omb.entity where id = any($1::text[])", [refs]);
+      for (const target of found.rows) rebound.set(target.id, target.id);
+    }
+  }
+  const attributes = [];
+  let normalized = false;
+  for (const [index, attr] of rows.entries()) {
+    const portable = original[index];
+    const next = options.recoverLegacy === true ? normalizePortableDynamic(portable, rebound) : portable;
+    if (next === portable) {
+      attributes.push(mapAttribute(attr));
+      continue;
+    }
+    const updated = {
+      ...attr,
+      value_kind: next.valueKind,
+      value: next.value ?? null,
+      expr: next.expr ?? null,
+      cached_value: next.cachedValue ?? null,
+      cached_at: next.cachedAt ?? null,
+      stale_after_ms: next.staleAfterMs ?? null,
+      last_error: next.lastError ?? null
+    };
+    await client.query(
+      `update omb.attribute set value_kind = $4, value = $5::jsonb, expr = $6::jsonb,
+                   cached_value = $7::jsonb, cached_at = $8, stale_after_ms = $9, last_error = $10, updated_at = now()
+                 where entity_id = $1 and name = $2 and ordinal = $3`,
+      [
+        id,
+        attr.name,
+        attr.ordinal,
+        next.valueKind,
+        next.value === void 0 ? null : JSON.stringify(next.value),
+        next.expr === void 0 ? null : JSON.stringify(next.expr),
+        next.cachedValue === void 0 ? null : JSON.stringify(next.cachedValue),
+        updated.cached_at,
+        updated.stale_after_ms,
+        updated.last_error
+      ]
+    );
+    attributes.push(mapAttribute(updated));
+    normalized = true;
+  }
+  const contentKey = row.kind === "memory" ? contentHashOf({ id, kind: "memory", scope, origin: row.origin, pinned: row.pinned, attributes }) : null;
+  await client.query(
+    `update omb.entity set content_key = $2, revision = revision + case when is_current then 1 else 0 end where id = $1`,
+    [id, contentKey]
+  );
+  const { view, triggers, references } = buildViewFromRows(row, attributes, iso(row.updated_at), iso(row.archived_at) ?? null);
+  await client.query("delete from omb.trigger_key where entity_id = $1", [id]);
+  await insertTriggers(client, id, triggers);
+  await upsertView(client, view);
+  if (normalized) {
+    const targetIds = [...new Set(references.map((reference) => reference.targetEntityId))];
+    const found = await client.query("select id from omb.entity where id = any($1::text[])", [targetIds]);
+    const present = new Set(found.rows.map((target) => target.id));
+    const valid = references.filter((reference) => present.has(reference.targetEntityId));
+    await replaceReferences(client, id, valid);
+    await replaceReferenceDependencyEdges(client, id, row.kind, valid, { deleteOnly: row.archived_at !== null });
+    await pruneDependencyMarks(client, id);
+    await client.query("delete from omb.embedding where entity_id = $1", [id]);
+  }
+  if (!options.waiting) await invalidateDependencies(client, id, "patch");
+  await client.query("delete from omb.preference_board where entity_id = $1", [id]);
+  await client.query("delete from omb.state_board where entity_id = $1", [id]);
+  if (!options.waiting && row.kind === "state" && row.is_current && row.archived_at === null && row.lifecycle === "active" && view.title !== null && view.status !== null && ["in_progress", "blocked", "waiting"].includes(view.status)) {
+    await client.query(
+      `insert into omb.state_board (entity_id, project_key, title, status, event_time, revision, updated_at)
+       select id, $2, $3, $4, $5, revision, updated_at from omb.entity where id = $1`,
+      [id, scope.projectKey, view.title, view.status, view.eventTime]
+    );
+  }
+}
+
+// packages/v7/src/transfer/waiting.ts
+var ASSIGN_BATCH = 24;
+var DB_STATEMENT_MS = 2e3;
+var WAITING_GROUP_LIMIT = 5e3;
+async function listWaitingProjects(db) {
+  const result = await db.queryWithin(
+    DB_STATEMENT_MS,
+    `select g.id, g.source_project, g.requested_workspace_id, count(*)::int as count
+       from omb.transfer_group g join omb.transfer_binding b on b.group_id = g.id and b.assigned_at is null
+      group by g.id order by g.created_at, g.id limit $1`,
+    [WAITING_GROUP_LIMIT]
+  );
+  return result.rows.map((row) => {
+    const source = safeSourceProject(row.source_project);
+    return {
+      id: row.id,
+      projectId: source.projectId,
+      rootHint: source.rootHint,
+      entities: Number(row.count),
+      sourceWorkspaceId: source.workspaceId,
+      ...source.branchId === void 0 ? {} : { branchId: source.branchId },
+      ...row.requested_workspace_id === null ? {} : { requestedWorkspaceId: row.requested_workspace_id }
+    };
+  });
+}
+async function setWaitingDestination(db, groupId, workspaceId, targets) {
+  if (workspaceId !== null && !targets.some((project) => project.workspaceId === workspaceId)) {
+    throw new TransferError("invalid-mapping", "指定的目标工作区不在当前实例中");
+  }
+  await db.transactionWithin(DB_STATEMENT_MS, async (client) => {
+    await client.query("select pg_advisory_xact_lock(hashtext('omb:portable-import'))");
+    const result = await client.query(
+      `update omb.transfer_group g set requested_workspace_id = $2 where g.id = $1
+        and exists (select 1 from omb.transfer_binding b where b.group_id = g.id and b.assigned_at is null)`,
+      [groupId, workspaceId]
+    );
+    if (result.rowCount !== 1) throw new TransferError("waiting-group-absent", "等待项目不存在或已完成分配");
+    await insertAudit(client, {
+      actor: "user:owner",
+      actorKind: "user",
+      source: "web:transfer",
+      action: "transfer-destination",
+      after: { groupId, workspaceId }
+    });
+  });
+}
+async function waitingCount(db) {
+  const result = await db.queryWithin(
+    DB_STATEMENT_MS,
+    "select count(*)::int as count from omb.transfer_binding where assigned_at is null"
+  );
+  return result.rows[0]?.count ?? 0;
+}
+var HostBecameBusy = class extends Error {
+};
+async function assignWaitingBatch(db, targets, canAssign) {
+  if (targets.length === 0 || !canAssign()) return { moved: 0, more: false };
+  const requireIdle = () => {
+    if (!canAssign()) throw new HostBecameBusy();
+  };
+  try {
+    return await db.transactionWithin(DB_STATEMENT_MS, async (client) => {
+      const lock = await client.query("select pg_try_advisory_xact_lock(hashtext('omb:portable-import')) as acquired");
+      if (lock.rows[0]?.acquired !== true) return { moved: 0, more: false };
+      requireIdle();
+      let moved = 0;
+      let afterId = "";
+      for (; ; ) {
+        requireIdle();
+        const groups = (await client.query(
+          `select g.id, g.source_project, g.requested_workspace_id from omb.transfer_group g
+            where g.id > $1 and exists (select 1 from omb.transfer_binding b where b.group_id = g.id and b.assigned_at is null)
+            order by g.id limit 100`,
+          [afterId]
+        )).rows;
+        if (groups.length === 0) return { moved, more: false };
+        for (const group of groups) {
+          afterId = group.id;
+          const target = group.requested_workspace_id === null ? matchProject(group.source_project, targets) : targets.find((workspace) => workspace.workspaceId === group.requested_workspace_id);
+          if (target === void 0) continue;
+          requireIdle();
+          const rows = (await client.query(
+            `select e.*, coalesce(v.kind = 'chain' and v.attrs->>'chainRole' = 'profile'
+                                and v.attrs->>'profileOwner' = 'workspace', false) as is_profile
+               from omb.transfer_binding b join omb.entity e on e.id = b.entity_id
+               join omb.entity_view v on v.entity_id = e.id
+              where b.group_id = $1 and b.assigned_at is null
+              order by (e.is_current and e.archived_at is null and v.attrs->>'profileOwner' = 'workspace') nulls first, e.id
+              for update of e skip locked limit $2`,
+            [group.id, ASSIGN_BATCH - moved + 1]
+          )).rows;
+          const ids = [];
+          for (const row of rows) {
+            requireIdle();
+            if (row.is_profile && row.is_current && row.archived_at === null) {
+              const profile = await client.query(
+                `select entity_id from omb.entity_view where kind = 'chain' and is_current and archived_at is null
+                  and attrs->>'chainRole' = 'profile' and attrs->>'profileOwner' = 'workspace'
+                  and attrs->>'profileKey' = $1 and entity_id <> $2`,
+                [target.workspaceId, row.id]
+              );
+              if (profile.rows.length > 0) continue;
+            }
+            await client.query(
+              "update omb.transfer_binding set assigned_at = now(), workspace_id = $2 where entity_id = $1",
+              [row.id, target.workspaceId]
+            );
+            await rebindEntity(client, row, { kind: "project", projectKey: target.projectId }, {
+              waiting: false,
+              ...row.is_profile ? { profileKey: target.workspaceId } : {}
+            });
+            ids.push(row.id);
+            moved += 1;
+            if (moved === ASSIGN_BATCH) break;
+          }
+          if (ids.length > 0) await insertAudit(client, {
+            actor: "system:transfer",
+            actorKind: "system",
+            source: "system:transfer",
+            action: "transfer-assigned",
+            targetIds: ids,
+            after: { groupId: group.id, workspaceId: target.workspaceId, projectId: target.projectId }
+          });
+          requireIdle();
+          if (moved === ASSIGN_BATCH) return { moved, more: true };
+        }
+        if (groups.length < 100) return { moved, more: false };
+      }
+    });
+  } catch (error62) {
+    if (error62 instanceof HostBecameBusy) return { moved: 0, more: false };
+    throw error62;
   }
 }
 
@@ -45229,8 +45969,11 @@ async function createStatusTool(deps) {
     );
     const embeddingAvailable = await embedder.available().catch(() => false);
     const embeddingReason = embedder.unavailableReason();
+    const migration = deps.migrationStatus?.();
+    const countsWaiting = migration === void 0 ? void 0 : await waitingCount(store.db).catch(() => void 0);
     const lines = [
       `db=ok`,
+      ...migration === void 0 ? [] : [`migrationWaiting=${countsWaiting ?? "unknown"}`, `migrationHostActivity=${migration}`],
       `entities=${counts.rows.map((row) => `${row.kind}:${row.count}`).join(", ") || "none"}`,
       `archived=${archived.rows[0]?.count ?? "0"}`,
       `embedding=${embeddingAvailable ? embedder.model : "unavailable"}`,
@@ -45298,7 +46041,7 @@ function claimedProvenance(value) {
 }
 
 // plugin/v7/tool-command.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 function canonical(value) {
   if (value === null || value === void 0) return "null";
   if (typeof value === "string") return JSON.stringify(value);
@@ -45313,7 +46056,7 @@ function canonical(value) {
 var MAX_COMMAND_ID = 200;
 function toolCommandId(tool, context, args) {
   const prefix = `tool:${tool}:${context.sessionId}`;
-  const suffix = context.callId !== void 0 && context.callId.trim().length > 0 ? `call:${context.callId.trim()}` : `args:${createHash9("sha256").update(canonical(args)).digest("hex").slice(0, 32)}`;
+  const suffix = context.callId !== void 0 && context.callId.trim().length > 0 ? `call:${context.callId.trim()}` : `args:${createHash10("sha256").update(canonical(args)).digest("hex").slice(0, 32)}`;
   const commandId = `${prefix}:${suffix}`;
   return commandId.length <= MAX_COMMAND_ID ? commandId : commandId.slice(0, MAX_COMMAND_ID);
 }
@@ -45735,17 +46478,18 @@ import { randomUUID as randomUUID5 } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 
 // packages/v7/src/transfer/export.ts
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 
 // packages/v7/src/transfer/types.ts
 var PORTABLE_FORMAT = "omb-portable";
 var PORTABLE_FORMAT_VERSION = 1;
+var MAX_PORTABLE_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 
 // packages/v7/src/transfer/export.ts
 var MAX_HINT = 80;
 var LEGACY_KEY_LIMIT = 16;
 function hash3(value) {
-  return createHash10("sha256").update(value, "utf8").digest("hex").slice(0, 24);
+  return createHash11("sha256").update(value, "utf8").digest("hex").slice(0, 24);
 }
 function identityKindOf(projectId) {
   if (isPathLike(projectId)) return "legacy-path";
@@ -45779,8 +46523,8 @@ function attributesOf(entityId, rows) {
     ordinal: row.ordinal,
     valueKind: row.value_kind,
     ...row.value_kind === "static" || row.value !== null ? { value: row.value } : {},
-    ...row.expr !== null ? { expr: row.expr } : {},
-    ...row.cached_value !== null ? { cachedValue: row.cached_value } : {},
+    ...row.value_kind === "dynamic" ? { expr: row.expr } : {},
+    ...row.has_cached_value ? { cachedValue: row.cached_value } : {},
     ...iso(row.cached_at) !== void 0 ? { cachedAt: iso(row.cached_at) } : {},
     ...row.stale_after_ms !== null ? { staleAfterMs: row.stale_after_ms } : {},
     ...row.last_error !== null ? { lastError: row.last_error } : {},
@@ -45798,6 +46542,7 @@ function buildProjectIndex(identities, projectKeys, entityAttributes, entities) 
   const projects = [];
   const byIdentity = /* @__PURE__ */ new Map();
   const byWorkspace = /* @__PURE__ */ new Map();
+  const byWaitingGroup = /* @__PURE__ */ new Map();
   for (const [index, row] of identities.entries()) {
     const ref = `p${index}`;
     const legacyKeys = safeLegacyKeys(row.legacy_keys);
@@ -45822,13 +46567,13 @@ function buildProjectIndex(identities, projectKeys, entityAttributes, entities) 
   }
   let orphan = 0;
   for (const key of [...projectKeys].sort()) {
-    if (key.length === 0 || byIdentity.has(key)) continue;
+    if (key.length === 0 || key.startsWith(PENDING_PROJECT_PREFIX) || byIdentity.has(key)) continue;
     const ref = `o${orphan++}`;
     byIdentity.set(key, ref);
     projects.push({
       ref,
-      identityKind: "orphan",
-      projectId: `path:${hash3(key).slice(0, 16)}`,
+      identityKind: key.startsWith("git-remote:") || key.startsWith("git-remote-hash:") ? "git-remote" : "orphan",
+      projectId: key.startsWith("git-remote:") || key.startsWith("git-remote-hash:") ? key : portablePathId(key),
       workspaceId: `orphan:${hash3(key)}`,
       rootHint: hintOf(key),
       pathSuffixHash: pathSuffixHash(key)
@@ -45845,7 +46590,18 @@ function buildProjectIndex(identities, projectKeys, entityAttributes, entities) 
       byWorkspace.set(key, projectRef);
     }
   }
-  return { projects, byIdentity, byWorkspace };
+  const identityRefs = new Map(projects.map((project) => [projectGroupId(project), project.ref]));
+  for (const entity of entities) {
+    if (entity.waiting_project === null) continue;
+    const source = safeSourceProject(entity.waiting_project);
+    const id = projectGroupId(source);
+    if (byWaitingGroup.has(id)) continue;
+    const existing = identityRefs.get(id);
+    const ref = existing ?? `w${byWaitingGroup.size}`;
+    if (existing === void 0) projects.push({ ...source, ref });
+    byWaitingGroup.set(id, ref);
+  }
+  return { projects, byIdentity, byWorkspace, byWaitingGroup };
 }
 async function readExportCatalog(db) {
   const identities = (await db.query(
@@ -45859,13 +46615,15 @@ async function readExportCatalog(db) {
             e.is_current, e.created_at, e.updated_at, e.content_key, e.lifecycle,
             e.superseded_by, e.superseded_at, e.supersede_reason, e.retracted_at, e.retracted_reason,
             e.valid_from, e.valid_to, e.version_of,
-            v.scope, v.project_key
+            v.scope, v.project_key, g.source_project as waiting_project
        from omb.entity e
        join omb.entity_view v on v.entity_id = e.id
+        left join omb.transfer_binding b on b.entity_id = e.id and b.assigned_at is null
+        left join omb.transfer_group g on g.id = b.group_id
       order by e.created_at asc, e.id asc`
   )).rows;
   const attributeRows = (await db.query(
-    `select entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_at,
+    `select entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_value is not null as has_cached_value, cached_at,
             stale_after_ms, last_error, is_required, confidence, source
        from omb.attribute
       order by entity_id asc, ordinal asc, name asc`
@@ -45880,11 +46638,21 @@ async function readExportCatalog(db) {
   const projectIndex = buildProjectIndex(identities, projectKeys, attributesByEntity, entities);
   return { identities, entities, attributesByEntity, projectIndex, entityIds: new Set(entities.map((entity) => entity.id)) };
 }
-function portableEntityOf(entity, attributes, projectIndex) {
-  const projectRef = entity.scope === "project" ? projectIndex.byIdentity.get(entity.project_key) : void 0;
+function portableEntityOf(entity, attributes, projectIndex, projectByRef) {
+  const pending = entity.waiting_project !== null;
+  const projectRef = pending ? projectIndex.byWaitingGroup.get(projectGroupId(safeSourceProject(entity.waiting_project))) : entity.scope === "project" ? projectIndex.byIdentity.get(entity.project_key) : void 0;
   const profileKey = staticString2(attributes, "profileKey");
   const isWorkspaceProfile = staticString2(attributes, "chainRole") === "profile" && staticString2(attributes, "profileOwner") === "workspace";
-  const profileRef = isWorkspaceProfile && profileKey !== void 0 ? projectIndex.byWorkspace.get(profileKey) ?? projectRef : void 0;
+  const profileRef = isWorkspaceProfile && profileKey !== void 0 ? pending ? projectRef : projectIndex.byWorkspace.get(profileKey) ?? projectRef : void 0;
+  const project = projectRef === void 0 ? void 0 : projectByRef.get(projectRef);
+  const profile = profileRef === void 0 ? void 0 : projectByRef.get(profileRef);
+  const portableAttributes = attributes.map((attribute) => {
+    if (attribute.name === "scope" && project !== void 0) {
+      return { ...attribute, value: { kind: "project", projectKey: project.projectId } };
+    }
+    if (attribute.name === "profileKey" && profile !== void 0) return { ...attribute, value: profile.workspaceId };
+    return attribute;
+  });
   return {
     id: entity.id,
     kind: entity.kind,
@@ -45913,7 +46681,7 @@ function portableEntityOf(entity, attributes, projectIndex) {
     scope: entity.scope,
     ...projectRef === void 0 ? {} : { projectRef },
     ...profileRef === void 0 ? {} : { profileRef },
-    attributes
+    attributes: portableAttributes
   };
 }
 async function readGraph(db, entityIds) {
@@ -46003,10 +46771,12 @@ async function readVectorsAndSchema(db, entityIds) {
 }
 async function exportPortableSnapshotFrom(db) {
   const catalog = await readExportCatalog(db);
+  const projectByRef = new Map(catalog.projectIndex.projects.map((project) => [project.ref, project]));
   const portableEntities = catalog.entities.map((entity) => portableEntityOf(
     entity,
     attributesOf(entity.id, catalog.attributesByEntity),
-    catalog.projectIndex
+    catalog.projectIndex,
+    projectByRef
   ));
   const graph = await readGraph(db, catalog.entityIds);
   const vectors = await readVectorsAndSchema(db, catalog.entityIds);
@@ -46028,17 +46798,7 @@ async function exportPortableSnapshot(db) {
 }
 
 // packages/v7/src/transfer/import.ts
-import { createHash as createHash11 } from "node:crypto";
-
-// packages/v7/src/transfer/errors.ts
-var TransferError = class extends Error {
-  code;
-  constructor(code, message) {
-    super(message);
-    this.name = "TransferError";
-    this.code = code;
-  }
-};
+import { createHash as createHash13 } from "node:crypto";
 
 // packages/v7/src/transfer/validation.ts
 function snapshotError(message) {
@@ -46208,11 +46968,23 @@ function assertRelations(root) {
     }
   }
 }
+function assertDepth(root) {
+  const stack = [{ value: root, depth: 0 }];
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop();
+    if (typeof value !== "object" || value === null) continue;
+    if (depth > 64) snapshotError("快照 JSON 嵌套超过 64 层");
+    for (const item of Object.values(value)) {
+      if (typeof item === "object" && item !== null) stack.push({ value: item, depth: depth + 1 });
+    }
+  }
+}
 function assertSnapshot(value) {
   const root = recordOf2(value, "snapshot");
   if (root["format"] !== PORTABLE_FORMAT || root["formatVersion"] !== PORTABLE_FORMAT_VERSION) {
     throw new TransferError("unsupported-format", `不支持快照格式：${String(root["format"])} v${String(root["formatVersion"])}`);
   }
+  assertDepth(root);
   textOf(root["createdAt"], "createdAt", 64);
   const migrations = listOf(root["schemaMigrations"], "schemaMigrations");
   if (!migrations.every((name) => typeof name === "string")) snapshotError("schemaMigrations 必须是字符串数组");
@@ -46228,6 +47000,114 @@ function assertSnapshot(value) {
   assertEntities(root["entities"]);
   listOf(root["chainMembers"], "chainMembers");
   assertRelations(root);
+}
+
+// packages/v7/src/transfer/ledger.ts
+import { createHash as createHash12 } from "node:crypto";
+function attributeShape(attributes, ignoreBinding) {
+  return [...attributes].filter((row) => row.name !== "id" && row.name !== "scope" && (!ignoreBinding || row.name !== "profileKey")).sort((a, b) => a.ordinal - b.ordinal || Buffer.compare(Buffer.from(a.name), Buffer.from(b.name))).map((row) => [row.name, row.ordinal, row.isRequired, row.valueKind, (row.valueKind === "dynamic" ? row.expr : row.value) ?? null]);
+}
+function canonicalJson3(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson3).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const record2 = value;
+    return `{${Object.keys(record2).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson3(record2[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+function normalizedSourceProject(entity, sources) {
+  if (entity.scope !== "project") return void 0;
+  const ref = entity.profileRef ?? entity.projectRef;
+  const project = ref === void 0 ? void 0 : sources.get(ref);
+  if (project !== void 0) return safeSourceProject(project);
+  const scope = entity.attributes.find((row) => row.name === "scope")?.value;
+  const key = typeof scope === "object" && scope !== null && !Array.isArray(scope) ? scope["projectKey"] : void 0;
+  return missingSourceProject(ref ?? (typeof key === "string" ? key.slice(0, 1024) : entity.id));
+}
+function bindingOf(entity, project, options) {
+  const groupId = project === void 0 ? void 0 : projectGroupId(project);
+  const sourceKey = createHash12("sha256").update(canonicalJson3([
+    entity.id,
+    entity.kind,
+    entity.createdAt,
+    entity.revision,
+    entity.lifecycle,
+    entity.archivedAt ?? null,
+    entity.supersededBy ?? null,
+    entity.versionOf ?? null,
+    groupId ?? "global",
+    attributeShape(entity.attributes, true)
+  ])).digest("hex");
+  return { ...options, sourceKey, ...project === void 0 ? {} : { groupId, project } };
+}
+async function findBindings(db, keys) {
+  const rows = (await db.query(
+    `select source_key, entity_id, workspace_id, assigned_at from omb.transfer_binding where source_key = any($1::text[])`,
+    [keys]
+  )).rows;
+  return new Map(rows.map((row) => [row.source_key, row]));
+}
+async function savedDestinations(db, groupIds) {
+  const rows = (await db.query(
+    `select g.id, g.requested_workspace_id from omb.transfer_group g
+      where g.id = any($1::text[]) and exists (select 1 from omb.transfer_binding b where b.group_id = g.id and b.assigned_at is null)`,
+    [[...new Set(groupIds)]]
+  )).rows;
+  return new Map(rows.map((row) => [row.id, row.requested_workspace_id]));
+}
+async function respectSavedDestinations(db, items, warnings) {
+  const pending = items.filter((item) => item.binding.waiting && item.binding.groupId !== void 0);
+  if (pending.length === 0) return;
+  const saved = await savedDestinations(db, pending.map((item) => item.binding.groupId));
+  const explained = /* @__PURE__ */ new Set();
+  for (const item of pending) {
+    const id = item.binding.groupId;
+    const destination = saved.get(id);
+    if (destination === void 0) continue;
+    const { requestedWorkspaceId, ...binding } = item.binding;
+    item.binding = { ...binding, ...destination === null ? {} : { requestedWorkspaceId: destination } };
+    if (requestedWorkspaceId !== (destination ?? void 0) && !explained.has(id)) {
+      explained.add(id);
+      warnings.push(`项目 ${binding.project?.rootHint ?? id} 保留等待区已有的分配方式；可在等待区修改剩余记录的目标`);
+    }
+  }
+}
+async function insertBindings(db, items) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const { binding } of items) {
+    if (binding.groupId !== void 0 && (!groups.has(binding.groupId) || binding.waiting && binding.requestedWorkspaceId !== void 0)) {
+      groups.set(binding.groupId, binding);
+    }
+  }
+  for (const [id, binding] of groups) {
+    await db.query(
+      `insert into omb.transfer_group (id, source_project, requested_workspace_id)
+       values ($1, $2::jsonb, $3)
+       on conflict (id) do update set requested_workspace_id = excluded.requested_workspace_id
+       where not exists (select 1 from omb.transfer_binding b where b.group_id = $1 and b.assigned_at is null)`,
+      [id, JSON.stringify(binding.project), binding.waiting ? binding.requestedWorkspaceId ?? null : null]
+    );
+  }
+  for (let index = 0; index < items.length; index += 400) {
+    const values = items.slice(index, index + 400).map(({ entityId, binding }) => ({
+      entity_id: entityId,
+      source_key: binding.sourceKey,
+      group_id: binding.groupId ?? null,
+      original_project_key: binding.originalProjectKey ?? null,
+      original_profile_key: binding.originalProfileKey ?? null,
+      workspace_id: binding.workspaceId ?? null,
+      waiting: binding.waiting
+    }));
+    await db.query(
+      `insert into omb.transfer_binding (entity_id, source_key, group_id, original_project_key, original_profile_key,
+                                         workspace_id, assigned_at)
+       select entity_id, source_key, group_id, original_project_key, original_profile_key, workspace_id,
+              case when waiting then null else now() end
+       from jsonb_to_recordset($1::jsonb) as rows(entity_id text, source_key text, group_id text,
+           original_project_key text, original_profile_key text, workspace_id text, waiting boolean)`,
+      [JSON.stringify(values)]
+    );
+  }
 }
 
 // packages/v7/src/transfer/insert.ts
@@ -46248,7 +47128,7 @@ function stateBoardStatus(attributes) {
   return status !== void 0 && STATE_BOARD_STATUSES.has(status) ? status : void 0;
 }
 function isStateBoardState(planned) {
-  if (planned.reused || planned.source.kind !== "state" || planned.scope.kind !== "project") return false;
+  if (planned.reused || planned.binding.waiting || planned.source.kind !== "state" || planned.scope.kind !== "project") return false;
   if (planned.source.archivedAt !== void 0 || planned.source.lifecycle !== "active" || !planned.source.isCurrent) return false;
   return stateBoardStatus(planned.source.attributes) !== void 0 && attributeString(planned.source.attributes, "title") !== void 0;
 }
@@ -46389,13 +47269,30 @@ async function insertEntityBatch(client, part, conflict2) {
   if (result.rows.length !== part.length) throw new TransferError("concurrent-conflict", conflict2);
 }
 async function insertEntities(client, plan) {
-  const regular = plan.entities.filter((entity) => !entity.reused && entity.source.kind !== "state_version");
-  for (const part of chunks(regular)) {
-    await insertEntityBatch(client, part, "目标库在导入计划生成后写入了同 ID 实体，已回滚");
+  const entities = plan.entities.filter((entity) => !entity.reused);
+  const pending = new Set(entities.map((entity) => entity.targetId));
+  const dependents = /* @__PURE__ */ new Map();
+  const incoming = /* @__PURE__ */ new Map();
+  for (const entity of entities) {
+    const refs = new Set([entity.source.supersededBy, entity.source.versionOf].filter((id) => id !== void 0 && pending.has(id)));
+    incoming.set(entity.targetId, refs.size);
+    for (const id of refs) {
+      const items = dependents.get(id);
+      if (items === void 0) dependents.set(id, [entity]);
+      else items.push(entity);
+    }
   }
-  const versions = plan.entities.filter((entity) => !entity.reused && entity.source.kind === "state_version");
-  for (const part of chunks(versions)) {
-    await insertEntityBatch(client, part, "目标库在导入计划生成后写入了同 ID 状态历史，已回滚");
+  const ordered = entities.filter((entity) => incoming.get(entity.targetId) === 0);
+  for (let index = 0; index < ordered.length; index += 1) {
+    for (const dependent of dependents.get(ordered[index]?.targetId ?? "") ?? []) {
+      const remaining = incoming.get(dependent.targetId) - 1;
+      incoming.set(dependent.targetId, remaining);
+      if (remaining === 0) ordered.push(dependent);
+    }
+  }
+  if (ordered.length !== entities.length) throw new TransferError("invalid-snapshot", "取代或状态历史关系存在循环");
+  for (const part of chunks(ordered)) {
+    await insertEntityBatch(client, part, "目标库在导入计划生成后写入了同 ID 实体，已回滚");
   }
 }
 async function insertAttributes2(client, plan) {
@@ -46606,6 +47503,107 @@ async function insertStateBoard(client, plan) {
   }
 }
 
+// packages/v7/src/transfer/recovery.ts
+function unchanged(entity, row) {
+  return row.kind === entity.kind && row.origin === entity.origin && Number(row.revision) === entity.revision && iso(row.created_at) === iso(entity.createdAt) && row.is_current === entity.isCurrent && row.lifecycle === entity.lifecycle && iso(row.archived_at) === iso(entity.archivedAt) && row.superseded_by === (entity.supersededBy ?? null) && row.version_of === (entity.versionOf ?? null) && canonicalJson3(attributeShape(entity.attributes, true)) === canonicalJson3(row.shape);
+}
+async function planRecovery(db, snapshot, target, sourceWorkspaceId, mapping, lock = false) {
+  const fallback = target.find((row) => row.workspaceId === sourceWorkspaceId);
+  if (fallback === void 0) throw new TransferError("invalid-mapping", "恢复用的旧落点不在当前目标工作区中");
+  const projects = new Map(snapshot.projects.map((project) => [project.ref, project]));
+  const resolved = resolveProjects(snapshot.projects, target.filter((row) => row.workspaceId !== sourceWorkspaceId), mapping);
+  const candidateSources = /* @__PURE__ */ new Map();
+  for (const entity of snapshot.entities) {
+    const source = normalizedSourceProject(entity, projects);
+    if (source === void 0 || !projects.has(source.ref) || matchProject(source, [fallback]) !== void 0) continue;
+    const explicit = mapping !== void 0 && Object.hasOwn(mapping, source.ref) ? mapping[source.ref] : void 0;
+    if (explicit === sourceWorkspaceId) continue;
+    candidateSources.set(entity.id, {
+      entity,
+      binding: bindingOf(entity, source, {
+        waiting: true,
+        originalProjectKey: fallback.projectId,
+        ...typeof explicit === "string" ? { requestedWorkspaceId: explicit } : {}
+      })
+    });
+  }
+  const ids = [...candidateSources.keys()].sort();
+  const candidates = [];
+  for (let index = 0; index < ids.length; index += 400) {
+    const rows = (await db.query(
+      `select e.*, v.attrs->>'profileKey' as existing_profile_key,
+              coalesce((select jsonb_agg(jsonb_build_array(a.name, a.ordinal, a.is_required, a.value_kind,
+                          case when a.value_kind = 'dynamic' then a.expr else a.value end)
+                         order by a.ordinal, a.name collate "C")
+                         from omb.attribute a where a.entity_id = e.id and a.name not in ('id','scope','profileKey')),
+                       '[]'::jsonb) as shape
+         from omb.entity e join omb.available_entity_view v on v.entity_id = e.id
+        where e.id = any($1::text[]) and v.scope = 'project' and v.project_key = $2
+          and not exists (select 1 from omb.transfer_binding b where b.entity_id = e.id)
+        order by e.id ${lock ? "for update of e" : ""}`,
+      [ids.slice(index, index + 400), fallback.projectId]
+    )).rows;
+    for (const row of rows) {
+      const source = candidateSources.get(row.id);
+      if (source === void 0 || !unchanged(source.entity, row)) continue;
+      const profile = row.kind === "chain" && attributeString(source.entity.attributes, "chainRole") === "profile" && attributeString(source.entity.attributes, "profileOwner") === "workspace";
+      candidates.push({ row, profile, binding: {
+        ...source.binding,
+        ...profile && row.existing_profile_key !== null ? { originalProfileKey: row.existing_profile_key } : {}
+      } });
+    }
+  }
+  const unverified = ids.length - candidates.length;
+  const warnings = [...resolved.warnings];
+  await respectSavedDestinations(db, candidates, warnings);
+  if (unverified > 0) warnings.push(`${unverified} 条在旧落点缺失、已修改或已迁移的记录保持原样`);
+  return {
+    sourceWorkspaceId,
+    candidates,
+    projects: resolved.previews,
+    warnings,
+    counts: {
+      entities: 0,
+      attributes: 0,
+      links: 0,
+      chainMembers: 0,
+      evidence: 0,
+      embeddings: 0,
+      views: 0,
+      stateBoard: 0,
+      reusedEntities: 0,
+      remappedEntities: 0,
+      skippedEntities: unverified,
+      skippedLinks: 0,
+      skippedEvidence: 0,
+      queuedEntities: candidates.length,
+      recoveredEntities: candidates.length
+    }
+  };
+}
+async function applyRecovery(client, plan) {
+  if (plan.candidates.length === 0) return;
+  for (const { row } of plan.candidates) await invalidateDependencies(client, row.id, "patch");
+  await insertBindings(client, plan.candidates.map(({ row, binding }) => ({ entityId: row.id, binding })));
+  for (const { row, binding, profile } of plan.candidates) {
+    if (binding.groupId === void 0) throw new TransferError("invalid-snapshot", "恢复记录没有来源项目");
+    await rebindEntity(client, row, { kind: "project", projectKey: pendingProjectKey(binding.groupId) }, {
+      waiting: true,
+      recoverLegacy: true,
+      ...profile ? { profileKey: pendingProjectKey(row.id) } : {}
+    });
+  }
+  await insertAudit(client, {
+    actor: "user:owner",
+    actorKind: "user",
+    source: "web:transfer",
+    action: "transfer-recovered",
+    targetIds: plan.candidates.map((candidate) => candidate.row.id),
+    before: { workspaceId: plan.sourceWorkspaceId },
+    after: { waiting: plan.candidates.length }
+  });
+}
+
 // packages/v7/src/transfer/import.ts
 var ID_KIND = {
   memory: "memory",
@@ -46618,18 +47616,6 @@ function chunks2(items, size = INSERT_CHUNK2) {
   const result = [];
   for (let index = 0; index < items.length; index += size) result.push(items.slice(index, index + size));
   return result;
-}
-function hintOf2(value) {
-  const text2 = value.trim().replace(/[\\/]+$/u, "");
-  return (text2.split(/[\\/]/u).filter(Boolean).at(-1) ?? "project").replace(/\.git$/iu, "").slice(0, 80) || "project";
-}
-function normalizedSegments(value) {
-  return value.trim().replace(/\\/gu, "/").replace(/\/+/gu, "/").replace(/\/$/u, "").replace(/\.git$/iu, "").toLowerCase().split("/").filter(Boolean);
-}
-function pathSuffixHash2(value) {
-  const segments = normalizedSegments(value);
-  if (segments.length === 0) return void 0;
-  return createHash11("sha256").update(segments.slice(-2).join("/")).digest("hex").slice(0, 16);
 }
 async function assertSchema(db, snapshot) {
   const rows = (await db.query(
@@ -46645,153 +47631,44 @@ async function assertSchema(db, snapshot) {
   }
   return rows.map((row) => row.name);
 }
-async function targetProjects(db) {
-  const rows = (await db.query(
-    `select workspace_id, project_id, repository_id, branch_id, project_root, legacy_keys, last_seen_at
-       from omb.project_identity
-      order by last_seen_at desc, workspace_id asc
-      limit 5000`
-  )).rows;
-  return rows.map((row) => ({
-    workspaceId: row.workspace_id,
-    projectId: row.project_id,
-    ...row.repository_id === null ? {} : { repositoryId: row.repository_id },
-    ...row.branch_id === null ? {} : { branchId: row.branch_id },
-    rootHint: hintOf2(row.project_root),
-    legacyKeys: row.legacy_keys,
-    ...pathSuffixHash2(row.project_root) === void 0 ? {} : { pathSuffixHash: pathSuffixHash2(row.project_root) },
-    ...iso(row.last_seen_at) === void 0 ? {} : { lastSeenAt: iso(row.last_seen_at) }
-  }));
-}
-function autoMatch(project, target) {
-  if (project.identityKind !== "legacy-path" && project.identityKind !== "orphan") {
-    const sameProject = target.filter((row) => row.projectId === project.projectId);
-    if (sameProject.length > 0) return sameProject[0];
-  }
-  if (project.repositoryId !== void 0) {
-    const sameRepo = target.filter((row) => row.repositoryId === project.repositoryId);
-    if (sameRepo.length > 0) return sameRepo[0];
-  }
-  if (project.pathSuffixHash !== void 0) {
-    const sameSuffix = target.filter((row) => row.pathSuffixHash === project.pathSuffixHash);
-    if (sameSuffix.length > 0) {
-      const sameRoot = sameSuffix.filter((row) => row.rootHint.toLowerCase() === project.rootHint.toLowerCase());
-      return sameRoot.length === 1 ? sameRoot[0] : sameSuffix[0];
-    }
-  }
-  if (project.legacyKeys !== void 0 && project.legacyKeys.length > 0) {
-    const keys = new Set(project.legacyKeys);
-    const sameLegacy = target.filter((row) => (row.legacyKeys ?? []).some((key) => keys.has(key)));
-    if (sameLegacy.length === 1) return sameLegacy[0];
-  }
-  const sameHint = target.filter((row) => row.rootHint.toLowerCase() === project.rootHint.toLowerCase());
-  return sameHint.length === 1 ? sameHint[0] : void 0;
-}
-function resolveProjects(projects, target, mapping) {
-  const map2 = /* @__PURE__ */ new Map();
-  const previews = [];
-  const warnings = [];
-  for (const project of projects) {
-    const explicit = mapping?.[project.ref];
-    let matched;
-    if (explicit === null) {
-      matched = void 0;
-    } else if (typeof explicit === "string") {
-      matched = target.find((row) => row.workspaceId === explicit);
-      if (matched === void 0) warnings.push(`项目 ${project.ref} 指定的目标工作区不存在：${explicit}`);
-    } else {
-      matched = autoMatch(project, target);
-    }
-    if (matched !== void 0) map2.set(project.ref, matched);
-    previews.push({
-      ref: project.ref,
-      projectId: project.projectId,
-      ...project.repositoryId === void 0 ? {} : { repositoryId: project.repositoryId },
-      rootHint: project.rootHint,
-      sourceWorkspaceId: project.workspaceId,
-      ...matched === void 0 ? {} : { matchedWorkspaceId: matched.workspaceId }
-    });
-  }
-  return { map: map2, previews, warnings };
-}
 function rewriteAttributes(entity, targetId, scope, profileKey) {
   const scopeValue = scope.kind === "global" ? { kind: "global" } : { kind: "project", projectKey: scope.projectKey };
-  return entity.attributes.map((attribute) => {
-    if (attribute.name === "id") return { ...attribute, value: targetId };
-    if (attribute.name === "scope") return { ...attribute, value: scopeValue };
-    if (attribute.name === "profileKey" && profileKey !== void 0) return { ...attribute, value: profileKey };
-    return attribute;
+  const bindings = /* @__PURE__ */ new Map([["id", targetId], ["scope", scopeValue]]);
+  if (profileKey !== void 0) bindings.set("profileKey", profileKey);
+  const fields = entity.attributes.map((attribute) => {
+    const value = bindings.get(attribute.name);
+    if (value === void 0) return attribute;
+    bindings.delete(attribute.name);
+    const {
+      expr: _expr,
+      cachedAt: _cachedAt,
+      cachedValue: _cachedValue,
+      staleAfterMs: _staleAfterMs,
+      lastError: _lastError,
+      ...base
+    } = attribute;
+    return { ...base, valueKind: "static", value };
   });
-}
-var DYNAMIC_REF_KEYS = ["entityId"];
-function dynamicRefIds(value, out) {
-  if (Array.isArray(value)) {
-    for (const item of value) dynamicRefIds(item, out);
-    return;
+  for (const [name, value] of bindings) {
+    const ordinal = fields.length === 0 ? 0 : Math.max(...fields.map((field) => field.ordinal)) + 1;
+    fields.push({ name, value, ordinal, valueKind: "static", isRequired: name !== "profileKey", source: entity.origin });
   }
-  if (typeof value !== "object" || value === null) return;
-  const record2 = value;
-  for (const key of DYNAMIC_REF_KEYS) {
-    if (typeof record2[key] === "string") out.add(record2[key]);
-  }
-  const refs = record2["refs"];
-  if (Array.isArray(refs)) {
-    for (const ref of refs) {
-      if (typeof ref === "object" && ref !== null && typeof ref["entityId"] === "string") {
-        out.add(ref["entityId"]);
-      }
-    }
-  }
-  const input2 = record2["input"];
-  if (typeof input2 === "object" && input2 !== null && typeof input2["entityId"] === "string") {
-    out.add(input2["entityId"]);
-  }
-}
-function rewriteDynamicSpec(value, idMap) {
-  if (Array.isArray(value)) return value.map((item) => rewriteDynamicSpec(item, idMap));
-  if (typeof value !== "object" || value === null) return value;
-  const record2 = { ...value };
-  if (typeof record2["entityId"] === "string") record2["entityId"] = idMap.get(record2["entityId"]) ?? record2["entityId"];
-  if (Array.isArray(record2["refs"])) {
-    record2["refs"] = record2["refs"].map((ref) => {
-      if (typeof ref !== "object" || ref === null) return ref;
-      const item = { ...ref };
-      if (typeof item["entityId"] === "string") item["entityId"] = idMap.get(item["entityId"]) ?? item["entityId"];
-      return item;
-    });
-  }
-  if (typeof record2["input"] === "object" && record2["input"] !== null) {
-    const input2 = { ...record2["input"] };
-    if (typeof input2["entityId"] === "string") input2["entityId"] = idMap.get(input2["entityId"]) ?? input2["entityId"];
-    record2["input"] = input2;
-  }
-  if (record2["kind"] === "code" && typeof record2["source"] === "string") {
-    let source = record2["source"];
-    for (const [from, to] of idMap) {
-      if (from === to) continue;
-      source = source.split(JSON.stringify(from)).join(JSON.stringify(to));
-      source = source.split(`'${from}'`).join(`'${to}'`);
-    }
-    record2["source"] = source;
-  }
-  return record2;
-}
-function dynamicRefsNeedRemap(planned, entityMap) {
-  const ids = /* @__PURE__ */ new Set();
-  for (const attribute of planned.baseAttributes) {
-    if (attribute.valueKind === "dynamic") dynamicRefIds(attribute.expr, ids);
-  }
-  for (const id of ids) {
-    const target = entityMap.get(id);
-    if (target !== void 0 && target.targetId !== id) return true;
-  }
-  return false;
+  return fields;
 }
 async function existingEntities(db, ids) {
   const map2 = /* @__PURE__ */ new Map();
   for (const part of chunks2(ids)) {
     const rows = (await db.query(
-      "select e.id, e.kind, e.content_key, e.is_current, e.lifecycle, e.archived_at, v.title, v.status, v.event_time, v.attrs from omb.entity e join omb.entity_view v on v.entity_id = e.id where e.id = any($1::text[])",
+      `select e.id, e.kind, e.is_current, e.lifecycle, e.archived_at, v.scope, v.project_key,
+              e.superseded_by, e.version_of, b.group_id as waiting_group_id, coalesce((
+                select jsonb_agg(jsonb_build_array(a.name, a.ordinal, a.is_required, a.value_kind,
+                    case when a.value_kind = 'dynamic' then a.expr else a.value end)
+                    order by a.ordinal, a.name collate "C")
+                  from omb.attribute a where a.entity_id = e.id and a.name not in ('id', 'scope')
+              ), '[]'::jsonb) as shape
+         from omb.entity e join omb.entity_view v on v.entity_id = e.id
+         left join omb.transfer_binding b on b.entity_id = e.id and b.assigned_at is null
+         where e.id = any($1::text[])`,
       [part]
     )).rows;
     for (const row of rows) map2.set(row.id, row);
@@ -46817,7 +47694,7 @@ async function existingEvidenceKeys(db, entityIds) {
         where entity_id = any($1::text[])`,
       [part]
     )).rows;
-    for (const row of rows) set2.add(`${row.entity_id}|${row.source_type}|${row.source_id}|${row.content_hash}`);
+    for (const row of rows) set2.add(`${row.entity_id}|${row.source_type}|${row.source_id}`);
   }
   return set2;
 }
@@ -46832,167 +47709,122 @@ async function existingEmbeddingIds(db, entityIds) {
   }
   return set2;
 }
-function canonicalJson3(value) {
-  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson3(item)).join(",")}]`;
-  if (typeof value === "object" && value !== null) {
-    return `{${Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson3(item)}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
+function sameExisting(entity, scope, attributes, current) {
+  return current.kind === entity.kind && current.scope === scope.kind && current.project_key === (scope.kind === "project" ? scope.projectKey : "") && current.is_current === entity.isCurrent && current.lifecycle === entity.lifecycle && iso(current.archived_at) === iso(entity.archivedAt) && current.superseded_by === (entity.supersededBy ?? null) && current.version_of === (entity.versionOf ?? null) && canonicalJson3(attributeShape(attributes, false)) === canonicalJson3(current.shape);
 }
-function sameNonMemoryContent(entity, current) {
-  if (current.is_current !== entity.isCurrent || current.lifecycle !== entity.lifecycle) return false;
-  if (iso(current.archived_at) !== entity.archivedAt) return false;
-  const source = {};
-  for (const attribute of entity.attributes) {
-    if (attribute.isRequired || attribute.name === "id" || attribute.name === "scope") continue;
-    const value = attribute.valueKind === "static" ? attribute.value : attribute.cachedValue;
-    if (value !== void 0) source[attribute.name] = value;
-  }
-  const target = {};
-  for (const [key, value] of Object.entries(current.attrs)) {
-    if (key === "id" || key === "scope") continue;
-    target[key] = value;
-  }
-  if (canonicalJson3(source) !== canonicalJson3(target)) return false;
-  const sourceTitle = attributeString(entity.attributes, "title") ?? null;
-  if (sourceTitle !== current.title) return false;
-  const sourceStatus = attributeString(entity.attributes, "status") ?? null;
-  if (sourceStatus !== current.status) return false;
-  const sourceTime = attributeString(entity.attributes, "time");
-  const targetTime = iso(current.event_time);
-  if (sourceTime === void 0 ? targetTime !== void 0 : Date.parse(sourceTime) !== Date.parse(targetTime ?? "")) return false;
-  return true;
+function profileIdentity(entity, profileKey) {
+  if (entity.kind !== "chain" || attributeString(entity.attributes, "chainRole") !== "profile") return void 0;
+  const owner = attributeString(entity.attributes, "profileOwner");
+  const key = profileKey ?? attributeString(entity.attributes, "profileKey");
+  return owner === void 0 || key === void 0 ? void 0 : `${owner}|${key}`;
 }
-function planEntities(snapshot, resolved, existing, warnings) {
-  const entityMap = /* @__PURE__ */ new Map();
-  for (const entity of snapshot.entities) {
-    const project = entity.projectRef === void 0 ? void 0 : resolved.map.get(entity.projectRef);
-    if (entity.scope === "project" && project === void 0) continue;
-    const scope = entity.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: project?.projectId };
-    const profile = entity.profileRef === void 0 ? void 0 : resolved.map.get(entity.profileRef);
-    let profileKey;
-    if (entity.kind === "chain" && entity.profileRef !== void 0) {
-      if (profile === void 0) {
-        warnings.push(`画像链 ${entity.id} 的绑定工作区未匹配，已跳过`);
-        continue;
-      }
-      profileKey = profile.workspaceId;
-    }
-    const current = existing.get(entity.id);
-    const baseAttributes = rewriteAttributes(entity, entity.id, scope, profileKey);
-    const baseKey = entity.kind === "memory" ? contentHashOf({
-      id: entity.id,
-      kind: "memory",
-      scope,
-      origin: entity.origin,
-      pinned: entity.pinned,
-      attributes: baseAttributes.map(toAttribute)
-    }) : entity.contentKey ?? null;
-    const sameContent = current !== void 0 && current.kind === entity.kind && (entity.kind === "memory" ? current.content_key === baseKey : sameNonMemoryContent({ ...entity, attributes: baseAttributes }, current));
-    const reused = sameContent;
-    const remapped = current !== void 0 && !sameContent;
-    const targetId = remapped ? newId(ID_KIND[entity.kind]) : entity.id;
-    if (remapped) warnings.push(`实体 ${entity.id} 与目标库同 ID 内容不同，已导入为新副本`);
-    entityMap.set(entity.id, {
-      source: entity,
-      targetId,
-      reused,
-      remapped,
-      scope,
-      attributes: reused ? [] : baseAttributes,
-      baseAttributes,
-      ...profileKey === void 0 ? {} : { profileKey }
+function quarantine(planned) {
+  const groupId = planned.binding.groupId;
+  if (groupId === void 0) throw new TransferError("profile-conflict", "目标库已有不同的用户画像链；导入未写入任何实体");
+  const { workspaceId: _workspace, ...binding } = planned.binding;
+  planned.binding = { ...binding, waiting: true };
+  planned.scope = { kind: "project", projectKey: pendingProjectKey(groupId) };
+  if (attributeString(planned.source.attributes, "profileOwner") === "workspace") {
+    planned.profileKey = pendingProjectKey(planned.targetId);
+  }
+}
+async function planEntities(db, snapshot, resolved, existing, bindingIds, mapping, warnings) {
+  const sources = new Map(snapshot.projects.map((project) => [project.ref, project]));
+  const entries = snapshot.entities.map((entity) => {
+    const source = normalizedSourceProject(entity, sources);
+    const project = source === void 0 ? void 0 : resolved.map.get(source.ref);
+    const explicit = source !== void 0 && mapping !== void 0 && Object.hasOwn(mapping, source.ref) ? mapping[source.ref] : void 0;
+    const binding = bindingOf(entity, source, {
+      waiting: source !== void 0 && project === void 0,
+      ...project === void 0 ? {} : { workspaceId: project.workspaceId },
+      ...typeof explicit === "string" ? { requestedWorkspaceId: explicit } : {}
     });
+    return { entity, binding, project };
+  });
+  const bindings = await findBindings(db, entries.map((entry) => entry.binding.sourceKey));
+  const occupiedIds = /* @__PURE__ */ new Set([...existing.keys(), ...Array.from(bindings.values(), (binding) => binding.entity_id)]);
+  const entityMap = /* @__PURE__ */ new Map();
+  for (const { entity, binding, project } of entries) {
+    const known = bindings.get(binding.sourceKey);
+    const current = existing.get(entity.id);
+    const scope = entity.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: project?.projectId ?? pendingProjectKey(binding.groupId) };
+    const isWorkspaceProfile = attributeString(entity.attributes, "profileOwner") === "workspace" && attributeString(entity.attributes, "chainRole") === "profile";
+    const profileKey = isWorkspaceProfile ? project?.workspaceId : void 0;
+    const planned = {
+      source: entity,
+      targetId: known?.entity_id ?? entity.id,
+      reused: known !== void 0,
+      remapped: false,
+      scope,
+      binding,
+      knownBinding: known !== void 0,
+      attributes: [],
+      baseAttributes: entity.attributes,
+      ...profileKey === void 0 ? {} : { profileKey },
+      ...typeof known?.workspace_id === "string" ? { assignedWorkspaceId: known.workspace_id } : {}
+    };
+    if (known !== void 0) {
+      entityMap.set(entity.id, planned);
+      continue;
+    }
+    if (binding.waiting) quarantine(planned);
+    const rebound = rewriteAttributes(entity, entity.id, planned.scope, planned.profileKey);
+    planned.reused = current !== void 0 && current.waiting_group_id === (binding.waiting ? binding.groupId : null) && sameExisting(entity, planned.scope, rebound, current);
+    if (!planned.reused && occupiedIds.has(entity.id)) remap(planned, warnings);
+    const profile = profileIdentity(entity, planned.profileKey);
+    if (profile !== void 0 && entity.isCurrent && entity.archivedAt === void 0 && !planned.binding.waiting) {
+      const occupied = bindingIds.get(profile);
+      if (occupied !== void 0 && occupied !== planned.targetId) {
+        quarantine(planned);
+        warnings.push(`画像链 ${entity.id} 的目标已有绑定，已保留在等待区`);
+      } else bindingIds.set(profile, planned.targetId);
+    }
+    entityMap.set(entity.id, planned);
   }
   return entityMap;
 }
-function dropConflictingProfiles(entityMap, bindingIds, warnings) {
-  let changed = false;
-  for (const [sourceId, planned] of [...entityMap.entries()]) {
-    if (planned.reused || planned.source.kind !== "chain") continue;
-    const owner = attributeString(planned.source.attributes, "profileOwner");
-    const key = attributeString(planned.source.attributes, "profileKey");
-    if (owner === void 0 || key === void 0) continue;
-    const existingId = bindingIds.get(`${owner}|${key}`);
-    if (existingId !== void 0 && existingId !== planned.targetId) {
-      entityMap.delete(sourceId);
-      warnings.push(`目标库已有 ${owner}/${key} 画像链，跳过 ${sourceId}`);
-      changed = true;
-    }
-  }
-  return changed;
+function remap(planned, warnings) {
+  planned.targetId = newId(ID_KIND[planned.source.kind]);
+  planned.reused = false;
+  planned.remapped = true;
+  if (planned.binding.waiting) quarantine(planned);
+  warnings.push(`实体 ${planned.source.id} 的 ID 或引用与目标库不同，已保留为新副本`);
 }
-function resolveLifecycleRefs(entityMap, existing, warnings) {
-  let changed = false;
-  const byTarget = new Map([...entityMap.values()].map((planned) => [planned.targetId, planned]));
-  const liveTargets = new Set(byTarget.keys());
-  const resolveRef2 = (ref) => {
-    const direct = entityMap.get(ref)?.targetId;
-    if (direct !== void 0) return direct;
-    const target = byTarget.get(ref);
-    if (target !== void 0 && liveTargets.has(target.targetId)) return target.targetId;
-    return existing.has(ref) ? ref : void 0;
-  };
-  for (const [sourceId, planned] of [...entityMap.entries()]) {
-    const source = planned.source;
-    if (source.supersededBy !== void 0) {
-      const targetSuperseded = resolveRef2(source.supersededBy);
-      if (targetSuperseded === void 0) {
-        entityMap.delete(sourceId);
-        liveTargets.delete(planned.targetId);
-        warnings.push(`取代关系目标缺失，跳过 ${sourceId}`);
-        changed = true;
-        continue;
-      }
-      if (targetSuperseded !== source.supersededBy) {
-        planned.source = { ...source, supersededBy: targetSuperseded };
-        changed = true;
+function propagateRemaps(entityMap, warnings, bindingIds) {
+  const consumers = /* @__PURE__ */ new Map();
+  for (const [id, planned] of entityMap) {
+    for (const target of [planned.source.supersededBy, planned.source.versionOf]) {
+      if (target !== void 0 && !entityMap.has(target)) {
+        throw new TransferError("invalid-snapshot", `实体 ${id} 缺少取代或状态历史的关联实体`);
       }
     }
-    const current = planned.source;
-    if (current.versionOf !== void 0) {
-      const targetParent = resolveRef2(current.versionOf);
-      if (targetParent === void 0) {
-        entityMap.delete(sourceId);
-        liveTargets.delete(planned.targetId);
-        warnings.push(`状态历史父实体缺失，跳过 ${sourceId}`);
-        changed = true;
-        continue;
+    if (!planned.reused || planned.knownBinding) continue;
+    const refs = [planned.source.supersededBy, planned.source.versionOf];
+    for (const attr of planned.baseAttributes) {
+      if (attr.name === "group" && Array.isArray(attr.value)) {
+        refs.push(...attr.value.filter((value) => typeof value === "string"));
       }
-      if (targetParent !== current.versionOf) {
-        planned.source = { ...current, versionOf: targetParent };
-        changed = true;
+      refs.push(...portableDynamicRefIds(attr));
+    }
+    for (const ref of refs) {
+      if (ref === void 0) continue;
+      let items = consumers.get(ref);
+      if (items === void 0) {
+        items = /* @__PURE__ */ new Set();
+        consumers.set(ref, items);
       }
+      items.add(planned);
     }
   }
-  return changed;
-}
-function remapReusedGroups(entityMap) {
-  let changed = false;
-  for (const planned of entityMap.values()) {
-    if (!planned.reused) continue;
-    const needsGroupRemap = planned.baseAttributes.some(
-      (attribute) => attribute.name === "group" && Array.isArray(attribute.value) && attribute.value.some((member) => {
-        if (typeof member !== "string") return true;
-        const target = entityMap.get(member);
-        return target === void 0 || target.targetId !== member || !target.reused;
-      })
-    );
-    if (!needsGroupRemap && !dynamicRefsNeedRemap(planned, entityMap)) continue;
-    planned.reused = false;
-    planned.remapped = true;
-    planned.targetId = newId(ID_KIND[planned.source.kind]);
-    planned.attributes = planned.baseAttributes;
-    changed = true;
-  }
-  return changed;
-}
-function normalizePlan(entityMap, existing, bindingIds, warnings) {
-  for (let pass = 0; pass < Math.min(entityMap.size + 2, 16); pass += 1) {
-    const groupChanged = remapReusedGroups(entityMap);
-    const profileChanged = dropConflictingProfiles(entityMap, bindingIds, warnings);
-    const lifecycleChanged = resolveLifecycleRefs(entityMap, existing, warnings);
-    if (!groupChanged && !profileChanged && !lifecycleChanged) break;
+  const queue = [...entityMap.values()].filter((entity) => entity.targetId !== entity.source.id);
+  for (let index = 0; index < queue.length; index += 1) {
+    for (const dependent of consumers.get(queue[index]?.source.id ?? "") ?? []) {
+      if (!dependent.reused) continue;
+      remap(dependent, warnings);
+      const profile = profileIdentity(dependent.source, dependent.profileKey);
+      if (profile !== void 0 && dependent.source.isCurrent && dependent.source.archivedAt === void 0 && bindingIds.has(profile) && !dependent.binding.waiting) quarantine(dependent);
+      queue.push(dependent);
+    }
   }
 }
 function rewritePlannedEntities(entityMap) {
@@ -47000,17 +47832,14 @@ function rewritePlannedEntities(entityMap) {
   for (const planned of entityMap.values()) {
     if (planned.reused) continue;
     const rewritten = planned.baseAttributes.map((attribute) => {
-      let next = attribute;
       if (attribute.name === "group" && Array.isArray(attribute.value)) {
-        const members2 = attribute.value.map((member) => typeof member === "string" ? idMap.get(member) : void 0).filter((member) => member !== void 0);
-        next = { ...next, value: members2 };
+        return { ...attribute, value: attribute.value.map((member) => typeof member === "string" ? idMap.get(member) ?? member : member) };
       }
-      if (next.valueKind === "dynamic" && next.expr !== void 0) {
-        next = { ...next, expr: rewriteDynamicSpec(next.expr, idMap) };
-      }
-      return next;
+      return normalizePortableDynamic(attribute, idMap);
     });
     const targetAttributes = rewriteAttributes({ ...planned.source, attributes: rewritten }, planned.targetId, planned.scope, planned.profileKey);
+    const supersededBy = planned.source.supersededBy === void 0 ? void 0 : idMap.get(planned.source.supersededBy);
+    const versionOf = planned.source.versionOf === void 0 ? void 0 : idMap.get(planned.source.versionOf);
     const contentKey = planned.source.kind === "memory" ? contentHashOf({
       id: planned.targetId,
       kind: "memory",
@@ -47020,7 +47849,13 @@ function rewritePlannedEntities(entityMap) {
       attributes: targetAttributes.map(toAttribute)
     }) : planned.source.contentKey;
     planned.attributes = targetAttributes;
-    planned.source = { ...planned.source, attributes: targetAttributes, ...contentKey === null ? {} : { contentKey } };
+    planned.source = {
+      ...planned.source,
+      attributes: targetAttributes,
+      ...contentKey === null ? {} : { contentKey },
+      ...supersededBy === void 0 ? {} : { supersededBy },
+      ...versionOf === void 0 ? {} : { versionOf }
+    };
   }
 }
 function planLinks(snapshot, entityTarget, existingLinks) {
@@ -47064,7 +47899,7 @@ async function planEvidence(db, snapshot, entityMap, entityTarget) {
     }
     const sourceId = `portable:${item.sourceKeyHash}`;
     const contentHash = byTarget.get(entityId)?.source.contentKey ?? item.contentHash;
-    const key = `${entityId}|tool|${sourceId}|${contentHash}`;
+    const key = `${entityId}|tool|${sourceId}`;
     if (existingKeys.has(key) || seen.has(key)) {
       skipped3 += 1;
       continue;
@@ -47077,7 +47912,7 @@ async function planEvidence(db, snapshot, entityMap, entityTarget) {
         sourceType: "tool",
         contentHash,
         verificationStatus: "unverified",
-        subjectKeyHash: createHash11("sha256").update(`portable\0${entityId}`).digest("hex").slice(0, 24)
+        subjectKeyHash: createHash13("sha256").update(`portable\0${entityId}`).digest("hex").slice(0, 24)
       },
       targetId: newId("evidence")
     });
@@ -47091,17 +47926,41 @@ async function planEmbeddings(db, snapshot, entityMap, entityTarget) {
   for (const item of snapshot.embeddings) {
     const entityId = entityTarget.get(item.entityId);
     if (entityId === void 0 || existing.has(entityId)) continue;
+    const planned = entityMap.get(item.entityId);
+    if (planned === void 0 || planned.baseAttributes.some((attr) => attr.valueKind === "dynamic" || typeof attr.value === "object" && attr.value !== null && Object.hasOwn(attr.value, "$dynamic"))) continue;
     embeddings.push({ source: { ...item, entityId }, entityId });
   }
   return embeddings;
 }
-function planDependencies(snapshot, entityTarget) {
+function planDependencies(snapshot, entityTarget, entities) {
   const dependencies = [];
+  const entityIds = new Set(entityTarget.values());
   for (const item of snapshot.dependencies) {
+    if (item.origin !== "link" && item.origin !== "nest") continue;
     const sourceEntityId = entityTarget.get(item.sourceEntityId);
     const targetEntityId = entityTarget.get(item.targetEntityId);
     if (sourceEntityId === void 0 || targetEntityId === void 0) continue;
     dependencies.push({ source: { ...item, sourceEntityId, targetEntityId }, sourceEntityId, targetEntityId });
+  }
+  for (const planned of entities) {
+    if (planned.reused || planned.source.archivedAt !== void 0 || planned.source.kind === "state_version") continue;
+    for (const ref of deriveReferences(planned.attributes.map(toAttribute))) {
+      if (!entityIds.has(ref.targetEntityId)) continue;
+      dependencies.push({
+        sourceEntityId: planned.targetId,
+        targetEntityId: ref.targetEntityId,
+        source: {
+          sourceEntityId: planned.targetId,
+          sourceAttrName: ref.sourceAttrName,
+          sourceOrdinal: ref.sourceOrdinal,
+          targetEntityId: ref.targetEntityId,
+          targetAttrName: ref.targetAttrName ?? "",
+          origin: "reference",
+          relation: "",
+          createdAt: planned.source.updatedAt
+        }
+      });
+    }
   }
   return dependencies;
 }
@@ -47121,24 +47980,26 @@ function buildCounts(input2) {
     remappedEntities: finalEntities.filter((entity) => entity.remapped).length,
     skippedEntities: input2.snapshot.entities.length - finalEntities.length,
     skippedLinks: input2.skippedLinks,
-    skippedEvidence: input2.skippedEvidence
+    skippedEvidence: input2.skippedEvidence,
+    queuedEntities: newEntities.filter((entity) => entity.binding.waiting).length,
+    recoveredEntities: 0
   };
 }
 async function buildPlan(db, snapshot, mapping, target) {
-  assertSnapshot(snapshot);
   const warnings = [];
   const resolved = resolveProjects(snapshot.projects, target, mapping);
   warnings.push(...resolved.warnings);
   const existing = await existingEntities(db, snapshot.entities.map((entity) => entity.id));
-  const entityMap = planEntities(snapshot, resolved, existing, warnings);
   const profileBindings = (await db.query(
     `select entity_id, attrs->>'profileOwner' as owner, attrs->>'profileKey' as key
        from omb.entity_view
-      where kind='chain' and archived_at is null and is_current and lifecycle='active'
+      where kind='chain' and archived_at is null and is_current
         and attrs->>'chainRole'='profile'`
   )).rows;
   const bindingIds = new Map(profileBindings.map((row) => [`${row.owner}|${row.key}`, row.entity_id]));
-  normalizePlan(entityMap, existing, bindingIds, warnings);
+  const entityMap = await planEntities(db, snapshot, resolved, existing, bindingIds, mapping, warnings);
+  propagateRemaps(entityMap, warnings, bindingIds);
+  await respectSavedDestinations(db, [...entityMap.values()].filter((item) => !item.reused), warnings);
   rewritePlannedEntities(entityMap);
   const entityTarget = new Map([...entityMap.entries()].map(([sourceId, planned]) => [sourceId, planned.targetId]));
   const existingLinks = await existingLinkIds(db, snapshot.links.map((link) => link.id));
@@ -47146,7 +48007,7 @@ async function buildPlan(db, snapshot, mapping, target) {
   const chainMembers = planChainMembers(snapshot, entityTarget);
   const plannedEvidence = await planEvidence(db, snapshot, entityMap, entityTarget);
   const embeddings = await planEmbeddings(db, snapshot, entityMap, entityTarget);
-  const dependencies = planDependencies(snapshot, entityTarget);
+  const dependencies = planDependencies(snapshot, entityTarget, [...entityMap.values()]);
   const counts = buildCounts({
     snapshot,
     entityMap,
@@ -47169,24 +48030,76 @@ async function buildPlan(db, snapshot, mapping, target) {
     projects: resolved.previews
   };
 }
+function reviewToken(snapshot, plan) {
+  const decisions = "entities" in plan ? plan.entities.map((entity) => [
+    entity.source.id,
+    entity.reused ? entity.targetId : entity.remapped ? "copy" : "new",
+    entity.binding.waiting,
+    entity.binding.workspaceId ?? null,
+    entity.binding.requestedWorkspaceId ?? null,
+    entity.assignedWorkspaceId ?? null
+  ]) : plan.candidates.map(({ row, binding }) => [
+    row.id,
+    Number(row.revision),
+    binding.originalProjectKey ?? null,
+    binding.requestedWorkspaceId ?? null
+  ]);
+  const hash4 = createHash13("sha256");
+  const append = (value) => {
+    hash4.update(JSON.stringify(value)).update("\n");
+  };
+  append([
+    snapshot.format,
+    snapshot.formatVersion,
+    snapshot.createdAt,
+    plan.projects,
+    plan.counts,
+    "sourceWorkspaceId" in plan ? plan.sourceWorkspaceId : null
+  ]);
+  for (const table of [
+    snapshot.schemaMigrations,
+    snapshot.schemaChecksums,
+    snapshot.projects,
+    snapshot.entities,
+    snapshot.links,
+    snapshot.chainMembers,
+    snapshot.evidence,
+    snapshot.embeddings,
+    snapshot.dependencies,
+    decisions
+  ]) {
+    append(table.length);
+    for (const row of table) append(row);
+  }
+  return hash4.digest("hex");
+}
+function assertReviewed(snapshot, plan, options) {
+  if (options.targetsCurrent?.() === false || options.expectedPlanToken !== void 0 && options.expectedPlanToken !== reviewToken(snapshot, plan)) {
+    throw new TransferError("preview-changed", "工作区或待处理的记录已改变，请重新预览再确认");
+  }
+}
 async function previewPortableImport(db, snapshot, options = {}) {
   assertSnapshot(snapshot);
-  const live = db;
-  const targetSchema = await assertSchema(live, snapshot);
-  const target = options.targetProjectRows ?? await targetProjects(live);
-  const plan = await buildPlan(live, snapshot, options.mapping, target);
-  return {
-    ok: true,
-    formatVersion: snapshot.formatVersion,
-    createdAt: snapshot.createdAt,
-    sourceSchema: snapshot.schemaMigrations,
-    targetSchema,
-    projects: plan.projects,
-    targetProjects: target,
-    counts: plan.counts,
-    warnings: plan.warnings,
-    mappingRequired: plan.projects.some((project) => project.matchedWorkspaceId === void 0)
-  };
+  return db.transaction(async (client) => {
+    await client.query("set transaction isolation level repeatable read read only");
+    const live = client;
+    const targetSchema = await assertSchema(live, snapshot);
+    const target = options.targetProjectRows ?? await targetProjects(live);
+    const plan = options.recoverFromWorkspaceId === void 0 ? await buildPlan(live, snapshot, options.mapping, target) : await planRecovery(live, snapshot, target, options.recoverFromWorkspaceId, options.mapping);
+    return {
+      ok: true,
+      formatVersion: snapshot.formatVersion,
+      createdAt: snapshot.createdAt,
+      sourceSchema: snapshot.schemaMigrations,
+      targetSchema,
+      projects: plan.projects,
+      targetProjects: target,
+      counts: plan.counts,
+      warnings: plan.warnings,
+      mappingRequired: plan.projects.some((project) => project.matchedWorkspaceId === void 0),
+      planToken: reviewToken(snapshot, plan)
+    };
+  });
 }
 async function importPortableSnapshot(db, snapshot, options = {}) {
   assertSnapshot(snapshot);
@@ -47196,9 +48109,18 @@ async function importPortableSnapshot(db, snapshot, options = {}) {
   const result = await db.transactionWithin(12e4, async (client) => {
     const tx = client;
     await tx.query("select pg_advisory_xact_lock(hashtext('omb:portable-import'))");
+    if (options.recoverFromWorkspaceId !== void 0) {
+      const plan2 = await planRecovery(tx, snapshot, target, options.recoverFromWorkspaceId, options.mapping, true);
+      assertReviewed(snapshot, plan2, options);
+      await applyRecovery(client, plan2);
+      if (options.targetsCurrent?.() === false) throw new TransferError("preview-changed", "工作区发生变化，请重新预览");
+      return { plan: plan2, counts: plan2.counts };
+    }
     const plan = await buildPlan(tx, snapshot, options.mapping, target);
+    assertReviewed(snapshot, plan, options);
     await insertEntities(tx, plan);
     await insertAttributes2(tx, plan);
+    await insertBindings(tx, plan.entities.filter((entity) => !entity.reused).map((entity) => ({ entityId: entity.targetId, binding: entity.binding })));
     await insertViewsAndTriggers(tx, plan);
     const links = await insertLinks(tx, plan);
     const chainMembers = await insertChainMembers2(tx, plan);
@@ -47206,6 +48128,7 @@ async function importPortableSnapshot(db, snapshot, options = {}) {
     const embeddings = await insertEmbeddings(tx, plan);
     await insertDependencies(tx, plan);
     await insertStateBoard(tx, plan);
+    if (options.targetsCurrent?.() === false) throw new TransferError("preview-changed", "工作区发生变化，请重新预览");
     return {
       plan,
       counts: { ...plan.counts, links, chainMembers, evidence, embeddings }
@@ -47219,35 +48142,65 @@ async function importPortableSnapshot(db, snapshot, options = {}) {
   };
 }
 
+// plugin/v7/web-transfer.ts
+function singleHeader(headers, name) {
+  const value = headers[name];
+  return typeof value === "string" ? value : value?.[0];
+}
+function sameOrigin(request, webServer) {
+  if (singleHeader(request.headers, "sec-fetch-site") === "cross-site") return false;
+  const origin = singleHeader(request.headers, "origin");
+  if (origin === void 0) return true;
+  const host = singleHeader(request.headers, "host");
+  try {
+    const url2 = new URL(origin);
+    if (origin !== url2.origin || url2.protocol !== "http:" && url2.protocol !== "https:") return false;
+    if (host !== void 0) return !/[\s/\\?#@]/u.test(host) && origin === new URL(`${url2.protocol}//${host}`).origin;
+    const boundOrigin = methodOf(webServer, "getOrigin")?.();
+    return typeof boundOrigin === "string" && origin === new URL(boundOrigin).origin;
+  } catch {
+    return false;
+  }
+}
+var AUTH_REQUIRED = { status: 401, code: "authentication-required", message: "导出/导入需要宿主认证" };
+var AUTH_UNAVAILABLE = { status: 503, code: "authentication-unavailable", message: "宿主认证暂不可用" };
+var OWNER_REQUIRED = { status: 403, code: "owner-required", message: "导出/导入只允许已认证的 owner" };
+var ORIGIN_MISMATCH = { status: 403, code: "origin-mismatch", message: "请求来源与当前实例不一致" };
+function transferRouteDenial(ctx, webServer, request, admittedPeer) {
+  try {
+    let peer = admittedPeer;
+    if (peer === void 0) {
+      const connection = readService(ctx, "connection");
+      if (methodOf(connection, "requestRejection") === void 0) return OWNER_REQUIRED;
+      const admit = methodOf(connection, "admit");
+      if (admit === void 0) return AUTH_UNAVAILABLE;
+      const admission = asRecord(admit(request));
+      if (admission?.["rejection"] === 401) return AUTH_REQUIRED;
+      if (admission?.["rejection"] === 403) return ORIGIN_MISMATCH;
+      if (admission === void 0 || "rejection" in admission || admission["peer"] === void 0) return AUTH_UNAVAILABLE;
+      peer = admission["peer"];
+    }
+    const resolved = asRecord(peer);
+    if (asRecord(resolved?.["principal"])?.["kind"] !== "owner") return OWNER_REQUIRED;
+    if (asRecord(resolved?.["signal"])?.["aborted"] === true) return AUTH_REQUIRED;
+    return sameOrigin(request, webServer) ? void 0 : ORIGIN_MISMATCH;
+  } catch {
+    return AUTH_UNAVAILABLE;
+  }
+}
+
 // plugin/v7/transfer-routes.ts
 var PREFIX = "/omb/transfer";
 var EXPORT_PATH = `${PREFIX}/export`;
 var IMPORT_PATH = `${PREFIX}/import`;
-var MAX_TRANSFER_BYTES = 64 * 1024 * 1024;
+var WAITING_PATH = `${PREFIX}/waiting`;
+var MAX_TRANSFER_BYTES = MAX_PORTABLE_SNAPSHOT_BYTES + 4 * 1024 * 1024;
 var BACKUP_PREFIX = "omb-backup";
-function isOwnerPeer(peer) {
-  return typeof peer === "object" && peer !== null && peer.principal?.kind === "owner";
-}
 var UNAVAILABLE = { available: false, reason: "宿主没有可用的 webServer", dispose: () => {
 } };
 function headerValue(req, name) {
   const value = req.headers[name];
   return Array.isArray(value) ? value[0] : value;
-}
-function sameOrigin(req, origin) {
-  if (headerValue(req, "sec-fetch-site") === "cross-site") return false;
-  const requestOrigin = headerValue(req, "origin");
-  if (requestOrigin === void 0 || requestOrigin === "") return true;
-  const host = headerValue(req, "host");
-  if (host !== void 0 && (requestOrigin === `http://${host}` || requestOrigin === `https://${host}`)) return true;
-  if (origin !== void 0) {
-    try {
-      return requestOrigin === new URL(origin).origin;
-    } catch {
-      return false;
-    }
-  }
-  return false;
 }
 function sendJson(res, status, value) {
   const text2 = JSON.stringify(value);
@@ -47262,12 +48215,12 @@ function fail2(res, status, code, detail) {
   sendJson(res, status, { ok: false, code, error: detail });
 }
 function statusForTransferError(code) {
-  if (code === "schema-mismatch" || code === "concurrent-conflict") return 409;
+  if (code === "schema-mismatch" || code === "concurrent-conflict" || code === "profile-conflict" || code === "waiting-group-absent" || code === "preview-changed") return 409;
   if (code === "snapshot-too-large" || code === "backup-too-large" || code === "export-too-large") return 413;
   if (code === "internal") return 500;
   return 400;
 }
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = MAX_TRANSFER_BYTES) {
   const contentType = headerValue(req, "content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (contentType !== "application/json") return { ok: false, reason: "请求体必须是 application/json" };
   const chunks3 = [];
@@ -47275,17 +48228,19 @@ async function readJsonBody(req) {
   try {
     for await (const chunk of req) {
       size += chunk.byteLength;
-      if (size > MAX_TRANSFER_BYTES) {
+      if (size > maxBytes) {
         req.resume?.();
-        return { ok: false, reason: "快照超过 64 MiB 上限" };
+        return { ok: false, reason: "请求体超过上限" };
       }
-      chunks3.push(chunk);
+      chunks3.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     }
   } catch {
     return { ok: false, reason: "请求体读取失败" };
   }
   try {
-    return { ok: true, value: JSON.parse(Buffer.concat(chunks3.map((chunk) => Buffer.from(chunk))).toString("utf8")) };
+    const text2 = Buffer.concat(chunks3, size).toString("utf8");
+    chunks3.length = 0;
+    return { ok: true, value: JSON.parse(text2) };
   } catch {
     return { ok: false, reason: "请求体不是合法 JSON" };
   }
@@ -47299,7 +48254,7 @@ function mappingOf(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new TransferError("invalid-mapping", "mapping 必须是对象");
   }
-  const mapping = {};
+  const mapping = /* @__PURE__ */ Object.create(null);
   for (const [key, item] of Object.entries(value)) {
     if (item !== null && typeof item !== "string") throw new TransferError("invalid-mapping", `mapping.${key} 必须是 workspaceId 或 null`);
     mapping[key] = item;
@@ -47315,7 +48270,7 @@ async function writeBackup(db) {
   const path2 = join5(dir, `${BACKUP_PREFIX}-${timestamp()}-${randomUUID5().slice(0, 8)}.json`);
   const snapshot = await exportPortableSnapshot(db);
   const text2 = JSON.stringify(snapshot);
-  if (Buffer.byteLength(text2, "utf8") > MAX_TRANSFER_BYTES) {
+  if (Buffer.byteLength(text2, "utf8") > MAX_PORTABLE_SNAPSHOT_BYTES) {
     throw new TransferError("backup-too-large", "备份快照超过 64 MiB，已中止导入");
   }
   await writeFile(path2, text2, { encoding: "utf8", mode: 384, flag: "wx" });
@@ -47326,24 +48281,17 @@ function createTransferRoutes(ctx, options) {
   const register = methodOf(raw, "register");
   if (register === void 0) return UNAVAILABLE;
   const server = raw;
-  const origin = (() => {
-    try {
-      const value = raw.getOrigin;
-      return typeof value === "string" ? value : void 0;
-    } catch {
-      return void 0;
-    }
-  })();
   const guard = (handler) => async (req, res, peer) => {
-    if (!isOwnerPeer(peer)) {
-      fail2(res, 403, "owner-required", "导出/导入只允许已认证的 owner");
-      return;
-    }
-    if (!sameOrigin(req, origin)) {
-      fail2(res, 403, "origin-mismatch", "请求来源与当前实例不一致");
+    const denial = transferRouteDenial(ctx, raw, req, peer);
+    if (denial !== void 0) {
+      fail2(res, denial.status, denial.code, denial.message);
       return;
     }
     try {
+      if (options.ready !== void 0 && !await options.ready()) {
+        fail2(res, 503, "database-not-ready", "OMB 数据库尚未就绪；请查看 omb_status");
+        return;
+      }
       await handler(req, res);
     } catch (error62) {
       const code = error62 instanceof TransferError ? error62.code : "internal";
@@ -47369,7 +48317,7 @@ function createTransferRoutes(ctx, options) {
         }
         const snapshot = await exportPortableSnapshot(options.db);
         const text2 = JSON.stringify(snapshot);
-        if (Buffer.byteLength(text2, "utf8") > MAX_TRANSFER_BYTES) {
+        if (Buffer.byteLength(text2, "utf8") > MAX_PORTABLE_SNAPSHOT_BYTES) {
           fail2(res, 413, "export-too-large", "快照超过 64 MiB");
           return;
         }
@@ -47404,15 +48352,64 @@ function createTransferRoutes(ctx, options) {
         const snapshot = asSnapshot(record2["snapshot"]);
         const dryRun = record2["dryRun"] !== false;
         const mapping = mappingOf(record2["mapping"]);
+        const recoverFromWorkspaceId = record2["recoverFromWorkspaceId"];
+        if (recoverFromWorkspaceId !== void 0 && (typeof recoverFromWorkspaceId !== "string" || recoverFromWorkspaceId.length === 0 || recoverFromWorkspaceId.length > 512)) {
+          throw new TransferError("invalid-mapping", "旧落点必须是工作区 ID");
+        }
+        const expectedPlanToken = record2["expectedPlanToken"];
+        if (!dryRun && (typeof expectedPlanToken !== "string" || !/^[0-9a-f]{64}$/u.test(expectedPlanToken))) {
+          throw new TransferError("preview-changed", "请重新预览后确认此次迁移");
+        }
+        const signature = options.targetsSignature?.();
+        const targetsCurrent = () => signature === options.targetsSignature?.();
+        const targetProjectRows = await options.targets?.();
+        if (!targetsCurrent()) throw new TransferError("preview-changed", "工作区发生变化，请重新预览");
+        const importOptions = {
+          ...mapping === void 0 ? {} : { mapping },
+          ...targetProjectRows === void 0 ? {} : { targetProjectRows },
+          ...recoverFromWorkspaceId === void 0 ? {} : { recoverFromWorkspaceId },
+          ...typeof expectedPlanToken === "string" ? { expectedPlanToken } : {},
+          targetsCurrent
+        };
         if (dryRun) {
-          const preview = await previewPortableImport(options.db, snapshot, { ...mapping === void 0 ? {} : { mapping } });
+          const preview = await previewPortableImport(options.db, snapshot, importOptions);
           sendJson(res, 200, preview);
           return;
         }
-        await previewPortableImport(options.db, snapshot, { ...mapping === void 0 ? {} : { mapping } });
+        const reviewed = await previewPortableImport(options.db, snapshot, importOptions);
+        if (reviewed.planToken !== expectedPlanToken) throw new TransferError("preview-changed", "待处理的记录发生变化，请重新预览");
         const backupPath = await writeBackup(options.db);
-        const result = await importPortableSnapshot(options.db, snapshot, { ...mapping === void 0 ? {} : { mapping } });
+        const result = await importPortableSnapshot(options.db, snapshot, importOptions);
+        options.requestAssignment?.();
         sendJson(res, 200, { ...result, backupPath });
+      })
+    }));
+    disposers.push(server.register({
+      kind: "exact",
+      path: WAITING_PATH,
+      auth: "required",
+      handler: guard(async (req, res) => {
+        if (req.method === "GET") {
+          const [groups, targetProjects2] = await Promise.all([listWaitingProjects(options.db), options.targets?.() ?? []]);
+          const activity = options.activity?.();
+          sendJson(res, 200, { ok: true, groups, targetProjects: targetProjects2, ...activity === void 0 ? {} : { activity } });
+          return;
+        }
+        if (req.method !== "POST") {
+          fail2(res, 405, "method-not-allowed", "等待区只接受 GET/POST");
+          return;
+        }
+        const body = await readJsonBody(req, 4096);
+        const value = body.ok && typeof body.value === "object" && body.value !== null && !Array.isArray(body.value) ? body.value : void 0;
+        const groupId = value?.["groupId"];
+        const workspaceId = value?.["workspaceId"];
+        if (typeof groupId !== "string" || !/^[0-9a-f]{40}$/u.test(groupId) || workspaceId !== null && (typeof workspaceId !== "string" || workspaceId.length === 0 || workspaceId.length > 512)) {
+          fail2(res, 400, "body-invalid", "等待区分配需要项目 ID 与工作区 ID");
+          return;
+        }
+        await setWaitingDestination(options.db, groupId, workspaceId, await options.targets?.() ?? []);
+        options.requestAssignment?.();
+        sendJson(res, 200, { ok: true });
       })
     }));
   } catch (error62) {
@@ -47435,11 +48432,209 @@ function createTransferRoutes(ctx, options) {
   };
 }
 
+// plugin/v7/migration-runtime.ts
+import { stat as stat2 } from "node:fs/promises";
+import { isAbsolute as isAbsolute2 } from "node:path";
+
+// plugin/v7/dsh-compat.ts
+function readDshWorkspaceInventory(ctx) {
+  try {
+    const entries = methodOf(readService(ctx, "workspaceRegistry"), "list")?.();
+    if (!Array.isArray(entries)) return void 0;
+    const workspaces = [];
+    const ids = /* @__PURE__ */ new Set();
+    for (const entry of entries) {
+      const record2 = asRecord(entry);
+      const id = record2?.["id"];
+      const path2 = record2?.["path"];
+      const title = record2?.["title"];
+      if (typeof id !== "string" || id.trim().length === 0 || ids.has(id) || typeof path2 !== "string" || path2.trim().length === 0 || typeof title !== "string") return void 0;
+      ids.add(id);
+      workspaces.push({ id, path: path2, title });
+    }
+    return workspaces;
+  } catch {
+    return void 0;
+  }
+}
+function readDshAgentActivity(ctx) {
+  try {
+    const agents = methodOf(readService(ctx, "agents"), "list")?.();
+    if (!Array.isArray(agents)) return "unavailable";
+    let incomplete = false;
+    for (const agent of agents) {
+      const status = asRecord(agent)?.["status"];
+      if (status === "running") return "busy";
+      if (status !== "idle") incomplete = true;
+    }
+    return incomplete ? "unavailable" : "idle";
+  } catch {
+    return "unavailable";
+  }
+}
+function watchDshMigrationEvents(ctx, options) {
+  const disposers = [];
+  let closed = false;
+  const observe = (name, callback) => {
+    try {
+      const off = ctx?.on?.(name, (payload) => {
+        if (closed) return;
+        try {
+          callback(payload);
+        } catch {
+        }
+      }, { global: true });
+      if (typeof off === "function") disposers.push(off);
+    } catch {
+    }
+  };
+  observe("domain/changed", (payload) => {
+    const change = asRecord(payload);
+    if (change?.["domain"] === "workspace" && (change["table"] === "" || change["table"] === "workspaces") && (change["operation"] === "put" || change["operation"] === "deleted")) options.workspaceChanged();
+  });
+  observe("agent/status", options.agentChanged);
+  observe("agent/created", options.agentChanged);
+  observe("agent/disposed", options.agentChanged);
+  return () => {
+    closed = true;
+    for (const off of disposers.splice(0)) {
+      try {
+        off();
+      } catch {
+      }
+    }
+  };
+}
+
+// plugin/v7/migration-runtime.ts
+var SETTLE_MS = 350;
+var MORE_DELAY_MS = 750;
+var WORKSPACE_LIMIT = 5e3;
+function createIdleMigrationQueue(options) {
+  let closed = false;
+  let requested = false;
+  let epoch = 0;
+  let timer;
+  let running;
+  const schedule = (delay) => {
+    if (closed || !requested || timer !== void 0 || running !== void 0 || !options.idle()) return;
+    timer = setTimeout(() => {
+      timer = void 0;
+      if (closed || !requested || !options.idle()) return;
+      requested = false;
+      const activeEpoch = epoch;
+      const canWrite = () => !closed && activeEpoch === epoch && options.idle();
+      running = Promise.resolve().then(() => options.run(canWrite)).then((result) => {
+        requested ||= result.more || !canWrite();
+      }).catch((error62) => {
+        options.onError(error62);
+      }).finally(() => {
+        running = void 0;
+        schedule(options.delayMs ?? MORE_DELAY_MS);
+      });
+    }, delay);
+    timer.unref?.();
+  };
+  return {
+    request() {
+      requested = true;
+      epoch += 1;
+      schedule(options.delayMs ?? SETTLE_MS);
+    },
+    activityChanged() {
+      if (!options.idle()) {
+        epoch += 1;
+        if (timer !== void 0) clearTimeout(timer);
+        timer = void 0;
+      }
+      schedule(options.delayMs ?? SETTLE_MS);
+    },
+    async stop() {
+      closed = true;
+      if (timer !== void 0) clearTimeout(timer);
+      timer = void 0;
+      await running;
+    }
+  };
+}
+function inventorySignature(workspaces) {
+  return JSON.stringify(workspaces.map((row) => [row.id, row.path]).sort((a, b) => (a[0] ?? "").localeCompare(b[0] ?? "")));
+}
+async function resolveMigrationTargets(workspaces, canContinue = () => true) {
+  if (workspaces.length > WORKSPACE_LIMIT) return [];
+  const resolver = createProjectIdentityResolver();
+  const targets = /* @__PURE__ */ new Map();
+  for (let index = 0; index < workspaces.length; index += 4) {
+    if (!canContinue()) return [];
+    const rows = await Promise.all(workspaces.slice(index, index + 4).map(async (workspace) => {
+      if (!isAbsolute2(workspace.path)) return void 0;
+      const info = await stat2(workspace.path).catch(() => void 0);
+      if (info?.isDirectory() !== true || !canContinue()) return void 0;
+      const identity = await resolver.resolve(workspace.path, `transfer:${workspace.id}`);
+      if (identity === void 0) return void 0;
+      const paths = [...identity.legacyProjectKeys, workspace.path];
+      return {
+        workspaceId: identity.workspaceId,
+        projectId: identity.projectId,
+        ...identity.repositoryId === void 0 ? {} : { repositoryId: identity.repositoryId },
+        ...identity.branchId === void 0 ? {} : { branchId: identity.branchId },
+        rootHint: projectHint(workspace.path),
+        title: workspace.title.trim().slice(0, 120),
+        legacyKeys: paths.filter((key) => !pathLike(key)),
+        legacyPathIds: exactPathKeys(identity.projectRoot, identity.projectId, paths)
+      };
+    }));
+    for (const row of rows) {
+      if (row === void 0 || targets.has(row.workspaceId)) continue;
+      targets.set(row.workspaceId, row);
+    }
+  }
+  return canContinue() ? [...targets.values()] : [];
+}
+function createMigrationRuntime(ctx, options) {
+  const queue = createIdleMigrationQueue({
+    idle: () => readDshAgentActivity(ctx) === "idle",
+    run: async (canWrite) => {
+      const workspaces = readDshWorkspaceInventory(ctx);
+      if (!canWrite() || workspaces === void 0 || workspaces.length === 0 || !await options.ready()) return { more: false };
+      if (!canWrite() || await waitingCount(options.db) === 0) return { more: false };
+      const signature = inventorySignature(workspaces);
+      const valid = () => {
+        if (!canWrite()) return false;
+        const current = readDshWorkspaceInventory(ctx);
+        return current !== void 0 && inventorySignature(current) === signature;
+      };
+      const targets = await resolveMigrationTargets(workspaces, valid);
+      return assignWaitingBatch(options.db, targets, valid);
+    },
+    onError: (error62) => options.logger.warn("等待区分配未完成；等待下次工作区或导入事件", { reason: messageOf8(error62) })
+  });
+  const off = options.enabled ? watchDshMigrationEvents(ctx, { workspaceChanged: queue.request, agentChanged: queue.activityChanged }) : () => {
+  };
+  const request = () => {
+    if (options.enabled) queue.request();
+  };
+  request();
+  return {
+    request,
+    targets: async () => resolveMigrationTargets(readDshWorkspaceInventory(ctx) ?? []),
+    targetsSignature: () => {
+      const workspaces = readDshWorkspaceInventory(ctx);
+      return workspaces === void 0 ? "unavailable" : inventorySignature(workspaces);
+    },
+    status: () => options.enabled ? readDshAgentActivity(ctx) : "disabled",
+    async stop() {
+      off();
+      await queue.stop();
+    }
+  };
+}
+
 // plugin/v7/instance.ts
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 
 // packages/v7/src/version.ts
-var OMB_VERSION = "7.6.5";
+var OMB_VERSION = "7.7.0";
 
 // plugin/v7/instance.ts
 var states = /* @__PURE__ */ new WeakMap();
@@ -47458,7 +48653,7 @@ function keyOf(config2) {
     timeZone: config2.timeZone,
     residentBudget: config2.residentBudget
   };
-  return createHash12("sha256").update(JSON.stringify(relevant)).digest("hex");
+  return createHash14("sha256").update(JSON.stringify(relevant)).digest("hex");
 }
 function lease(state, entry) {
   let disposal;
@@ -47627,6 +48822,12 @@ function applyRuntime(ctx, parsed) {
     startupError
   });
   handles.event = eventRuntime;
+  const migration = createMigrationRuntime(ctx, {
+    db: store.db,
+    logger,
+    enabled: config2.jobs,
+    ready: async () => await startupRef.current?.ensureReady() === true
+  });
   const boot = createBoot({
     config: config2,
     logger,
@@ -47640,9 +48841,15 @@ function applyRuntime(ctx, parsed) {
     dynamicService,
     projection,
     eventRuntime,
-    consolidation
+    consolidation,
+    onReady: migration.request
   });
   startupRef.current = boot.startup;
+  try {
+    ctx.inject?.(["workspaceRegistry", "agents"], () => migration.request());
+  } catch (error62) {
+    logger.debug("等待区可选宿主服务未立即就绪", error62);
+  }
   const statusDeps = {
     config: config2,
     supervisor,
@@ -47650,6 +48857,7 @@ function applyRuntime(ctx, parsed) {
     embedder,
     queue,
     startup: boot.startup,
+    migrationStatus: migration.status,
     managedDb,
     projectionStatusLines: () => projection.statusLines(),
     runtimeStatusLines: () => eventRuntime.runtimeStatusLines(),
@@ -47666,7 +48874,7 @@ function applyRuntime(ctx, parsed) {
     })
   };
   const status = () => createStatusTool(statusDeps);
-  const identities = createIdentityWiring({ store, logger });
+  const identities = createIdentityWiring({ store, logger, onRegistered: migration.request });
   const runtime = createToolRuntime({
     requireReady: () => boot.requireReady(),
     rememberService,
@@ -47716,7 +48924,15 @@ function applyRuntime(ctx, parsed) {
   const installRoutes = (scope) => {
     if (routesDisposed) return;
     routeHandle?.dispose();
-    routeHandle = createTransferRoutes(scope, { db: store.db, logger });
+    routeHandle = createTransferRoutes(scope, {
+      db: store.db,
+      logger,
+      ready: () => boot.startup.ensureReady(),
+      targets: migration.targets,
+      targetsSignature: migration.targetsSignature,
+      requestAssignment: migration.request,
+      activity: migration.status
+    });
     if (routesDisposed) {
       routeHandle.dispose();
       routeHandle = void 0;
@@ -47745,7 +48961,8 @@ function applyRuntime(ctx, parsed) {
     embedder,
     store,
     managedDb,
-    transferRoutes
+    transferRoutes,
+    migration
   });
 }
 export {
