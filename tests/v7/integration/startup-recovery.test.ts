@@ -67,7 +67,12 @@ const openSockets = new Set<Socket>()
 function startProxy(port: number): Promise<Server> {
   return new Promise((resolve, reject) => {
     const server = createServer(client => {
-      const upstream = connect({ host: '127.0.0.1', port: 5432 })
+      const endpoint = new URL(RECOVERY_DATABASE_URL)
+      const socketDir = endpoint.searchParams.get('host')
+      const upstreamPort = endpoint.searchParams.get('port') ?? (endpoint.port || '5432')
+      const upstream = socketDir?.startsWith('/') === true
+        ? connect({ path: `${socketDir}/.s.PGSQL.${upstreamPort}` })
+        : connect({ host: socketDir ?? endpoint.hostname.replace(/^\[|\]$/gu, ''), port: Number(upstreamPort) })
       openSockets.add(client)
       openSockets.add(upstream)
       const closeBoth = (): void => {
@@ -127,6 +132,8 @@ describe('v7 startup recovery', () => {
     const port = await freePort()
     const proxied = new URL(RECOVERY_DATABASE_URL)
     proxied.hostname = '127.0.0.1'
+    proxied.searchParams.delete('host')
+    proxied.searchParams.delete('port')
     proxied.port = String(port)
     const host = fakeHost()
     const dispose = apply(host.ctx, {

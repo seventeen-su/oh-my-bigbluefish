@@ -20,11 +20,16 @@ const MIGRATIONS_DIR = join(REPO_ROOT, 'packages/v7/src/adapters/postgres/migrat
 const SCRIPT = join(REPO_ROOT, 'scripts/v7-rollback-drill.mjs')
 const ADMIN_URL =
   process.env.OMB_ADMIN_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:5432/postgres'
-const BASE_URL = process.env.OMB_DRILL_TEST_BASE_URL ?? 'postgres://omb:omb@127.0.0.1:5432'
+const BASE_URL = process.env.OMB_DRILL_TEST_BASE_URL ?? process.env.OMB_TEST_DATABASE_URL ?? 'postgres://omb:omb@127.0.0.1:5432'
 const RUN = `${process.pid.toString(36)}_${Date.now().toString(36)}`
 const SOURCE_DB = `omb_v7_test_drill_src_${RUN}`
 const TARGET_DB = `omb_rollback_drill_test_${RUN}`
-const SOURCE_URL = `${BASE_URL}/${SOURCE_DB}`
+function databaseUrl(base: string, name: string): string {
+  const url = new URL(base)
+  url.pathname = `/${name}`
+  return url.toString()
+}
+const SOURCE_URL = databaseUrl(BASE_URL, SOURCE_DB)
 const PG_BIN =
   process.env.OMB_PG_BIN ??
   (existsSync('D:\\Program\\pg17\\pgsql\\bin') ? 'D:\\Program\\pg17\\pgsql\\bin' : '')
@@ -65,7 +70,7 @@ async function createSourceDatabase(): Promise<void> {
   })
 
   const admin = new pg.Client({
-    connectionString: `${ADMIN_URL.replace(/\/[^/]*$/, `/${SOURCE_DB}`)}`,
+    connectionString: databaseUrl(ADMIN_URL, SOURCE_DB),
     connectionTimeoutMillis: 5_000,
   })
   await admin.connect()

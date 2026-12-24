@@ -43,8 +43,11 @@ const DATABASE_URL = process.env.OMB_SHADOW_TEST_DATABASE_URL
   ?? 'postgres://omb:omb@127.0.0.1:5432/omb_v7_test_shadow'
 // 每次运行用全新可抛弃库：迁移 checksum 是“文件变了就拒绝”，复用旧库会把
 // 正常迁移演进误报成失败；这里让 E2E 真正拥有自己的库，而不是依赖上一次残留。
-const E2E_DATABASE_URL = process.env.OMB_SHADOW_E2E_DATABASE_URL
-  ?? `postgres://omb:omb@127.0.0.1:5432/omb_v7_test_shadow_e2e_${randomUUID().replaceAll('-', '').slice(0, 12)}`
+const E2E_DATABASE_URL = process.env.OMB_SHADOW_E2E_DATABASE_URL ?? (() => {
+  const url = new URL(DATABASE_URL)
+  url.pathname = `/omb_v7_test_shadow_e2e_${randomUUID().replaceAll('-', '').slice(0, 12)}`
+  return url.toString()
+})()
 /** 仅测试夹具：E2E 建一次性库需要管理连接；插件生产路径不再有该默认。 */
 const ADMIN_DATABASE_URL = process.env.OMB_ADMIN_DATABASE_URL
   ?? 'postgres://postgres@127.0.0.1:5432/postgres'
