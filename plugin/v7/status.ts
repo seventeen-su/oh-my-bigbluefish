@@ -19,6 +19,7 @@ import { lastTeardown } from './teardown.js'
 import { messageOf } from './messages.js'
 import { runtimeUnknownLines } from './event-runtime.js'
 import type { CheckpointStats } from '../../packages/v7/src/ports/checkpoints.js'
+import { waitingCount } from '../../packages/v7/src/transfer/waiting.js'
 
 export interface StatusDeps {
   readonly config: V7Config
@@ -27,6 +28,7 @@ export interface StatusDeps {
   readonly embedder: OnnxEmbedder
   readonly queue: PgBossQueue
   readonly startup: LazyInitializer
+  readonly migrationStatus?: () => 'idle' | 'busy' | 'unavailable' | 'disabled'
   /** 受管 PostgreSQL 句柄；undefined = 配置未启用 managePostgres。 */
   readonly managedDb?: { status(): Promise<ManagedPostgresStatus> } | undefined
   readonly projectionStatusLines: () => Promise<string[]>
@@ -221,8 +223,11 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
     )
     const embeddingAvailable = await embedder.available().catch(() => false)
     const embeddingReason = embedder.unavailableReason()
+    const migration = deps.migrationStatus?.()
+    const countsWaiting = migration === undefined ? undefined : await waitingCount(store.db).catch(() => undefined)
     const lines = [
       `db=ok`,
+      ...(migration === undefined ? [] : [`migrationWaiting=${countsWaiting ?? 'unknown'}`, `migrationHostActivity=${migration}`]),
       `entities=${counts.rows.map(row => `${row.kind}:${row.count}`).join(', ') || 'none'}`,
       `archived=${archived.rows[0]?.count ?? '0'}`,
       `embedding=${embeddingAvailable ? embedder.model : 'unavailable'}`,

@@ -1,6 +1,6 @@
 # OMB 当前架构
 
-本文只描述当前实现，不是历史计划或审查记录。适用版本：OMB 7.6.x。
+本文描述当前 v7 实现。
 
 ## 目标与边界
 
@@ -32,7 +32,7 @@ domain <- ports <- app / retrieval / recall / jobs <- adapters <- plugin/v7
 ## 数据模型
 
 - `omb.attribute` 是属性唯一真源；实体、状态机、思维链都共享这张表。
-- `omb.entity_view` 在写事务内从属性派生；检索、投影、审计读取派生结果。
+- `omb.entity_view` 在写事务内从属性派生；业务读取使用 `omb.available_entity_view`，待分配的实体不出现在其中。
 - 归档是软删除：不物理删除，已有链接/组仍可解析，普通检索默认排除。
 - 项目身份拆为 `projectId`、`workspaceId`、`repositoryId`、`branchId`；worktree 共享项目知识，分支身份独立。
 - 只有状态机自动保存历史快照；状态推进必须携带 `expectedRevision`，记忆/思维链的原地更新会覆盖旧正文。
@@ -45,7 +45,7 @@ domain <- ports <- app / retrieval / recall / jobs <- adapters <- plugin/v7
 
 ## 写路径
 
-`AttributeWriter` 是 entity/attribute/view/link/chain/audit/outbox 的唯一业务写事务。`Store.write/patch/archive/link` 都委托它。
+`AttributeWriter` 持有常规 entity/attribute/view/link/chain/audit/outbox 的业务写事务。`Store.write/patch/archive/link` 委托它；迁移由独立事务复用属性与投影原语。
 
 一次写入会在同一事务中：
 
@@ -128,11 +128,17 @@ Evidence 账本独立记录来源类型、来源 ID、内容哈希、置信度�
 
 ## 可移植快照
 
-`packages/v7/src/transfer/` 定义 `omb-portable` 格式。导出只读 `entity/attribute/link/chain_member/evidence/embedding/dynamic_dependency/schema_migrations/project_identity` 中属于知识本体的部分；`entity_view` 在导入时由属性重建（`search_tsv` 是生成列，不能直接写），会话表、审计、看板、outbox、timer、workflow 与 artifact 不导出。项目身份只作为映射证据，不写入目标 `project_identity`；导出把路径型 projectId 归一为 `path:<hash>` + `pathSuffixHash`，把本机路径从 projectId/legacyKeys 中移除，证据的 source_id/subject_key 只保留哈希。
+`packages/v7/src/transfer/` 定义 `omb-portable` 格式。快照保留知识结构、证据观察和可移植项目身份；不包含会话、完整审计、看板、任务或 artifact。绝对路径型项目键导出为 `path:<hash>`；目录尾和名称只供展示。队列中的知识也被导出，使用原始项目标识，而不是等待区内部项目键。快照格式一继续可读；新导出要求目标数据库具备快照声明的迁移及匹配校验和。
 
-导入先做 dry-run：校验格式版本、迁移名与 checksum、项目匹配、实体/链接/证据计数。确认后在一个事务内执行，顺序为 entity（state 先于 state_version）→ attribute → entity_view/trigger/reference → link → chain_member → evidence → embedding → dependency → state_board；只 INSERT 与 `ON CONFLICT DO NOTHING`，不 UPDATE/DELETE 目标已有行。目标已有同 ID 但内容不同的实体分配新 ID，并在同一计划里重映射 `group`、链接两端、证据、动态引用、`supersededBy`、`versionOf` 与依赖；memory 的 `content_key` 按目标 scope 重算。目标已有同 profile binding 的画像链时跳过源链，避免与部分唯一索引冲突。导入前由路由把当前库导出到备份目录；事务失败整体回滚。导入证据统一降级为 `tool` + `unverified`，并按目标实体归并主题，避免把源环境的 user/verification 结论当成目标环境的信任。
+导入使用只读预览和确认令牌，写入事务根据当前库重新计算计划。分配目标、预计动作或恢复候选变化时拒绝提交。普通导入不覆盖现有行；同 ID 不同内容分配新 ID，统一重映射链接、思维链成员和受支持的动态引用，状态/生命周期关系按外键顺序插入。同一来源再次导入时使用绑定账本复用副本。导入证据降级为 `tool` 和 `unverified`，不从快照继承验证权限。
 
-Web 插件页的 `plugins.bundle.config` 注册浏览器半侧，按钮走同源 `/omb/transfer/export|import` 精确路由；路由只在 `webServer` 服务就绪后注册，且要求同源 + 已认证 owner（不锁 loopback，以适配动态 IP/反向代理/异地页面）。没有 `webServer` 的 headless/desktop 宿主只保留 CLI/核心能力，不注册路由。
+`omb.transfer_group` 保存原项目身份及 owner 对剩余项的选择，`omb.transfer_binding` 持有每条导入记录与分配状态。仅匹配当前宿主登记的工作区：已有的稳定项目/仓库身份或完整旧路径证据，且目标必须唯一；目录名、尾段和最近活动不用于自动消歧。存在目标画像冲突时保留源画像，不覆盖目标。没有足够证据、目标已删除或多解时继续等候。
+
+等待中的实体保持原 ID、生命周期、历史与关系，使用非正式项目键并退出常规读写、投影和巩固，只有备份和迁移路径读原始行。工作区、身份登记、导入和 Agent 空闲事件唤醒短批次分配，没有固定扫描周期；`jobs=false` 不自动分配。改变宿主活动状态或工作区清单会取消尚未提交的批次。分配事务更新 scope、workspace 画像键、内容指纹与派生投影，追加审计。回填迁移本身不改写旧业务行；单独的旧落点恢复要求原始快照和明确源工作区，对未修改且可核对的行原地操作，未核验内容不自动移动。
+
+可移植动态格式重映射 ref、模板的声明引用和 regex 的引用输入，保留表达式字面量与源缓存，不把源缓存用于目标读取。宿主绑定、无效及缺失外部引用暂停执行；可移植表达式递归时也不能间接求值宿主绑定属性。
+
+Web 插件页使用 `plugins.bundle.config`，调用同源 `/omb/transfer/export`、`/omb/transfer/import` 和 `/omb/transfer/waiting`。路由对新版 WebServer 使用宿主传入的 Peer；旧版从官方连接服务认证当前请求。两者只接受真实 owner，缺少认证或 Web 服务时不放宽权限。
 
 ## 构建与发布
 
@@ -148,6 +154,6 @@ pnpm v7:build
 
 `pnpm v7:deploy --apply` 在复制完成后再读 profile 内的 `package.json`、`version-manifest.json`、`exports["./v7"]` 与 `exports["./client"]`，必须与本次构建的版本/代际一致且两个 bundle 都存在，否则命令失败并列出期望值与实际值；不能只靠 smoke import（旧 bundle 也能 import 成功）。dry-run 仍会校验构建源自身的 package/version-manifest 一致性。
 
-数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，当前为 001–027（没有 018；编号跳过是历史事实，不是缺文件）。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。pgvector 0.8 是 `hnsw.iterative_scan` 的下限；低版本不阻断启动，向量通道改为 exact scan，`omb_status` 显示 `vectorMode=exact`。
+数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，迁移以校验账本为准，`028` 新增待分配组、绑定账本和可见视图。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。pgvector 0.8 是 `hnsw.iterative_scan` 的下限；低版本不阻断启动，向量通道改为 exact scan，`omb_status` 显示 `vectorMode=exact`。
 
 运维审计（outbox replay、后台 job-final-failure/job-recovered）与业务写入共用同一 hash chain：最终失败/恢复也在 `audit_log` 的 prev_hash→hash 链内，不再有裸 INSERT。

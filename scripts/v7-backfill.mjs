@@ -3,7 +3,7 @@
  * OMB v7.x Phase 1 回填：outbox/投影时代的初始读模型。
  *
  * 只做四件事（全部可重复执行，重复跑不会改内容）：
- *   1. 从 `entity_view` 回填 `preference_board` / `state_board`；
+ *   1. 从 `available_entity_view` 回填 `preference_board` / `state_board`；
  *   2. 从 `recall_event` 回填 `adoption_stat` / `co_recall_pair`（无事件则保持空）；
  *   3. 清理源已归档/不再符合条件的看板残留行；
  *   4. 写入 `projection_watermark` 初始水位（空库用 epoch，避免 worker 把“未初始化”当全量）。
@@ -137,7 +137,7 @@ async function fetchPreferencePage(client, after, limit) {
                 then array(select jsonb_array_elements_text(v.attrs->'appliesTo'))
               else null
             end as applies_to
-       from omb.entity_view v
+       from omb.available_entity_view v
        join omb.entity e on e.id = v.entity_id
       where v.kind = 'memory'
         and v.archived_at is null and v.is_current
@@ -194,7 +194,7 @@ async function prunePreferenceBoard(client) {
     `delete from omb.preference_board pb
       where not exists (
         select 1
-          from omb.entity_view v
+          from omb.available_entity_view v
          where v.entity_id = pb.entity_id
            and v.kind = 'memory'
            and v.archived_at is null and v.is_current
@@ -210,7 +210,7 @@ async function prunePreferenceBoard(client) {
 async function fetchStatePage(client, after, limit) {
   const result = await client.query(
     `select v.entity_id, v.project_key, v.title, v.status, v.event_time, e.revision, v.updated_at
-       from omb.entity_view v
+       from omb.available_entity_view v
        join omb.entity e on e.id = v.entity_id
       where v.kind = 'state' and v.scope = 'project'
         and v.archived_at is null and v.is_current
@@ -259,7 +259,7 @@ async function pruneStateBoard(client) {
     `delete from omb.state_board sb
       where not exists (
         select 1
-          from omb.entity_view v
+          from omb.available_entity_view v
          where v.entity_id = sb.entity_id
            and v.kind = 'state' and v.scope = 'project'
            and v.archived_at is null and v.is_current

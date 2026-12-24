@@ -106,7 +106,7 @@ export function similarCandidateQuery(input: SimilarInput): SimilarQuery | undef
       with candidates as materialized (
         select v.entity_id, v.kind, v.category, v.scope, v.project_key, v.title, v.status,
                v.archived_at, v.updated_at, v.snippet, v.search_text
-        from omb.entity_view v
+        from omb.available_entity_view v
         where v.entity_id <> $1
           and v.kind = $2
           and v.search_tsv @@ to_tsquery('simple', $3)

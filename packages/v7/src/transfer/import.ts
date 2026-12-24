@@ -5,9 +5,14 @@ import type { PostgresDb } from '../adapters/postgres/db.js'
 import type { Scope } from '../domain/entity.js'
 import type { JsonValue } from '../domain/json.js'
 import { newId } from '../domain/ids.js'
+import { deriveReferences } from '../domain/validation.js'
 import { contentHashOf } from '../adapters/postgres/writer-evidence.js'
 import { TransferError } from './errors.js'
 import { assertSnapshot } from './validation.js'
+import { normalizePortableDynamic, portableDynamicRefIds } from './dynamic-format.js'
+import { attributeShape, bindingOf, canonicalJson, findBindings, insertBindings, normalizedSourceProject, respectSavedDestinations, type TransferBinding } from './ledger.js'
+import { pendingProjectKey, resolveProjects, targetProjects } from './projects.js'
+import { applyRecovery, planRecovery, type RecoveryPlan } from './recovery.js'
 import { attributeString, isStateBoardState, toAttribute } from './insert.js'
 import {
   insertAttributes,
@@ -30,20 +35,9 @@ import {
   type ImportResult,
   type PortableAttribute,
   type PortableEntity,
-  type PortableProject,
   type PortableSnapshot,
   type TargetProject,
 } from './types.js'
-
-interface IdentityRow {
-  workspace_id: string
-  project_id: string
-  repository_id: string | null
-  branch_id: string | null
-  project_root: string
-  legacy_keys: string[]
-  last_seen_at: Date | string
-}
 
 /** 只需要 query 的窄面；PostgresDb 与事务客户端都满足这一形状。 */
 export interface TransferDb {
@@ -53,14 +47,15 @@ export interface TransferDb {
 interface ExistingEntityRow {
   id: string
   kind: PortableEntity['kind']
-  content_key: string | null
   is_current: boolean
   lifecycle: PortableEntity['lifecycle']
   archived_at: Date | string | null
-  title: string | null
-  status: string | null
-  event_time: Date | string | null
-  attrs: Record<string, JsonValue>
+  scope: Scope['kind']
+  project_key: string
+  superseded_by: string | null
+  version_of: string | null
+  waiting_group_id: string | null
+  shape: JsonValue
 }
 
 interface ExistingLinkRow {
@@ -76,11 +71,14 @@ export interface PlannedEntity {
   targetId: string
   reused: boolean
   remapped: boolean
-  readonly scope: Scope
+  scope: Scope
+  binding: TransferBinding
+  readonly knownBinding: boolean
+  readonly assignedWorkspaceId?: string
   attributes: readonly PortableAttribute[]
-  /** 第一遍按目标 scope 重写后的属性；链成员重映射时从这里重算。 */
+  /** 源属性；重写始终从原始表达式与成员列表出发。 */
   readonly baseAttributes: readonly PortableAttribute[]
-  readonly profileKey?: string
+  profileKey?: string
 }
 
 interface PlannedLink {
@@ -137,22 +135,6 @@ function chunks<T>(items: readonly T[], size = INSERT_CHUNK): T[][] {
   return result
 }
 
-function hintOf(value: string): string {
-  const text = value.trim().replace(/[\\/]+$/u, '')
-  return (text.split(/[\\/]/u).filter(Boolean).at(-1) ?? 'project').replace(/\.git$/iu, '').slice(0, 80) || 'project'
-}
-
-function normalizedSegments(value: string): string[] {
-  return value.trim().replace(/\\/gu, '/').replace(/\/+/gu, '/').replace(/\/$/u, '').replace(/\.git$/iu, '')
-    .toLowerCase().split('/').filter(Boolean)
-}
-
-function pathSuffixHash(value: string): string | undefined {
-  const segments = normalizedSegments(value)
-  if (segments.length === 0) return undefined
-  return createHash('sha256').update(segments.slice(-2).join('/')).digest('hex').slice(0, 16)
-}
-
 async function assertSchema(db: TransferDb, snapshot: PortableSnapshot): Promise<string[]> {
   const rows = (await db.query<{ name: string; checksum: string }>(
     'select name, checksum from omb.schema_migrations order by name asc',
@@ -168,83 +150,6 @@ async function assertSchema(db: TransferDb, snapshot: PortableSnapshot): Promise
   return rows.map(row => row.name)
 }
 
-async function targetProjects(db: TransferDb): Promise<TargetProject[]> {
-  const rows = (await db.query<IdentityRow>(
-    `select workspace_id, project_id, repository_id, branch_id, project_root, legacy_keys, last_seen_at
-       from omb.project_identity
-      order by last_seen_at desc, workspace_id asc
-      limit 5000`,
-  )).rows
-  return rows.map(row => ({
-    workspaceId: row.workspace_id,
-    projectId: row.project_id,
-    ...(row.repository_id === null ? {} : { repositoryId: row.repository_id }),
-    ...(row.branch_id === null ? {} : { branchId: row.branch_id }),
-    rootHint: hintOf(row.project_root),
-    legacyKeys: row.legacy_keys,
-    ...(pathSuffixHash(row.project_root) === undefined ? {} : { pathSuffixHash: pathSuffixHash(row.project_root) }),
-    ...(iso(row.last_seen_at) === undefined ? {} : { lastSeenAt: iso(row.last_seen_at) }),
-  }))
-}
-
-function autoMatch(project: PortableProject, target: readonly TargetProject[]): TargetProject | undefined {
-  if (project.identityKind !== 'legacy-path' && project.identityKind !== 'orphan') {
-    const sameProject = target.filter(row => row.projectId === project.projectId)
-    if (sameProject.length > 0) return sameProject[0]
-  }
-  if (project.repositoryId !== undefined) {
-    const sameRepo = target.filter(row => row.repositoryId === project.repositoryId)
-    if (sameRepo.length > 0) return sameRepo[0]
-  }
-  if (project.pathSuffixHash !== undefined) {
-    const sameSuffix = target.filter(row => row.pathSuffixHash === project.pathSuffixHash)
-    if (sameSuffix.length > 0) {
-      const sameRoot = sameSuffix.filter(row => row.rootHint.toLowerCase() === project.rootHint.toLowerCase())
-      return sameRoot.length === 1 ? sameRoot[0] : sameSuffix[0]
-    }
-  }
-  if (project.legacyKeys !== undefined && project.legacyKeys.length > 0) {
-    const keys = new Set(project.legacyKeys)
-    const sameLegacy = target.filter(row => (row.legacyKeys ?? []).some(key => keys.has(key)))
-    if (sameLegacy.length === 1) return sameLegacy[0]
-  }
-  const sameHint = target.filter(row => row.rootHint.toLowerCase() === project.rootHint.toLowerCase())
-  return sameHint.length === 1 ? sameHint[0] : undefined
-}
-
-function resolveProjects(
-  projects: readonly PortableProject[],
-  target: readonly TargetProject[],
-  mapping: Readonly<Record<string, string | null>> | undefined,
-): { map: Map<string, TargetProject>; previews: ImportProjectPreview[]; warnings: string[] } {
-  const map = new Map<string, TargetProject>()
-  const previews: ImportProjectPreview[] = []
-  const warnings: string[] = []
-  for (const project of projects) {
-    const explicit = mapping?.[project.ref]
-    let matched: TargetProject | undefined
-    if (explicit === null) {
-      matched = undefined
-    } else if (typeof explicit === 'string') {
-      matched = target.find(row => row.workspaceId === explicit)
-      if (matched === undefined) warnings.push(`项目 ${project.ref} 指定的目标工作区不存在：${explicit}`)
-    } else {
-      matched = autoMatch(project, target)
-    }
-    if (matched !== undefined) map.set(project.ref, matched)
-    previews.push({
-      ref: project.ref,
-      projectId: project.projectId,
-      ...(project.repositoryId === undefined ? {} : { repositoryId: project.repositoryId }),
-      rootHint: project.rootHint,
-      sourceWorkspaceId: project.workspaceId,
-      ...(matched === undefined ? {} : { matchedWorkspaceId: matched.workspaceId }),
-    })
-  }
-  return { map, previews, warnings }
-}
-
-
 function rewriteAttributes(
   entity: PortableEntity,
   targetId: string,
@@ -252,87 +157,37 @@ function rewriteAttributes(
   profileKey: string | undefined,
 ): PortableAttribute[] {
   const scopeValue: JsonValue = scope.kind === 'global' ? { kind: 'global' } : { kind: 'project', projectKey: scope.projectKey }
-  return entity.attributes.map(attribute => {
-    if (attribute.name === 'id') return { ...attribute, value: targetId }
-    if (attribute.name === 'scope') return { ...attribute, value: scopeValue }
-    if (attribute.name === 'profileKey' && profileKey !== undefined) return { ...attribute, value: profileKey }
-    return attribute
+  const bindings = new Map<string, JsonValue>([['id', targetId], ['scope', scopeValue]])
+  if (profileKey !== undefined) bindings.set('profileKey', profileKey)
+  const fields = entity.attributes.map(attribute => {
+    const value = bindings.get(attribute.name)
+    if (value === undefined) return attribute
+    bindings.delete(attribute.name)
+    const { expr: _expr, cachedAt: _cachedAt, cachedValue: _cachedValue,
+      staleAfterMs: _staleAfterMs, lastError: _lastError, ...base } = attribute
+    return { ...base, valueKind: 'static' as const, value }
   })
-}
-
-const DYNAMIC_REF_KEYS = ['entityId'] as const
-
-function dynamicRefIds(value: unknown, out: Set<string>): void {
-  if (Array.isArray(value)) {
-    for (const item of value) dynamicRefIds(item, out)
-    return
+  for (const [name, value] of bindings) {
+    const ordinal = fields.length === 0 ? 0 : Math.max(...fields.map(field => field.ordinal)) + 1
+    fields.push({ name, value, ordinal, valueKind: 'static', isRequired: name !== 'profileKey', source: entity.origin })
   }
-  if (typeof value !== 'object' || value === null) return
-  const record = value as Record<string, unknown>
-  for (const key of DYNAMIC_REF_KEYS) {
-    if (typeof record[key] === 'string') out.add(record[key])
-  }
-  const refs = record['refs']
-  if (Array.isArray(refs)) {
-    for (const ref of refs) {
-      if (typeof ref === 'object' && ref !== null && typeof (ref as Record<string, unknown>)['entityId'] === 'string') {
-        out.add((ref as Record<string, unknown>)['entityId'] as string)
-      }
-    }
-  }
-  const input = record['input']
-  if (typeof input === 'object' && input !== null && typeof (input as Record<string, unknown>)['entityId'] === 'string') {
-    out.add((input as Record<string, unknown>)['entityId'] as string)
-  }
-}
-
-function rewriteDynamicSpec(value: unknown, idMap: ReadonlyMap<string, string>): unknown {
-  if (Array.isArray(value)) return value.map(item => rewriteDynamicSpec(item, idMap))
-  if (typeof value !== 'object' || value === null) return value
-  const record = { ...(value as Record<string, unknown>) }
-  if (typeof record['entityId'] === 'string') record['entityId'] = idMap.get(record['entityId']) ?? record['entityId']
-  if (Array.isArray(record['refs'])) {
-    record['refs'] = record['refs'].map(ref => {
-      if (typeof ref !== 'object' || ref === null) return ref
-      const item = { ...(ref as Record<string, unknown>) }
-      if (typeof item['entityId'] === 'string') item['entityId'] = idMap.get(item['entityId']) ?? item['entityId']
-      return item
-    })
-  }
-  if (typeof record['input'] === 'object' && record['input'] !== null) {
-    const input = { ...(record['input'] as Record<string, unknown>) }
-    if (typeof input['entityId'] === 'string') input['entityId'] = idMap.get(input['entityId']) ?? input['entityId']
-    record['input'] = input
-  }
-  if (record['kind'] === 'code' && typeof record['source'] === 'string') {
-    let source = record['source']
-    for (const [from, to] of idMap) {
-      if (from === to) continue
-      source = source.split(JSON.stringify(from)).join(JSON.stringify(to))
-      source = source.split(`'${from}'`).join(`'${to}'`)
-    }
-    record['source'] = source
-  }
-  return record
-}
-
-function dynamicRefsNeedRemap(planned: PlannedEntity, entityMap: ReadonlyMap<string, PlannedEntity>): boolean {
-  const ids = new Set<string>()
-  for (const attribute of planned.baseAttributes) {
-    if (attribute.valueKind === 'dynamic') dynamicRefIds(attribute.expr, ids)
-  }
-  for (const id of ids) {
-    const target = entityMap.get(id)
-    if (target !== undefined && target.targetId !== id) return true
-  }
-  return false
+  return fields
 }
 
 async function existingEntities(db: TransferDb, ids: readonly string[]): Promise<Map<string, ExistingEntityRow>> {
   const map = new Map<string, ExistingEntityRow>()
   for (const part of chunks(ids)) {
     const rows = (await db.query<ExistingEntityRow>(
-      'select e.id, e.kind, e.content_key, e.is_current, e.lifecycle, e.archived_at, v.title, v.status, v.event_time, v.attrs from omb.entity e join omb.entity_view v on v.entity_id = e.id where e.id = any($1::text[])',
+      `select e.id, e.kind, e.is_current, e.lifecycle, e.archived_at, v.scope, v.project_key,
+              e.superseded_by, e.version_of, b.group_id as waiting_group_id, coalesce((
+                select jsonb_agg(jsonb_build_array(a.name, a.ordinal, a.is_required, a.value_kind,
+                    case when a.value_kind = 'dynamic' then a.expr else a.value end)
+                    order by a.ordinal, a.name collate "C")
+                  from omb.attribute a where a.entity_id = e.id and a.name not in ('id', 'scope')
+              ), '[]'::jsonb) as shape
+         from omb.entity e join omb.entity_view v on v.entity_id = e.id
+         left join omb.transfer_binding b on b.entity_id = e.id and b.assigned_at is null
+         where e.id = any($1::text[])`,
       [part],
     )).rows
     for (const row of rows) map.set(row.id, row)
@@ -360,7 +215,7 @@ async function existingEvidenceKeys(db: TransferDb, entityIds: readonly string[]
         where entity_id = any($1::text[])`,
       [part],
     )).rows
-    for (const row of rows) set.add(`${row.entity_id}|${row.source_type}|${row.source_id}|${row.content_hash}`)
+    for (const row of rows) set.add(`${row.entity_id}|${row.source_type}|${row.source_id}`)
   }
   return set
 }
@@ -377,205 +232,136 @@ async function existingEmbeddingIds(db: TransferDb, entityIds: readonly string[]
   return set
 }
 
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(item => canonicalJson(item)).join(',')}]`
-  if (typeof value === 'object' && value !== null) {
-    return `{${Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`)
-      .join(',')}}`
-  }
-  return JSON.stringify(value)
+function sameExisting(entity: PortableEntity, scope: Scope, attributes: readonly PortableAttribute[], current: ExistingEntityRow): boolean {
+  return current.kind === entity.kind && current.scope === scope.kind
+    && current.project_key === (scope.kind === 'project' ? scope.projectKey : '')
+    && current.is_current === entity.isCurrent && current.lifecycle === entity.lifecycle
+    && iso(current.archived_at) === iso(entity.archivedAt)
+    && current.superseded_by === (entity.supersededBy ?? null) && current.version_of === (entity.versionOf ?? null)
+    && canonicalJson(attributeShape(attributes, false)) === canonicalJson(current.shape)
 }
 
-/** 非 memory 没有 content_key；用 view 的标题/状态/时间、非必填属性和生命周期判断是否真是同一内容。 */
-function sameNonMemoryContent(entity: PortableEntity, current: ExistingEntityRow): boolean {
-  if (current.is_current !== entity.isCurrent || current.lifecycle !== entity.lifecycle) return false
-  if (iso(current.archived_at) !== entity.archivedAt) return false
-  const source: Record<string, unknown> = {}
-  for (const attribute of entity.attributes) {
-    if (attribute.isRequired || attribute.name === 'id' || attribute.name === 'scope') continue
-    const value = attribute.valueKind === 'static' ? attribute.value : attribute.cachedValue
-    if (value !== undefined) source[attribute.name] = value
-  }
-  const target: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(current.attrs)) {
-    if (key === 'id' || key === 'scope') continue
-    target[key] = value
-  }
-  if (canonicalJson(source) !== canonicalJson(target)) return false
-  const sourceTitle = attributeString(entity.attributes, 'title') ?? null
-  if (sourceTitle !== current.title) return false
-  const sourceStatus = attributeString(entity.attributes, 'status') ?? null
-  if (sourceStatus !== current.status) return false
-  const sourceTime = attributeString(entity.attributes, 'time')
-  const targetTime = iso(current.event_time)
-  if (sourceTime === undefined ? targetTime !== undefined : Date.parse(sourceTime) !== Date.parse(targetTime ?? '')) return false
-  return true
+function profileIdentity(entity: PortableEntity, profileKey?: string): string | undefined {
+  if (entity.kind !== 'chain' || attributeString(entity.attributes, 'chainRole') !== 'profile') return undefined
+  const owner = attributeString(entity.attributes, 'profileOwner')
+  const key = profileKey ?? attributeString(entity.attributes, 'profileKey')
+  return owner === undefined || key === undefined ? undefined : `${owner}|${key}`
 }
 
-function planEntities(
+function quarantine(planned: PlannedEntity): void {
+  const groupId = planned.binding.groupId
+  if (groupId === undefined) throw new TransferError('profile-conflict', '目标库已有不同的用户画像链；导入未写入任何实体')
+  const { workspaceId: _workspace, ...binding } = planned.binding
+  planned.binding = { ...binding, waiting: true }
+  planned.scope = { kind: 'project', projectKey: pendingProjectKey(groupId) }
+  if (attributeString(planned.source.attributes, 'profileOwner') === 'workspace') {
+    planned.profileKey = pendingProjectKey(planned.targetId)
+  }
+}
+
+async function planEntities(
+  db: TransferDb,
   snapshot: PortableSnapshot,
   resolved: ReturnType<typeof resolveProjects>,
   existing: ReadonlyMap<string, ExistingEntityRow>,
+  bindingIds: Map<string, string>,
+  mapping: Readonly<Record<string, string | null>> | undefined,
   warnings: string[],
-): Map<string, PlannedEntity> {
-  const entityMap = new Map<string, PlannedEntity>()
-  for (const entity of snapshot.entities) {
-    const project = entity.projectRef === undefined ? undefined : resolved.map.get(entity.projectRef)
-    if (entity.scope === 'project' && project === undefined) continue
-    const scope: Scope = entity.scope === 'global'
-      ? { kind: 'global' }
-      : { kind: 'project', projectKey: project?.projectId as string }
-    const profile = entity.profileRef === undefined ? undefined : resolved.map.get(entity.profileRef)
-    let profileKey: string | undefined
-    if (entity.kind === 'chain' && entity.profileRef !== undefined) {
-      if (profile === undefined) {
-        warnings.push(`画像链 ${entity.id} 的绑定工作区未匹配，已跳过`)
-        continue
-      }
-      profileKey = profile.workspaceId
-    }
-    const current = existing.get(entity.id)
-    const baseAttributes = rewriteAttributes(entity, entity.id, scope, profileKey)
-    const baseKey = entity.kind === 'memory'
-      ? contentHashOf({
-          id: entity.id,
-          kind: 'memory',
-          scope,
-          origin: entity.origin,
-          pinned: entity.pinned,
-          attributes: baseAttributes.map(toAttribute),
-        })
-      : entity.contentKey ?? null
-    const sameContent = current !== undefined
-      && current.kind === entity.kind
-      && (entity.kind === 'memory'
-        ? current.content_key === baseKey
-        : sameNonMemoryContent({ ...entity, attributes: baseAttributes }, current))
-    const reused = sameContent
-    const remapped = current !== undefined && !sameContent
-    const targetId = remapped ? newId(ID_KIND[entity.kind]) : entity.id
-    if (remapped) warnings.push(`实体 ${entity.id} 与目标库同 ID 内容不同，已导入为新副本`)
-    entityMap.set(entity.id, {
-      source: entity,
-      targetId,
-      reused,
-      remapped,
-      scope,
-      attributes: reused ? [] : baseAttributes,
-      baseAttributes,
-      ...(profileKey === undefined ? {} : { profileKey }),
+): Promise<Map<string, PlannedEntity>> {
+  const sources = new Map(snapshot.projects.map(project => [project.ref, project]))
+  const entries = snapshot.entities.map(entity => {
+    const source = normalizedSourceProject(entity, sources)
+    const project = source === undefined ? undefined : resolved.map.get(source.ref)
+    const explicit = source !== undefined && mapping !== undefined && Object.hasOwn(mapping, source.ref) ? mapping[source.ref] : undefined
+    const binding = bindingOf(entity, source, {
+      waiting: source !== undefined && project === undefined,
+      ...(project === undefined ? {} : { workspaceId: project.workspaceId }),
+      ...(typeof explicit === 'string' ? { requestedWorkspaceId: explicit } : {}),
     })
+    return { entity, binding, project }
+  })
+  const bindings = await findBindings(db, entries.map(entry => entry.binding.sourceKey))
+  const occupiedIds = new Set([...existing.keys(), ...Array.from(bindings.values(), binding => binding.entity_id)])
+  const entityMap = new Map<string, PlannedEntity>()
+  for (const { entity, binding, project } of entries) {
+    const known = bindings.get(binding.sourceKey)
+    const current = existing.get(entity.id)
+    const scope: Scope = entity.scope === 'global' ? { kind: 'global' }
+      : { kind: 'project', projectKey: project?.projectId ?? pendingProjectKey(binding.groupId as string) }
+    const isWorkspaceProfile = attributeString(entity.attributes, 'profileOwner') === 'workspace'
+      && attributeString(entity.attributes, 'chainRole') === 'profile'
+    const profileKey = isWorkspaceProfile ? project?.workspaceId : undefined
+    const planned: PlannedEntity = {
+      source: entity, targetId: known?.entity_id ?? entity.id,
+      reused: known !== undefined, remapped: false, scope, binding, knownBinding: known !== undefined,
+      attributes: [], baseAttributes: entity.attributes, ...(profileKey === undefined ? {} : { profileKey }),
+      ...(typeof known?.workspace_id === 'string' ? { assignedWorkspaceId: known.workspace_id } : {}),
+    }
+    if (known !== undefined) {
+      entityMap.set(entity.id, planned)
+      continue
+    }
+    if (binding.waiting) quarantine(planned)
+    const rebound = rewriteAttributes(entity, entity.id, planned.scope, planned.profileKey)
+    // 等待项只在同源组、同一 ID 且内容保持一致时复用；普通记忆不能跨隔离边界复用。
+    planned.reused = current !== undefined
+      && current.waiting_group_id === (binding.waiting ? binding.groupId : null)
+      && sameExisting(entity, planned.scope, rebound, current)
+    if (!planned.reused && occupiedIds.has(entity.id)) remap(planned, warnings)
+    const profile = profileIdentity(entity, planned.profileKey)
+    if (profile !== undefined && entity.isCurrent && entity.archivedAt === undefined && !planned.binding.waiting) {
+      const occupied = bindingIds.get(profile)
+      if (occupied !== undefined && occupied !== planned.targetId) {
+        quarantine(planned)
+        warnings.push(`画像链 ${entity.id} 的目标已有绑定，已保留在等待区`)
+      } else bindingIds.set(profile, planned.targetId)
+    }
+    entityMap.set(entity.id, planned)
   }
   return entityMap
 }
 
-function dropConflictingProfiles(
-  entityMap: Map<string, PlannedEntity>,
-  bindingIds: ReadonlyMap<string, string>,
-  warnings: string[],
-): boolean {
-  let changed = false
-  for (const [sourceId, planned] of [...entityMap.entries()]) {
-    if (planned.reused || planned.source.kind !== 'chain') continue
-    const owner = attributeString(planned.source.attributes, 'profileOwner')
-    const key = attributeString(planned.source.attributes, 'profileKey')
-    if (owner === undefined || key === undefined) continue
-    const existingId = bindingIds.get(`${owner}|${key}`)
-    if (existingId !== undefined && existingId !== planned.targetId) {
-      entityMap.delete(sourceId)
-      warnings.push(`目标库已有 ${owner}/${key} 画像链，跳过 ${sourceId}`)
-      changed = true
-    }
-  }
-  return changed
+function remap(planned: PlannedEntity, warnings: string[]): void {
+  planned.targetId = newId(ID_KIND[planned.source.kind])
+  planned.reused = false
+  planned.remapped = true
+  if (planned.binding.waiting) quarantine(planned)
+  warnings.push(`实体 ${planned.source.id} 的 ID 或引用与目标库不同，已保留为新副本`)
 }
 
-function resolveLifecycleRefs(
-  entityMap: Map<string, PlannedEntity>,
-  existing: ReadonlyMap<string, ExistingEntityRow>,
-  warnings: string[],
-): boolean {
-  let changed = false
-  const byTarget = new Map([...entityMap.values()].map(planned => [planned.targetId, planned]))
-  const liveTargets = new Set(byTarget.keys())
-  const resolveRef = (ref: string): string | undefined => {
-    const direct = entityMap.get(ref)?.targetId
-    if (direct !== undefined) return direct
-    const target = byTarget.get(ref)
-    if (target !== undefined && liveTargets.has(target.targetId)) return target.targetId
-    return existing.has(ref) ? ref : undefined
-  }
-  for (const [sourceId, planned] of [...entityMap.entries()]) {
-    const source = planned.source
-    if (source.supersededBy !== undefined) {
-      const targetSuperseded = resolveRef(source.supersededBy)
-      if (targetSuperseded === undefined) {
-        entityMap.delete(sourceId)
-        liveTargets.delete(planned.targetId)
-        warnings.push(`取代关系目标缺失，跳过 ${sourceId}`)
-        changed = true
-        continue
-      }
-      if (targetSuperseded !== source.supersededBy) {
-        planned.source = { ...source, supersededBy: targetSuperseded }
-        changed = true
+function propagateRemaps(entityMap: Map<string, PlannedEntity>, warnings: string[], bindingIds: ReadonlyMap<string, string>): void {
+  const consumers = new Map<string, Set<PlannedEntity>>()
+  for (const [id, planned] of entityMap) {
+    for (const target of [planned.source.supersededBy, planned.source.versionOf]) {
+      if (target !== undefined && !entityMap.has(target)) {
+        throw new TransferError('invalid-snapshot', `实体 ${id} 缺少取代或状态历史的关联实体`)
       }
     }
-    const current = planned.source
-    if (current.versionOf !== undefined) {
-      const targetParent = resolveRef(current.versionOf)
-      if (targetParent === undefined) {
-        entityMap.delete(sourceId)
-        liveTargets.delete(planned.targetId)
-        warnings.push(`状态历史父实体缺失，跳过 ${sourceId}`)
-        changed = true
-        continue
+    if (!planned.reused || planned.knownBinding) continue
+    const refs = [planned.source.supersededBy, planned.source.versionOf]
+    for (const attr of planned.baseAttributes) {
+      if (attr.name === 'group' && Array.isArray(attr.value)) {
+        refs.push(...attr.value.filter((value): value is string => typeof value === 'string'))
       }
-      if (targetParent !== current.versionOf) {
-        planned.source = { ...current, versionOf: targetParent }
-        changed = true
-      }
+      refs.push(...portableDynamicRefIds(attr))
+    }
+    for (const ref of refs) {
+      if (ref === undefined) continue
+      let items = consumers.get(ref)
+      if (items === undefined) { items = new Set(); consumers.set(ref, items) }
+      items.add(planned)
     }
   }
-  return changed
-}
-
-function remapReusedGroups(entityMap: Map<string, PlannedEntity>): boolean {
-  let changed = false
-  for (const planned of entityMap.values()) {
-    if (!planned.reused) continue
-    const needsGroupRemap = planned.baseAttributes.some(attribute =>
-      attribute.name === 'group'
-      && Array.isArray(attribute.value)
-      && attribute.value.some(member => {
-        if (typeof member !== 'string') return true
-        const target = entityMap.get(member)
-        return target === undefined || target.targetId !== member || !target.reused
-      }),
-    )
-    if (!needsGroupRemap && !dynamicRefsNeedRemap(planned, entityMap)) continue
-    planned.reused = false
-    planned.remapped = true
-    planned.targetId = newId(ID_KIND[planned.source.kind])
-    planned.attributes = planned.baseAttributes
-    changed = true
-  }
-  return changed
-}
-
-function normalizePlan(
-  entityMap: Map<string, PlannedEntity>,
-  existing: ReadonlyMap<string, ExistingEntityRow>,
-  bindingIds: ReadonlyMap<string, string>,
-  warnings: string[],
-): void {
-  for (let pass = 0; pass < Math.min(entityMap.size + 2, 16); pass += 1) {
-    const groupChanged = remapReusedGroups(entityMap)
-    const profileChanged = dropConflictingProfiles(entityMap, bindingIds, warnings)
-    const lifecycleChanged = resolveLifecycleRefs(entityMap, existing, warnings)
-    if (!groupChanged && !profileChanged && !lifecycleChanged) break
+  const queue = [...entityMap.values()].filter(entity => entity.targetId !== entity.source.id)
+  for (let index = 0; index < queue.length; index += 1) {
+    for (const dependent of consumers.get(queue[index]?.source.id ?? '') ?? []) {
+      if (!dependent.reused) continue
+      remap(dependent, warnings)
+      const profile = profileIdentity(dependent.source, dependent.profileKey)
+      if (profile !== undefined && dependent.source.isCurrent && dependent.source.archivedAt === undefined
+        && bindingIds.has(profile) && !dependent.binding.waiting) quarantine(dependent)
+      queue.push(dependent)
+    }
   }
 }
 
@@ -584,19 +370,14 @@ function rewritePlannedEntities(entityMap: Map<string, PlannedEntity>): void {
   for (const planned of entityMap.values()) {
     if (planned.reused) continue
     const rewritten = planned.baseAttributes.map(attribute => {
-      let next = attribute
       if (attribute.name === 'group' && Array.isArray(attribute.value)) {
-        const members = attribute.value
-          .map(member => typeof member === 'string' ? idMap.get(member) : undefined)
-          .filter((member): member is string => member !== undefined)
-        next = { ...next, value: members }
+        return { ...attribute, value: attribute.value.map(member => typeof member === 'string' ? idMap.get(member) ?? member : member) }
       }
-      if (next.valueKind === 'dynamic' && next.expr !== undefined) {
-        next = { ...next, expr: rewriteDynamicSpec(next.expr, idMap) as JsonValue }
-      }
-      return next
+      return normalizePortableDynamic(attribute, idMap)
     })
     const targetAttributes = rewriteAttributes({ ...planned.source, attributes: rewritten }, planned.targetId, planned.scope, planned.profileKey)
+    const supersededBy = planned.source.supersededBy === undefined ? undefined : idMap.get(planned.source.supersededBy)
+    const versionOf = planned.source.versionOf === undefined ? undefined : idMap.get(planned.source.versionOf)
     const contentKey = planned.source.kind === 'memory'
       ? contentHashOf({
           id: planned.targetId,
@@ -608,7 +389,9 @@ function rewritePlannedEntities(entityMap: Map<string, PlannedEntity>): void {
         })
       : planned.source.contentKey
     planned.attributes = targetAttributes
-    planned.source = { ...planned.source, attributes: targetAttributes, ...(contentKey === null ? {} : { contentKey }) }
+    planned.source = { ...planned.source, attributes: targetAttributes, ...(contentKey === null ? {} : { contentKey }),
+      ...(supersededBy === undefined ? {} : { supersededBy }), ...(versionOf === undefined ? {} : { versionOf }),
+    }
   }
 }
 
@@ -665,7 +448,7 @@ async function planEvidence(
     const sourceId = `portable:${item.sourceKeyHash}`
     // 快照来自另一环境：证据只能作为“导入观察”，不能继承 user/verification 的信任。
     const contentHash = byTarget.get(entityId)?.source.contentKey ?? item.contentHash
-    const key = `${entityId}|tool|${sourceId}|${contentHash}`
+    const key = `${entityId}|tool|${sourceId}`
     if (existingKeys.has(key) || seen.has(key)) {
       skipped += 1
       continue
@@ -698,18 +481,42 @@ async function planEmbeddings(
   for (const item of snapshot.embeddings) {
     const entityId = entityTarget.get(item.entityId)
     if (entityId === undefined || existing.has(entityId)) continue
+    const planned = entityMap.get(item.entityId)
+    if (planned === undefined || planned.baseAttributes.some(attr => attr.valueKind === 'dynamic'
+      || (typeof attr.value === 'object' && attr.value !== null && Object.hasOwn(attr.value, '$dynamic')))) continue
     embeddings.push({ source: { ...item, entityId }, entityId })
   }
   return embeddings
 }
 
-function planDependencies(snapshot: PortableSnapshot, entityTarget: ReadonlyMap<string, string>): PlannedDependency[] {
+function planDependencies(
+  snapshot: PortableSnapshot,
+  entityTarget: ReadonlyMap<string, string>,
+  entities: readonly PlannedEntity[],
+): PlannedDependency[] {
   const dependencies: PlannedDependency[] = []
+  const entityIds = new Set(entityTarget.values())
   for (const item of snapshot.dependencies) {
+    // 引用由生效的表达式重新派生，已暂停的脚本和缺失引用不产生调度边。
+    if (item.origin !== 'link' && item.origin !== 'nest') continue
     const sourceEntityId = entityTarget.get(item.sourceEntityId)
     const targetEntityId = entityTarget.get(item.targetEntityId)
     if (sourceEntityId === undefined || targetEntityId === undefined) continue
     dependencies.push({ source: { ...item, sourceEntityId, targetEntityId }, sourceEntityId, targetEntityId })
+  }
+  for (const planned of entities) {
+    if (planned.reused || planned.source.archivedAt !== undefined || planned.source.kind === 'state_version') continue
+    for (const ref of deriveReferences(planned.attributes.map(toAttribute))) {
+      if (!entityIds.has(ref.targetEntityId)) continue
+      dependencies.push({
+        sourceEntityId: planned.targetId, targetEntityId: ref.targetEntityId,
+        source: {
+          sourceEntityId: planned.targetId, sourceAttrName: ref.sourceAttrName, sourceOrdinal: ref.sourceOrdinal,
+          targetEntityId: ref.targetEntityId, targetAttrName: ref.targetAttrName ?? '', origin: 'reference',
+          relation: '', createdAt: planned.source.updatedAt,
+        },
+      })
+    }
   }
   return dependencies
 }
@@ -740,6 +547,8 @@ function buildCounts(input: {
     skippedEntities: input.snapshot.entities.length - finalEntities.length,
     skippedLinks: input.skippedLinks,
     skippedEvidence: input.skippedEvidence,
+    queuedEntities: newEntities.filter(entity => entity.binding.waiting).length,
+    recoveredEntities: 0,
   }
 }
 
@@ -749,22 +558,22 @@ async function buildPlan(
   mapping: Readonly<Record<string, string | null>> | undefined,
   target: readonly TargetProject[],
 ): Promise<Plan> {
-  assertSnapshot(snapshot)
   const warnings: string[] = []
   const resolved = resolveProjects(snapshot.projects, target, mapping)
   warnings.push(...resolved.warnings)
 
   const existing = await existingEntities(db, snapshot.entities.map(entity => entity.id))
-  const entityMap = planEntities(snapshot, resolved, existing, warnings)
 
   const profileBindings = (await db.query<{ entity_id: string; owner: string; key: string }>(
     `select entity_id, attrs->>'profileOwner' as owner, attrs->>'profileKey' as key
        from omb.entity_view
-      where kind='chain' and archived_at is null and is_current and lifecycle='active'
+      where kind='chain' and archived_at is null and is_current
         and attrs->>'chainRole'='profile'`,
   )).rows
   const bindingIds = new Map(profileBindings.map(row => [`${row.owner}|${row.key}`, row.entity_id]))
-  normalizePlan(entityMap, existing, bindingIds, warnings)
+  const entityMap = await planEntities(db, snapshot, resolved, existing, bindingIds, mapping, warnings)
+  propagateRemaps(entityMap, warnings, bindingIds)
+  await respectSavedDestinations(db, [...entityMap.values()].filter(item => !item.reused), warnings)
   rewritePlannedEntities(entityMap)
 
   const entityTarget = new Map([...entityMap.entries()].map(([sourceId, planned]) => [sourceId, planned.targetId]))
@@ -773,7 +582,7 @@ async function buildPlan(
   const chainMembers = planChainMembers(snapshot, entityTarget)
   const plannedEvidence = await planEvidence(db, snapshot, entityMap, entityTarget)
   const embeddings = await planEmbeddings(db, snapshot, entityMap, entityTarget)
-  const dependencies = planDependencies(snapshot, entityTarget)
+  const dependencies = planDependencies(snapshot, entityTarget, [...entityMap.values()])
   const counts = buildCounts({
     snapshot,
     entityMap,
@@ -798,6 +607,33 @@ async function buildPlan(
   }
 }
 
+function reviewToken(snapshot: PortableSnapshot, plan: Plan | RecoveryPlan): string {
+  const decisions = 'entities' in plan
+    ? plan.entities.map(entity => [entity.source.id, entity.reused ? entity.targetId : entity.remapped ? 'copy' : 'new',
+        entity.binding.waiting, entity.binding.workspaceId ?? null, entity.binding.requestedWorkspaceId ?? null,
+        entity.assignedWorkspaceId ?? null])
+    : plan.candidates.map(({ row, binding }) => [row.id, Number(row.revision), binding.originalProjectKey ?? null,
+        binding.requestedWorkspaceId ?? null])
+  // 逐行摘要，避免把大型快照再次组装成与上传体等大的字符串。
+  const hash = createHash('sha256')
+  const append = (value: unknown): void => { hash.update(JSON.stringify(value)).update('\n') }
+  append([snapshot.format, snapshot.formatVersion, snapshot.createdAt, plan.projects, plan.counts,
+    'sourceWorkspaceId' in plan ? plan.sourceWorkspaceId : null])
+  for (const table of [snapshot.schemaMigrations, snapshot.schemaChecksums, snapshot.projects, snapshot.entities,
+    snapshot.links, snapshot.chainMembers, snapshot.evidence, snapshot.embeddings, snapshot.dependencies, decisions]) {
+    append(table.length)
+    for (const row of table) append(row)
+  }
+  return hash.digest('hex')
+}
+
+function assertReviewed(snapshot: PortableSnapshot, plan: Plan | RecoveryPlan, options: ImportOptions): void {
+  if (options.targetsCurrent?.() === false
+    || (options.expectedPlanToken !== undefined && options.expectedPlanToken !== reviewToken(snapshot, plan))) {
+    throw new TransferError('preview-changed', '工作区或待处理的记录已改变，请重新预览再确认')
+  }
+}
+
 /** 只读预览：不写库、不生成备份。 */
 export async function previewPortableImport(
   db: PostgresDb,
@@ -805,22 +641,28 @@ export async function previewPortableImport(
   options: ImportOptions = {},
 ): Promise<ImportPreview> {
   assertSnapshot(snapshot)
-  const live = db as unknown as TransferDb
-  const targetSchema = await assertSchema(live, snapshot)
-  const target = options.targetProjectRows ?? await targetProjects(live)
-  const plan = await buildPlan(live, snapshot, options.mapping, target)
-  return {
-    ok: true,
-    formatVersion: snapshot.formatVersion,
-    createdAt: snapshot.createdAt,
-    sourceSchema: snapshot.schemaMigrations,
-    targetSchema,
-    projects: plan.projects,
-    targetProjects: target,
-    counts: plan.counts,
-    warnings: plan.warnings,
-    mappingRequired: plan.projects.some(project => project.matchedWorkspaceId === undefined),
-  }
+  return db.transaction(async client => {
+    await client.query('set transaction isolation level repeatable read read only')
+    const live = client as unknown as TransferDb
+    const targetSchema = await assertSchema(live, snapshot)
+    const target = options.targetProjectRows ?? await targetProjects(live)
+    const plan = options.recoverFromWorkspaceId === undefined
+      ? await buildPlan(live, snapshot, options.mapping, target)
+      : await planRecovery(live, snapshot, target, options.recoverFromWorkspaceId, options.mapping)
+    return {
+      ok: true,
+      formatVersion: snapshot.formatVersion,
+      createdAt: snapshot.createdAt,
+      sourceSchema: snapshot.schemaMigrations,
+      targetSchema,
+      projects: plan.projects,
+      targetProjects: target,
+      counts: plan.counts,
+      warnings: plan.warnings,
+      mappingRequired: plan.projects.some(project => project.matchedWorkspaceId === undefined),
+      planToken: reviewToken(snapshot, plan),
+    }
+  })
 }
 
 /** 事务导入；调用方负责在事务前生成备份。任何错误都会回滚。 */
@@ -836,9 +678,18 @@ export async function importPortableSnapshot(
   const result = await db.transactionWithin(120_000, async (client: PoolClient) => {
     const tx = client as unknown as TransferDb
     await tx.query("select pg_advisory_xact_lock(hashtext('omb:portable-import'))")
+    if (options.recoverFromWorkspaceId !== undefined) {
+      const plan = await planRecovery(tx, snapshot, target, options.recoverFromWorkspaceId, options.mapping, true)
+      assertReviewed(snapshot, plan, options)
+      await applyRecovery(client, plan)
+      if (options.targetsCurrent?.() === false) throw new TransferError('preview-changed', '工作区发生变化，请重新预览')
+      return { plan, counts: plan.counts }
+    }
     const plan = await buildPlan(tx, snapshot, options.mapping, target)
+    assertReviewed(snapshot, plan, options)
     await insertEntities(tx, plan)
     await insertAttributes(tx, plan)
+    await insertBindings(tx, plan.entities.filter(entity => !entity.reused).map(entity => ({ entityId: entity.targetId, binding: entity.binding })))
     await insertViewsAndTriggers(tx, plan)
     const links = await insertLinks(tx, plan)
     const chainMembers = await insertChainMembers(tx, plan)
@@ -846,6 +697,7 @@ export async function importPortableSnapshot(
     const embeddings = await insertEmbeddings(tx, plan)
     await insertDependencies(tx, plan)
     await insertStateBoard(tx, plan)
+    if (options.targetsCurrent?.() === false) throw new TransferError('preview-changed', '工作区发生变化，请重新预览')
     return {
       plan,
       counts: { ...plan.counts, links, chainMembers, evidence, embeddings },
@@ -858,6 +710,3 @@ export async function importPortableSnapshot(
     warnings: result.plan.warnings,
   }
 }
-
-
-

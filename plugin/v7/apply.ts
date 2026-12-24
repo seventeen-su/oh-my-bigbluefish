@@ -44,6 +44,7 @@ import { createToolRuntime } from './tool-runtime.js'
 import { createT1Session } from './t1-session.js'
 import { createDisposer } from './teardown.js'
 import { createTransferRoutes } from './transfer-routes.js'
+import { createMigrationRuntime } from './migration-runtime.js'
 import type { LazyInitializer } from './startup.js'
 import { acquireOmbRuntime } from './instance.js'
 import type { ParsedV7Config } from './config.js'
@@ -208,6 +209,10 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
   handles.event = eventRuntime
 
   // 加载期只发起、不等待初始化；失败由下一次真实调用重试。
+  const migration = createMigrationRuntime(ctx, {
+    db: store.db, logger, enabled: config.jobs,
+    ready: async () => await startupRef.current?.ensureReady() === true,
+  })
   const boot = createBoot({
     config,
     logger,
@@ -222,8 +227,14 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     projection,
     eventRuntime,
     consolidation,
+    onReady: migration.request,
   })
   startupRef.current = boot.startup
+  try {
+    ctx.inject?.(['workspaceRegistry', 'agents'], () => migration.request())
+  } catch (error) {
+    logger.debug('等待区可选宿主服务未立即就绪', error)
+  }
 
   const statusDeps: StatusDeps = {
     config,
@@ -232,6 +243,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     embedder,
     queue,
     startup: boot.startup,
+    migrationStatus: migration.status,
     managedDb,
     projectionStatusLines: () => projection.statusLines(),
     runtimeStatusLines: () => eventRuntime.runtimeStatusLines(),
@@ -252,7 +264,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
 
   // 项目身份解析器是单一实例：工具、pre-step、事件捕获共用同一份缓存，
   // 不重复跑 git；解析出的身份登记到 omb.project_identity 供旧 projectKey 兼容匹配。
-  const identities = createIdentityWiring({ store, logger })
+  const identities = createIdentityWiring({ store, logger, onRegistered: migration.request })
 
   const runtime = createToolRuntime({
     requireReady: () => boot.requireReady(),
@@ -309,7 +321,10 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
   const installRoutes = (scope: HostContextLike): void => {
     if (routesDisposed) return
     routeHandle?.dispose()
-    routeHandle = createTransferRoutes(scope, { db: store.db, logger })
+    routeHandle = createTransferRoutes(scope, {
+      db: store.db, logger, ready: () => boot.startup.ensureReady(), targets: migration.targets,
+      targetsSignature: migration.targetsSignature, requestAssignment: migration.request, activity: migration.status,
+    })
     if (routesDisposed) {
       routeHandle.dispose()
       routeHandle = undefined
@@ -341,5 +356,6 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     store,
     managedDb,
     transferRoutes,
+    migration,
   })
 }

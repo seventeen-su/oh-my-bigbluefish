@@ -9,7 +9,7 @@ import {
   type AuditTenant,
   type EntityScopeFact,
 } from '../../domain/audit.js'
-import { OmbFailure, forbidden, internal } from '../../domain/errors.js'
+import { OmbFailure, forbidden, internal, notFound } from '../../domain/errors.js'
 import type { AuditEntry, AuditRecord } from '../../ports/observability.js'
 import type { CommandMeta, DomainEvent, DomainEventType } from '../../app/commands/index.js'
 import { iso } from './db.js'
@@ -245,6 +245,29 @@ export interface AuditQueryable {
   ): Promise<{ readonly rows: T[] }>
 }
 
+/** 写入侧只隔离等待分配；归档、历史或还未生成派生视图的新实体不算等待。 */
+export async function pendingTransferIds(db: AuditQueryable, ids: readonly string[]): Promise<ReadonlySet<string>> {
+  if (ids.length === 0) return new Set()
+  const rows = await db.query<{ entity_id: string }>(
+    'select entity_id from omb.transfer_binding where entity_id = any($1::text[]) and assigned_at is null',
+    [ids],
+  )
+  return new Set(rows.rows.map(row => row.entity_id))
+}
+
+/** 迁移先锁实体再改变归属；与其串行，并用锁后的新语句检查等待状态。 */
+export async function lockTransferTargets(
+  client: PoolClient,
+  ids: readonly string[],
+  mode: 'update' | 'reference' = 'reference',
+): Promise<void> {
+  if (ids.length === 0) return
+  await client.query(mode === 'update'
+    ? 'select id from omb.entity where id = any($1::text[]) order by id for update'
+    : 'select id from omb.entity where id = any($1::text[]) order by id for key share', [ids])
+  if ((await pendingTransferIds(client, ids)).size !== 0) throw new OmbFailure(notFound('实体不存在'))
+}
+
 /** 审计行里做授权判定所需的列；不回传 before/after（可能含正文）。 */
 export interface AuditAccessRow {
   readonly id: number
@@ -270,8 +293,10 @@ interface AuditAccessDbRow {
 export async function readAuditAccessRow(db: AuditQueryable, auditId: number): Promise<AuditAccessRow | undefined> {
   const result = await db.query<AuditAccessDbRow>(
     `select id::text as id, action, actor, actor_kind, source, target_ids, rolled_back_at
-       from omb.audit_log
-      where id = $1`,
+       from omb.audit_log a
+      where a.id = $1 and not exists (
+        select 1 from omb.transfer_binding b where b.entity_id = any(a.target_ids) and b.assigned_at is null
+      )`,
     [auditId],
   )
   return result.rows[0] === undefined ? undefined : auditAccessOf(result.rows[0])
@@ -301,7 +326,7 @@ export function rollbackFactsOf(row: AuditAccessRow): AuditRollbackFacts {
 }
 
 /**
- * 批量读取实体作用域（entity_view 是写入事务内派生的读模型，含归档行）。
+ * 批量读取可用实体作用域（含归档行，不含等待分配的实体）。
  * 缺失的 id 不返回：调用方必须把“查不到作用域”当成不可证明归属并拒绝。
  */
 export async function readEntityScopes(
@@ -312,7 +337,7 @@ export async function readEntityScopes(
   if (unique.length === 0) return new Map()
   const result = await db.query<{ entity_id: string; scope: string; project_key: string }>(
     `select entity_id, scope, project_key
-       from omb.entity_view
+       from omb.available_entity_view
       where entity_id = any($1::text[])`,
     [unique],
   )
@@ -346,7 +371,10 @@ export async function readLinkEndpoints(
   linkId: string,
 ): Promise<{ readonly fromId: string; readonly toId: string } | undefined> {
   const result = await db.query<{ from_id: string; to_id: string }>(
-    'select from_id, to_id from omb.link where id = $1',
+    `select l.from_id, l.to_id from omb.link l
+     join omb.available_entity_view f on f.entity_id = l.from_id
+     join omb.available_entity_view t on t.entity_id = l.to_id
+     where l.id = $1`,
     [linkId],
   )
   const row = result.rows[0]
@@ -424,7 +452,7 @@ export async function listAuditWithinTenant(
            ) as ids,
            count(*) filter (where v.entity_id is null)::int as hidden_count
            from unnest(a.target_ids) with ordinality as t(entity_id, ordinality)
-           left join omb.entity_view v
+           left join omb.available_entity_view v
              on v.entity_id = t.entity_id
             and (v.scope = 'global' or v.project_key = any($2::text[]))
        ) visible

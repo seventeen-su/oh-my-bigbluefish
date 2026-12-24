@@ -7,7 +7,7 @@ import type { CommandMeta, CommandOutcome } from '../../app/commands/index.js'
 import { iso } from './db.js'
 import { deleteLinkDependencyEdges, insertLinkDependencyEdges } from './dependency.js'
 import type { EntityRow } from './rows.js'
-import { insertEvent, nextStreamVersion } from './writer-audit.js'
+import { insertEvent, lockTransferTargets, nextStreamVersion, pendingTransferIds } from './writer-audit.js'
 import { noopOutcome, projectionToken, revisionConflict, toJson } from './writer-support.js'
 
 /**
@@ -54,10 +54,12 @@ export async function createLinkCommand(client: PoolClient, input: LinkInput, me
     throw new OmbFailure(conflict('supersedes 必须通过取代（omb_link relation=supersedes / omb_admin action=supersede）建立'))
   }
   const endpoints = await client.query<EntityRow>(
-    'select * from omb.entity where id = any($1::text[])',
+    'select * from omb.entity where id = any($1::text[]) order by id for key share',
     [[input.fromId, input.toId]],
   )
-  if (endpoints.rowCount !== 2) throw new OmbFailure(notFound('链接端点不存在'))
+  if (endpoints.rowCount !== 2 || (await pendingTransferIds(client, [input.fromId, input.toId])).size !== 0) {
+    throw new OmbFailure(notFound('链接端点不存在'))
+  }
   if (input.allowArchived !== true && endpoints.rows.some(row => row.archived_at !== null)) {
     throw new OmbFailure({ code: 'archived', message: '不能链接已归档实体' })
   }
@@ -134,9 +136,13 @@ export async function createLinkCommand(client: PoolClient, input: LinkInput, me
 }
 
 export async function unlinkCommand(client: PoolClient, id: string, meta: CommandMeta): Promise<CommandOutcome> {
-  const current = await client.query<LinkRow>('select * from omb.link where id = $1 for update', [id])
+  const current = await client.query<LinkRow>('select * from omb.link where id = $1', [id])
   const row = current.rows[0]
   if (row === undefined || row.archived_at !== null) return noopOutcome('')
+  await lockTransferTargets(client, [row.from_id, row.to_id])
+  // 先锁端点后锁链接，与回滚保持相同的锁顺序。
+  const locked = await client.query('select 1 from omb.link where id = $1 and archived_at is null for update', [id])
+  if (locked.rowCount === 0) return noopOutcome('')
   // 仍在生效的取代边不能单独摘掉：那会让旧实体停在 superseded 却没有 succeeded-by。
   // 撤销取代要走审计回滚（unsupersede），它同时恢复生命周期与有效期。
   if (row.relation === 'supersedes') {

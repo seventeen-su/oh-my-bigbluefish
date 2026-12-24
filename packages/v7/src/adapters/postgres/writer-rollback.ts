@@ -19,7 +19,7 @@ import {
   replaceReferenceDependencyEdges,
 } from './dependency.js'
 import { buildViewValues, mapEntity, type EntityRow } from './rows.js'
-import { assertRollbackTenantAllowed, insertAudit, rollbackFactsOf } from './writer-audit.js'
+import { assertRollbackTenantAllowed, insertAudit, lockTransferTargets, rollbackFactsOf } from './writer-audit.js'
 import {
   asAttributeQuery,
   assertChainMemberKinds,
@@ -134,6 +134,21 @@ export async function rollbackAudit(
     throw new OmbFailure(internal(`审计记录没有可执行 inverse：${auditId}`))
   }
   const inverse = row.inverse as Record<string, JsonValue>
+  const affected = [...row.target_ids]
+  // 旧账本可能没有完整的 target_ids；同时检查真正由 inverse 写入的端点。
+  for (const field of ['entityId', 'oldId', 'newId']) {
+    const id = asString(inverse[field])
+    if (id !== undefined) affected.push(id)
+  }
+  const inverseLinkId = asString(inverse['linkId'])
+  if (inverseLinkId !== undefined) {
+    const endpoints = await client.query<{ from_id: string; to_id: string }>(
+      'select from_id, to_id from omb.link where id = $1',
+      [inverseLinkId],
+    )
+    for (const link of endpoints.rows) affected.push(link.from_id, link.to_id)
+  }
+  await lockTransferTargets(client, affected, 'update')
   // 越权校验先于 CAS/写数据：跨项目回滚不允许尝试“先改再看结果”。
   await assertRollbackTenantAllowed(
     client,
@@ -378,18 +393,23 @@ export async function rollbackAudit(
       throw new OmbFailure(internal('restore_attr_rows inverse 缺少 from/to/rows'))
     }
     const names = [from, to]
+    const snapshots = rows.filter((raw): raw is Record<string, JsonValue> => isPlainObject(raw))
+    // 旧改名审计也会抓取别的实体仅有 canonical 名的属性；这些行没有被改，不能回写。
+    const targets = new Set(row.target_ids.length > 0 ? row.target_ids : snapshots
+      .filter(record => record['name'] === from)
+      .flatMap(record => typeof record['entity_id'] === 'string' ? [record['entity_id']] : []))
     const entityIds = new Set<string>()
     const grouped = new Map<string, Record<string, JsonValue>[]>()
-    for (const raw of rows) {
-      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+    for (const raw of snapshots) {
       const record = raw as Record<string, JsonValue>
       const entityId = asString(record['entity_id'])
-      if (entityId === undefined) continue
+      if (entityId === undefined || !targets.has(entityId)) continue
       entityIds.add(entityId)
       const list = grouped.get(entityId) ?? []
       list.push(record)
       grouped.set(entityId, list)
     }
+    if (row.target_ids.length === 0) await lockTransferTargets(client, [...entityIds], 'update')
     for (const entityId of entityIds) {
       await client.query('delete from omb.attribute where entity_id = $1 and name = any($2::text[])', [entityId, names])
       for (const record of grouped.get(entityId) ?? []) {

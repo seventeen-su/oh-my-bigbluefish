@@ -113,7 +113,7 @@ export async function writeAdoptionReceipt(
   const present = new Set<string>()
   if (entityIds.length > 0) {
     const rows = await client.query<{ id: string }>(
-      'select id from omb.entity where id = any($1::text[])',
+      'select entity_id as id from omb.available_entity_view where entity_id = any($1::text[])',
       [entityIds],
     )
     for (const row of rows.rows) present.add(row.id)
@@ -226,6 +226,7 @@ async function hasKeptReceipt(
     `select 1
        from omb.adoption_receipt_hit h
        join omb.adoption_receipt r on r.trace_id = h.trace_id
+       join omb.available_entity_view v on v.entity_id = h.entity_id
       where h.entity_id = $1
         and h.disposition = 'kept'
         and (r.session_id = $2 or (r.session_id is null and $3::text is not null and h.trace_id = $3))

@@ -353,23 +353,25 @@ select status, revision::bigint as revision
 // ---------------------------------------------------------------------------
 
 export const PREFERENCE_BOARD_READ_SQL = `
-select entity_id, title, summary, salience::real as salience, kind, scope,
-       project_key, applies_to, revision::bigint as revision, updated_at
-  from omb.preference_board
- where scope = $1
+select pb.entity_id, pb.title, pb.summary, pb.salience::real as salience, pb.kind, pb.scope,
+       pb.project_key, pb.applies_to, pb.revision::bigint as revision, pb.updated_at
+  from omb.preference_board pb
+ where pb.scope = $1
+   and not exists (select 1 from omb.transfer_binding b where b.entity_id = pb.entity_id and b.assigned_at is null)
  -- profile 的词序大于 preference；DESC 让画像段先出现，同时匹配 global_order 索引。
- order by kind desc, salience desc, updated_at desc, entity_id asc
+ order by pb.kind desc, pb.salience desc, pb.updated_at desc, pb.entity_id asc
  limit $2
 `
 
 /** 项目内偏好：复用 legacy_keys 兼容匹配，旧 projectKey 的行在迁移后仍命中。 */
 export const PREFERENCE_BOARD_PROJECT_READ_SQL = `
-select entity_id, title, summary, salience::real as salience, kind, scope,
-       project_key, applies_to, revision::bigint as revision, updated_at
-  from omb.preference_board
- where scope = 'project' and kind = 'preference'
-   and ${sameProjectClause('project_key', '$1')}
- order by salience desc, updated_at desc, entity_id asc
+select pb.entity_id, pb.title, pb.summary, pb.salience::real as salience, pb.kind, pb.scope,
+       pb.project_key, pb.applies_to, pb.revision::bigint as revision, pb.updated_at
+  from omb.preference_board pb
+ where pb.scope = 'project' and pb.kind = 'preference'
+   and not exists (select 1 from omb.transfer_binding b where b.entity_id = pb.entity_id and b.assigned_at is null)
+   and ${sameProjectClause('pb.project_key', '$1')}
+ order by pb.salience desc, pb.updated_at desc, pb.entity_id asc
  limit $2
 `
 
@@ -378,7 +380,7 @@ select sb.entity_id, sb.title, sb.status, sb.project_key, sb.event_time,
        coalesce(nullif(v.attrs->>'taskId', ''), nullif(v.attrs->>'goalId', '')) as task_id,
        sb.revision::bigint as revision, sb.updated_at
   from omb.state_board sb
-  left join omb.entity_view v on v.entity_id = sb.entity_id
+  join omb.available_entity_view v on v.entity_id = sb.entity_id
  where ${sameProjectClause('sb.project_key', '$1')}
  order by (case sb.status when 'in_progress' then 0 when 'blocked' then 1 else 2 end),
           sb.event_time desc nulls last, sb.entity_id asc
@@ -428,11 +430,12 @@ select board.projection,
   from (values ('preference_board'), ('state_board')) as board(projection)
   left join omb.projection_watermark w on w.projection = board.projection
   left join (
-    select projection, count(*)::int as unprojected
-      from omb.projection_task
-     where projection in ('preference_board', 'state_board')
-       and status in ('pending', 'claimed')
-     group by projection
+    select pt.projection, count(*)::int as unprojected
+      from omb.projection_task pt
+      join omb.available_entity_view v on v.entity_id = pt.entity_id
+     where pt.projection in ('preference_board', 'state_board')
+       and pt.status in ('pending', 'claimed')
+     group by pt.projection
   ) t on t.projection = board.projection
 `
 
@@ -498,7 +501,7 @@ with candidate as (
        where a.entity_id = e.id and a.name = 'appliesTo'
        order by a.ordinal limit 1
     ) at on true
-    left join omb.entity_view v on v.entity_id = e.id
+    join omb.available_entity_view v on v.entity_id = e.id
    where e.kind = 'memory'
      and e.archived_at is null and e.is_current and e.lifecycle = 'active'
 ),
@@ -546,6 +549,7 @@ select e.id as entity_id,
        e.revision::bigint as revision,
        e.updated_at as updated_at
   from omb.entity e
+  join omb.available_entity_view v on v.entity_id = e.id
   join lateral (
     select a.value from omb.attribute a
      where a.entity_id = e.id and a.name = 'scope'
@@ -632,10 +636,11 @@ const PREFERENCE_BOARD_DELETE_SQL = 'delete from omb.preference_board where enti
 const STATE_BOARD_DELETE_SQL = 'delete from omb.state_board where entity_id = $1'
 
 const PREFERENCE_BOARD_ROW_SQL = `
-select entity_id, title, summary, salience::real as salience, kind, scope,
-       project_key, applies_to, revision::bigint as revision, updated_at
-  from omb.preference_board
- where entity_id = $1
+select pb.entity_id, pb.title, pb.summary, pb.salience::real as salience, pb.kind, pb.scope,
+       pb.project_key, pb.applies_to, pb.revision::bigint as revision, pb.updated_at
+  from omb.preference_board pb
+ where pb.entity_id = $1
+   and not exists (select 1 from omb.transfer_binding b where b.entity_id = pb.entity_id and b.assigned_at is null)
 `
 
 const STATE_BOARD_ROW_SQL = `
@@ -643,17 +648,18 @@ select sb.entity_id, sb.title, sb.status, sb.project_key, sb.event_time,
        coalesce(nullif(v.attrs->>'taskId', ''), nullif(v.attrs->>'goalId', '')) as task_id,
        sb.revision::bigint as revision, sb.updated_at
   from omb.state_board sb
-  left join omb.entity_view v on v.entity_id = sb.entity_id
+  join omb.available_entity_view v on v.entity_id = sb.entity_id
  where sb.entity_id = $1
 `
 
-/** 源行时间：entity.updated_at 与属性行 updated_at 的最大值（动态缓存重建只动属性行）。 */
+/** 源行时间及锁：与迁移使用同一实体锁，防止旧任务在实体被放入等待区后重建看板。 */
 const SOURCE_UPDATED_AT_SQL = `
-select greatest(e.updated_at, coalesce(max(a.updated_at), e.updated_at)) as source_updated_at
+select case when exists (select 1 from omb.available_entity_view v where v.entity_id = e.id)
+       then greatest(e.updated_at, (select max(a.updated_at) from omb.attribute a where a.entity_id = e.id))
+       end as source_updated_at
   from omb.entity e
-  left join omb.attribute a on a.entity_id = e.id
  where e.id = $1
- group by e.id, e.updated_at
+ for share of e
 `
 
 // ---------------------------------------------------------------------------

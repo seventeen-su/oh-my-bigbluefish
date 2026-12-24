@@ -10,7 +10,7 @@
  * - 失败只记录“上一次错误”，下一次真实调用仍会重试；
  * - 分步幂等：迁移成功后不再重跑；队列注册/启动失败后只补未完成的部分。
  */
-import { migrateDatabase } from '../../packages/v7/src/adapters/postgres/migrate.js'
+import { assertTransferSchema, migrateDatabase } from '../../packages/v7/src/adapters/postgres/migrate.js'
 import type { PostgresStore } from '../../packages/v7/src/adapters/postgres/store.js'
 import type { ManagedPostgresHandle } from '../../packages/v7/src/adapters/postgres/managed.js'
 import type { PostgresMaintenance } from '../../packages/v7/src/adapters/postgres/maintenance.js'
@@ -43,6 +43,7 @@ export interface BootDeps {
   readonly projection: ProjectionRuntime
   readonly eventRuntime: EventRuntime
   readonly consolidation: ConsolidationRuntime
+  readonly onReady?: () => void
 }
 
 export interface BootHandle {
@@ -59,6 +60,7 @@ export interface BootHandle {
 export function createBoot(deps: BootDeps): BootHandle {
   const { config, logger, clock, store, embedder, queue } = deps
   let migrated = false
+  let schemaVerified = false
   let embedJobRegistered = false
   let consolidationJobsRegistered = false
   let queueStarted = false
@@ -92,6 +94,11 @@ export function createBoot(deps: BootDeps): BootHandle {
           logger.warn('清理过期检查点状态失败', { reason: messageOf(error) })
         })
         migrated = true
+      }
+      assertOpen()
+      if (!schemaVerified) {
+        await assertTransferSchema(store.db)
+        schemaVerified = true
       }
       assertOpen()
       // 投影不依赖后台任务开关：jobs=false 也要维护读模型/提供 lag 读数。
@@ -130,6 +137,7 @@ export function createBoot(deps: BootDeps): BootHandle {
       // 执行完的 rearm 续期；不再有 setInterval/固定节拍。
       await deps.consolidation.ensure()
       assertOpen()
+      deps.onReady?.()
     },
   })
 

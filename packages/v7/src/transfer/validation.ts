@@ -177,11 +177,25 @@ function assertRelations(root: Record<string, unknown>): void {
   }
 }
 
+function assertDepth(root: Record<string, unknown>): void {
+  // 不让异常深度击穿后续规范 JSON / 指纹计算的调用栈。
+  const stack: { value: unknown; depth: number }[] = [{ value: root, depth: 0 }]
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()!
+    if (typeof value !== 'object' || value === null) continue
+    if (depth > 64) snapshotError('快照 JSON 嵌套超过 64 层')
+    for (const item of Object.values(value)) {
+      if (typeof item === 'object' && item !== null) stack.push({ value: item, depth: depth + 1 })
+    }
+  }
+}
+
 export function assertSnapshot(value: PortableSnapshot): void {
   const root = recordOf(value, 'snapshot') as unknown as Record<string, unknown>
   if (root['format'] !== PORTABLE_FORMAT || root['formatVersion'] !== PORTABLE_FORMAT_VERSION) {
     throw new TransferError('unsupported-format', `不支持快照格式：${String(root['format'])} v${String(root['formatVersion'])}`)
   }
+  assertDepth(root)
   textOf(root['createdAt'], 'createdAt', 64)
   const migrations = listOf(root['schemaMigrations'], 'schemaMigrations')
   if (!migrations.every(name => typeof name === 'string')) snapshotError('schemaMigrations 必须是字符串数组')

@@ -31,6 +31,7 @@ interface IdentityStore {
 export interface IdentityWiringDeps {
   readonly store: IdentityStore
   readonly logger: Logger
+  readonly onRegistered?: () => void
 }
 
 export interface IdentityWiring {
@@ -74,6 +75,7 @@ export function createIdentityWiring(deps: IdentityWiringDeps): IdentityWiring {
     const promise = record.call(deps.store, identity).then(() => {
       recorded.add(key)
       warned.delete(key)
+      deps.onRegistered?.()
     }, error => {
       // 数据库未就绪/迁移未到位：只记一次日志，下次解析同一身份重试。
       if (!warned.has(key)) {

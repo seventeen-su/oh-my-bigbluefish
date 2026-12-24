@@ -71,6 +71,7 @@ export interface DisposerOptions {
   readonly store: { close(): Promise<void> }
   /** 插件页导出/导入路由；宿主没有 webServer 时是空句柄。 */
   readonly transferRoutes?: { dispose(): void }
+  readonly migration?: { stop(): Promise<void> }
   /** 受管 PostgreSQL 的进程级句柄；`managePostgres=false` 时 undefined。 */
   readonly managedDb: {
     release(): Promise<void>
@@ -117,6 +118,9 @@ async function disposeOnce(options: DisposerOptions): Promise<void> {
   unregister('promptSink', () => options.promptSink.dispose())
   unregister('checkpointSink', () => options.checkpointSink.dispose())
   unregister('transferRoutes', () => options.transferRoutes?.dispose())
+  const migrationDrain = options.migration?.stop().catch(error => {
+    logger.warn('迁移分配器关闭失败', { reason: messageOf(error) })
+  })
   unregister('preStep', () => options.hooks.preStep?.())
   unregister('toolPostExecute', () => options.hooks.toolPostExecute?.())
   unregister('toolPreExecute', () => options.hooks.toolPreExecute?.())
@@ -147,6 +151,7 @@ async function disposeOnce(options: DisposerOptions): Promise<void> {
         { name: 'session.flush', run: () => options.session.flush?.() ?? Promise.resolve() },
         { name: 'eventRuntime.stop', run: () => options.eventRuntime.stop() },
         { name: 'projection.stop', run: () => options.projection.stop() },
+        ...(migrationDrain === undefined ? [] : [{ name: 'migration.stop', run: () => migrationDrain }]),
         { name: 'queue.stop', run: () => options.queue.stop() },
         { name: 'embedder.close', run: () => options.embedder.close() },
       ],

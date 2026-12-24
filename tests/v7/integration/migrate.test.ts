@@ -1226,6 +1226,35 @@ describe('OMB v7.x schema expand 与回填（真实 PostgreSQL）', () => {
     ])
   })
 
+  it('028 只在已有库追加等待区；检查模式不写，升级后业务行完整且可重复运行', async () => {
+    const migration = '028_transfer_waiting.sql'
+    const body = `select (select jsonb_agg(to_jsonb(e) order by id) from omb.entity e) as entities,
+      (select jsonb_agg(to_jsonb(a) order by entity_id, ordinal, name) from omb.attribute a) as attributes,
+      (select jsonb_agg(to_jsonb(audit) order by id) from omb.audit_log audit) as audit,
+      (select jsonb_agg(to_jsonb(v) order by entity_id) from omb.entity_view v) as views`
+    const before = (await client.query(body)).rows
+    // 此套件独占的库中还原升级前结构；不移除任何已有业务对象或行。
+    await client.query('drop view omb.available_entity_view')
+    await client.query('drop table omb.transfer_binding, omb.transfer_group')
+    await client.query('delete from omb.schema_migrations where name = $1', [migration])
+    const setup = (args: string[]) => new Promise<{ code: number; stdout: string }>((resolveResult, reject) => {
+      execFile(process.execPath, [join(REPO_ROOT, 'scripts/v7-db-setup.mjs'), ...args], {
+        env: { ...process.env, OMB_INSTALL_DATABASE_URL: TEST_DATABASE_URL, OMB_RUNTIME_ROLE: '' },
+      }, (error, stdout) => {
+        const code = error?.code ?? 0
+        if (typeof code !== 'number') reject(error)
+        else resolveResult({ code, stdout })
+      })
+    })
+    expect(await setup(['--check'])).toEqual({ code: 2, stdout: expect.stringContaining(migration) })
+    expect((await client.query("select to_regclass('omb.transfer_binding') as binding")).rows[0]?.binding).toBeNull()
+    expect(await setup([])).toEqual({ code: 0, stdout: expect.stringContaining('已应用 1 个迁移') })
+    expect(await setup(['--check'])).toEqual({ code: 0, stdout: expect.stringContaining('本次未写入') })
+    expect((await migrateDatabase(TEST_DATABASE_URL)).applied).toEqual([])
+    expect((await client.query(body)).rows).toEqual(before)
+    expect((await client.query('select count(*)::int as n from omb.transfer_binding')).rows).toEqual([{ n: 0 }])
+  })
+
   it('给定偏好源后来被归档当再回填则看板残留行被清理且不改其它读模型', async () => {
     await client.query('update omb.entity_view set archived_at = $1 where entity_id = $2', [
       '2026-11-23T00:00:00Z',

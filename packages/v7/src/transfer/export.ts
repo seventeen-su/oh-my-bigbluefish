@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { PostgresDb } from '../adapters/postgres/db.js'
 import { iso } from '../adapters/postgres/db.js'
 import type { JsonValue } from '../domain/json.js'
+import { PENDING_PROJECT_PREFIX, portablePathId, projectGroupId, safeSourceProject } from './projects.js'
 import {
   PORTABLE_FORMAT,
   PORTABLE_FORMAT_VERSION,
@@ -54,6 +55,7 @@ interface EntityExportRow {
   version_of: string | null
   scope: 'global' | 'project'
   project_key: string
+  waiting_project: PortableProject | null
 }
 
 interface AttributeExportRow {
@@ -64,6 +66,7 @@ interface AttributeExportRow {
   value: unknown
   expr: unknown
   cached_value: unknown
+  has_cached_value: boolean
   cached_at: Date | string | null
   stale_after_ms: number | null
   last_error: string | null
@@ -128,6 +131,7 @@ interface ProjectIndex {
   readonly projects: PortableProject[]
   readonly byIdentity: Map<string, string>
   readonly byWorkspace: Map<string, string>
+  readonly byWaitingGroup: Map<string, string>
 }
 
 const MAX_HINT = 80
@@ -189,8 +193,8 @@ function attributesOf(entityId: string, rows: ReadonlyMap<string, readonly Attri
     ordinal: row.ordinal,
     valueKind: row.value_kind,
     ...(row.value_kind === 'static' || row.value !== null ? { value: row.value as JsonValue } : {}),
-    ...(row.expr !== null ? { expr: row.expr as JsonValue } : {}),
-    ...(row.cached_value !== null ? { cachedValue: row.cached_value as JsonValue } : {}),
+    ...(row.value_kind === 'dynamic' ? { expr: row.expr as JsonValue } : {}),
+    ...(row.has_cached_value ? { cachedValue: row.cached_value as JsonValue } : {}),
     ...(iso(row.cached_at) !== undefined ? { cachedAt: iso(row.cached_at) } : {}),
     ...(row.stale_after_ms !== null ? { staleAfterMs: row.stale_after_ms } : {}),
     ...(row.last_error !== null ? { lastError: row.last_error } : {}),
@@ -210,6 +214,7 @@ function buildProjectIndex(identities: readonly IdentityRow[], projectKeys: read
   const projects: PortableProject[] = []
   const byIdentity = new Map<string, string>()
   const byWorkspace = new Map<string, string>()
+  const byWaitingGroup = new Map<string, string>()
   for (const [index, row] of identities.entries()) {
     const ref = `p${index}`
     const legacyKeys = safeLegacyKeys(row.legacy_keys)
@@ -234,13 +239,13 @@ function buildProjectIndex(identities: readonly IdentityRow[], projectKeys: read
   }
   let orphan = 0
   for (const key of [...projectKeys].sort()) {
-    if (key.length === 0 || byIdentity.has(key)) continue
+    if (key.length === 0 || key.startsWith(PENDING_PROJECT_PREFIX) || byIdentity.has(key)) continue
     const ref = `o${orphan++}`
     byIdentity.set(key, ref)
     projects.push({
       ref,
-      identityKind: 'orphan',
-      projectId: `path:${hash(key).slice(0, 16)}`,
+      identityKind: key.startsWith('git-remote:') || key.startsWith('git-remote-hash:') ? 'git-remote' : 'orphan',
+      projectId: key.startsWith('git-remote:') || key.startsWith('git-remote-hash:') ? key : portablePathId(key),
       workspaceId: `orphan:${hash(key)}`,
       rootHint: hintOf(key),
       pathSuffixHash: pathSuffixHash(key),
@@ -258,7 +263,18 @@ function buildProjectIndex(identities: readonly IdentityRow[], projectKeys: read
       byWorkspace.set(key, projectRef)
     }
   }
-  return { projects, byIdentity, byWorkspace }
+  const identityRefs = new Map(projects.map(project => [projectGroupId(project), project.ref]))
+  for (const entity of entities) {
+    if (entity.waiting_project === null) continue
+    const source = safeSourceProject(entity.waiting_project)
+    const id = projectGroupId(source)
+    if (byWaitingGroup.has(id)) continue
+    const existing = identityRefs.get(id)
+    const ref = existing ?? `w${byWaitingGroup.size}`
+    if (existing === undefined) projects.push({ ...source, ref })
+    byWaitingGroup.set(id, ref)
+  }
+  return { projects, byIdentity, byWorkspace, byWaitingGroup }
 }
 
 /** 一次导出读取到的实体、属性与项目索引；同一 REPEATABLE READ 事务内使用。 */
@@ -282,13 +298,15 @@ async function readExportCatalog(db: ExportDb): Promise<ExportCatalog> {
             e.is_current, e.created_at, e.updated_at, e.content_key, e.lifecycle,
             e.superseded_by, e.superseded_at, e.supersede_reason, e.retracted_at, e.retracted_reason,
             e.valid_from, e.valid_to, e.version_of,
-            v.scope, v.project_key
+            v.scope, v.project_key, g.source_project as waiting_project
        from omb.entity e
        join omb.entity_view v on v.entity_id = e.id
+        left join omb.transfer_binding b on b.entity_id = e.id and b.assigned_at is null
+        left join omb.transfer_group g on g.id = b.group_id
       order by e.created_at asc, e.id asc`,
   )).rows
   const attributeRows = (await db.query<AttributeExportRow>(
-    `select entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_at,
+    `select entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_value is not null as has_cached_value, cached_at,
             stale_after_ms, last_error, is_required, confidence, source
        from omb.attribute
       order by entity_id asc, ordinal asc, name asc`,
@@ -304,14 +322,30 @@ async function readExportCatalog(db: ExportDb): Promise<ExportCatalog> {
   return { identities, entities, attributesByEntity, projectIndex, entityIds: new Set(entities.map(entity => entity.id)) }
 }
 
-function portableEntityOf(entity: EntityExportRow, attributes: readonly PortableAttribute[], projectIndex: ProjectIndex): PortableEntity {
-  const projectRef = entity.scope === 'project' ? projectIndex.byIdentity.get(entity.project_key) : undefined
+function portableEntityOf(
+  entity: EntityExportRow,
+  attributes: readonly PortableAttribute[],
+  projectIndex: ProjectIndex,
+  projectByRef: ReadonlyMap<string, PortableProject>,
+): PortableEntity {
+  const pending = entity.waiting_project !== null
+  const projectRef = pending ? projectIndex.byWaitingGroup.get(projectGroupId(safeSourceProject(entity.waiting_project as PortableProject)))
+    : entity.scope === 'project' ? projectIndex.byIdentity.get(entity.project_key) : undefined
   const profileKey = staticString(attributes, 'profileKey')
   const isWorkspaceProfile = staticString(attributes, 'chainRole') === 'profile'
     && staticString(attributes, 'profileOwner') === 'workspace'
   const profileRef = isWorkspaceProfile && profileKey !== undefined
-    ? projectIndex.byWorkspace.get(profileKey) ?? projectRef
+    ? pending ? projectRef : projectIndex.byWorkspace.get(profileKey) ?? projectRef
     : undefined
+  const project = projectRef === undefined ? undefined : projectByRef.get(projectRef)
+  const profile = profileRef === undefined ? undefined : projectByRef.get(profileRef)
+  const portableAttributes = attributes.map(attribute => {
+    if (attribute.name === 'scope' && project !== undefined) {
+      return { ...attribute, value: { kind: 'project', projectKey: project.projectId } }
+    }
+    if (attribute.name === 'profileKey' && profile !== undefined) return { ...attribute, value: profile.workspaceId }
+    return attribute
+  })
   return {
     id: entity.id,
     kind: entity.kind,
@@ -340,7 +374,7 @@ function portableEntityOf(entity: EntityExportRow, attributes: readonly Portable
     scope: entity.scope,
     ...(projectRef === undefined ? {} : { projectRef }),
     ...(profileRef === undefined ? {} : { profileRef }),
-    attributes,
+    attributes: portableAttributes,
   }
 }
 
@@ -439,10 +473,12 @@ async function readVectorsAndSchema(db: ExportDb, entityIds: ReadonlySet<string>
  */
 async function exportPortableSnapshotFrom(db: ExportDb): Promise<PortableSnapshot> {
   const catalog = await readExportCatalog(db)
+  const projectByRef = new Map(catalog.projectIndex.projects.map(project => [project.ref, project]))
   const portableEntities = catalog.entities.map(entity => portableEntityOf(
     entity,
     attributesOf(entity.id, catalog.attributesByEntity),
     catalog.projectIndex,
+    projectByRef,
   ))
   const graph = await readGraph(db, catalog.entityIds)
   const vectors = await readVectorsAndSchema(db, catalog.entityIds)

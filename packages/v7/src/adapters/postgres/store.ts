@@ -78,12 +78,11 @@ import {
   dependencyQueryOf,
   readDependencyMarks,
 } from './dependency.js'
-import { mapEntity, type EntityRow, type ViewRow } from './rows.js'
+import { mapAttribute, mapEntity, type AttributeRow, type EntityRow, type ViewRow } from './rows.js'
 import { findSimilar } from './similar.js'
 import { sameProjectClause } from './project-key-sql.js'
 import { AttributeWriter } from './writer.js'
 import { mapPgError } from './writer-support.js'
-import { selectAttributes } from './writer-tables.js'
 
 /** 单次全文检索最多拼多少个 OR 词：长工具输出 tokenize 后动辄上百词，全量会撑大 tsquery。 */
 export const FULLTEXT_MAX_QUERY_TERMS = 48
@@ -533,6 +532,7 @@ export class PostgresStore implements Store {
       const rows = await this.db.query<{ id: string }>(
         `select e.id
          from omb.entity e
+         join omb.available_entity_view v on v.entity_id = e.id
          join omb.attribute a on a.entity_id = e.id
          where e.archived_at is null and e.lifecycle = 'active'
            and a.name = $1 and a.value = $2::jsonb ${kindClause}
@@ -548,8 +548,19 @@ export class PostgresStore implements Store {
     return this.run(async () => {
       // 采用只读 adoption_metric 的聚合计数并即时计算 utilityConfidence：
       // 单行主键查询、查询驱动，不在召回时扫描 recall_event，也不轮询。
-      const entityResult = await this.db.query<EntityRow>(
-        `select e.*,
+      const entityResult = await this.db.query<EntityRow & {
+        visible_superseded_by: string | null
+        attribute_rows: AttributeRow[]
+        history_count: number
+      }>(
+        // 作用域、属性和历史数量使用同一语句快照，避免排队交接时读到一半新一半旧的属性。
+        `select e.*, successor.entity_id as visible_superseded_by,
+                (select coalesce(jsonb_agg(to_jsonb(a) order by a.ordinal, a.name), '[]'::jsonb)
+                   from omb.attribute a where a.entity_id = e.id) as attribute_rows,
+                case when e.kind = 'state' then (
+                   select count(*)::int from omb.entity h
+                   join omb.available_entity_view hv on hv.entity_id = h.id where h.version_of = e.id
+                 ) else 0 end as history_count,
                 case when coalesce(m.opportunities, 0) = 0 then 0
                      else ((greatest(0,
                               least(m.opportunities,
@@ -561,31 +572,34 @@ export class PostgresStore implements Store {
                      else least(1.0, m.refuted_count::float / m.opportunities)
                 end as refutation_rate
            from omb.entity e
+           join omb.available_entity_view v on v.entity_id = e.id
+           left join omb.available_entity_view successor on successor.entity_id = e.superseded_by
            left join omb.adoption_metric m on m.entity_id = e.id
-          where e.id = $1`,
-        [id],
+          where e.id = $1 and ($2::boolean or e.archived_at is null)
+            and (e.version_of is null or exists (
+              select 1 from omb.available_entity_view parent where parent.entity_id = e.version_of
+            ))`,
+        [id, options.includeArchived === true],
       )
       const row = entityResult.rows[0]
       if (row === undefined) return undefined
-      if (row.archived_at !== null && options.includeArchived !== true) return undefined
-      const attributes = await selectAttributes(this.db, id)
-      const historyCount = row.kind === 'state'
-        ? Number((await this.db.query<{ count: string }>('select count(*)::text as count from omb.entity where version_of = $1', [id])).rows[0]?.count ?? 0)
-        : 0
-      return mapEntity(row, attributes, historyCount)
+      return mapEntity({ ...row, superseded_by: row.visible_superseded_by }, row.attribute_rows.map(mapAttribute), row.history_count)
     })
   }
 
   async history(stateId: string, limit: number): Promise<StateVersion[]> {
     return this.run(async () => {
-      const rows = await this.db.query<EntityRow>(
-        'select * from omb.entity where version_of = $1 order by revision desc limit $2',
+      const rows = await this.db.query<EntityRow & { attribute_rows: AttributeRow[] }>(
+        `select e.*,
+                (select coalesce(jsonb_agg(to_jsonb(a) order by a.ordinal, a.name), '[]'::jsonb)
+                   from omb.attribute a where a.entity_id = e.id) as attribute_rows
+         from omb.entity e
+         join omb.available_entity_view v on v.entity_id = e.id
+         join omb.available_entity_view parent on parent.entity_id = e.version_of
+         where e.version_of = $1 order by e.revision desc limit $2`,
         [stateId, Math.max(1, Math.min(100, limit))],
       )
-      return Promise.all(rows.rows.map(async row => {
-        const attributes = await selectAttributes(this.db, row.id)
-        return this.toStateVersion(row, stateId, attributes)
-      }))
+      return rows.rows.map(row => this.toStateVersion(row, stateId, row.attribute_rows.map(mapAttribute)))
     })
   }
 
@@ -626,8 +640,9 @@ export class PostgresStore implements Store {
       }>(
         options,
         `with recursive walk (id, hop, score, via_link_id, from_id, relation, path) as (
-           select seed, 0, 1.0, null::text, null::text, null::text, array[seed]
-           from unnest($1::text[]) as seed
+           select s.id, 0, 1.0, null::text, null::text, null::text, array[s.id]
+           from unnest($1::text[]) as s(id)
+           join omb.available_entity_view seed on seed.entity_id = s.id
            union all
            select n.next_id,
                   w.hop + 1,
@@ -643,6 +658,7 @@ export class PostgresStore implements Store {
            cross join lateral (
              select case when l.from_id = w.id then l.to_id else l.from_id end as next_id
            ) n
+           join omb.available_entity_view next on next.entity_id = n.next_id
            where w.hop < $2 and not (n.next_id = any(w.path))
          )
          select id as entity_id, min(hop) as hop, max(score) as score,
@@ -661,28 +677,32 @@ export class PostgresStore implements Store {
       const chainRows = await this.searchQuery<{ chain_id: string; member_id: string; seed_id: string; position: number }>(
         options,
         `with recursive up (seed_id, chain_id, depth, path) as (
-           select seed::text, seed::text, 0, array[seed::text]
-           from unnest($1::text[]) as seed
+           select s.id, s.id, 0, array[s.id]
+           from unnest($1::text[]) as s(id)
+           join omb.available_entity_view seed on seed.entity_id = s.id
            union all
            select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
            from up
            join omb.chain_member cm on cm.member_id = up.chain_id
+           join omb.available_entity_view parent on parent.entity_id = cm.chain_id
            where up.depth < $2 and not (cm.chain_id = any(up.path))
          ),
          roots as (
            select up.seed_id, up.chain_id
            from up
-           join omb.entity e on e.id = up.chain_id
-           where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'
+           join omb.available_entity_view v on v.entity_id = up.chain_id
+           where v.kind = 'chain' and v.archived_at is null and v.lifecycle = 'active'
          ),
          walk (seed_id, chain_id, member_id, depth, path) as (
            select r.seed_id, r.chain_id, cm.member_id, 1, array[r.chain_id, cm.member_id]
            from roots r
            join omb.chain_member cm on cm.chain_id = r.chain_id
+           join omb.available_entity_view member on member.entity_id = cm.member_id
            union all
            select w.seed_id, w.chain_id, cm.member_id, w.depth + 1, w.path || cm.member_id
            from walk w
            join omb.chain_member cm on cm.chain_id = w.member_id
+           join omb.available_entity_view member on member.entity_id = cm.member_id
            where w.depth < $2 and not (cm.member_id = any(w.path))
          )
          select distinct on (member_id)
@@ -728,7 +748,7 @@ export class PostgresStore implements Store {
         const ids = [...byId.keys()]
         const active = await this.searchQuery<{ entity_id: string }>(
           options,
-          `select entity_id from omb.entity_view
+          `select entity_id from omb.available_entity_view
            where entity_id = any($1::text[]) and archived_at is null and lifecycle = 'active'`,
           [ids],
           startedAt,
@@ -745,18 +765,20 @@ export class PostgresStore implements Store {
     const rows = await this.queryWithinOptional<{ chain_id: string }>(
       timeoutMs,
       `with recursive up (seed_id, chain_id, depth, path) as (
-         select seed::text, seed::text, 0, array[seed::text]
-         from unnest($1::text[]) as seed
+         select s.id, s.id, 0, array[s.id]
+         from unnest($1::text[]) as s(id)
+         join omb.available_entity_view seed on seed.entity_id = s.id
          union all
          select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
          from up
          join omb.chain_member cm on cm.member_id = up.chain_id
+         join omb.available_entity_view parent on parent.entity_id = cm.chain_id
          where up.depth < $2 and not (cm.chain_id = any(up.path))
        )
        select distinct up.chain_id
        from up
-       join omb.entity e on e.id = up.chain_id
-       where e.kind = 'chain' and e.archived_at is null and e.lifecycle = 'active'
+       join omb.available_entity_view v on v.entity_id = up.chain_id
+       where v.kind = 'chain' and v.archived_at is null and v.lifecycle = 'active'
        limit 200`,
       [ids, MAX_CHAIN_DEPTH],
     )
@@ -776,10 +798,14 @@ export class PostgresStore implements Store {
         valid_to: Date | string | null
       }>(
         timeoutMs,
-        `select v.*, e.origin, e.superseded_by, e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
-                (select count(*)::int from omb.entity h where h.version_of = v.entity_id) as history_count
-         from omb.entity_view v
+        `select v.*, e.origin, successor.entity_id as superseded_by,
+                e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
+                (select count(*)::int from omb.entity h
+                 join omb.available_entity_view hv on hv.entity_id = h.id
+                 where h.version_of = v.entity_id) as history_count
+         from omb.available_entity_view v
          join omb.entity e on e.id = v.entity_id
+         left join omb.available_entity_view successor on successor.entity_id = e.superseded_by
          where v.entity_id = any($1::text[])`,
         [ids],
       )
@@ -842,7 +868,7 @@ export class PostgresStore implements Store {
         `select e.id, e.confidence, e.pinned, e.origin, e.access_count, e.adoption_count, v.attrs,
                 m.opportunities, m.referenced_count, m.utilized_count, m.validated_count, m.refuted_count
          from omb.entity e
-         join omb.entity_view v on v.entity_id = e.id
+         join omb.available_entity_view v on v.entity_id = e.id
          left join omb.adoption_metric m on m.entity_id = e.id
          where e.id = any($1::text[])`,
         [ids],
@@ -879,7 +905,7 @@ export class PostgresStore implements Store {
   async preferenceSummaries(limit: number): Promise<EntitySummary[]> {    return this.run(async () => {
       const rows = await this.db.query<ViewRow & { history_count: number }>(
         `select v.*, 0 as history_count
-         from omb.entity_view v
+         from omb.available_entity_view v
          join omb.entity e on e.id = v.entity_id
          where v.kind = 'memory' and v.scope = 'global'
            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
@@ -926,7 +952,7 @@ export class PostgresStore implements Store {
                   when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
                   else 'preference'
                 end as resident_kind
-           from omb.entity_view v
+           from omb.available_entity_view v
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
@@ -1002,11 +1028,11 @@ export class PostgresStore implements Store {
                     'updatedAt', m.updated_at
                   ) order by cm.position, cm.member_id)
                   from omb.chain_member cm
-                  join omb.entity_view m on m.entity_id = cm.member_id
+                  join omb.available_entity_view m on m.entity_id = cm.member_id
                    and m.archived_at is null and m.is_current
                   where cm.chain_id = v.entity_id
                 ), '[]'::jsonb) as members
-           from omb.entity_view v
+           from omb.available_entity_view v
           where v.kind = 'chain'
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
             and v.attrs->>'chainRole' = 'profile'
@@ -1039,7 +1065,7 @@ export class PostgresStore implements Store {
       const rows = await this.queryWithinOptional<ViewRow & { history_count: number }>(
         timeoutMs,
         `select v.*, 0 as history_count
-           from omb.entity_view v
+           from omb.available_entity_view v
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
@@ -1079,7 +1105,7 @@ export class PostgresStore implements Store {
       // check:ignore-next-line sec-sql-concat -- 四个值全部是 $1..$4 参数，模板无外部片段
       await this.db.query(
         `insert into omb.embedding (entity_id, model, dims, embedding)
-         values ($1,$2,$3,$4::vector)
+         select v.entity_id, $2, $3, $4::vector from omb.available_entity_view v where v.entity_id = $1
          on conflict (entity_id) do update
            set model = excluded.model, dims = excluded.dims, embedding = excluded.embedding, updated_at = now()`,
         [entityId, model, dims, `[${embedding.join(',')}]`],
@@ -1089,7 +1115,11 @@ export class PostgresStore implements Store {
 
   async deleteEmbedding(entityId: string): Promise<void> {
     await this.run(async () => {
-      await this.db.query('delete from omb.embedding where entity_id = $1', [entityId])
+      await this.db.query(
+        `delete from omb.embedding e using omb.available_entity_view v
+         where e.entity_id = $1 and v.entity_id = e.entity_id`,
+        [entityId],
+      )
     })
   }
 
@@ -1155,7 +1185,8 @@ export class PostgresStore implements Store {
            from unnest(
              $1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
              $6::text[], $7::text[], $8::int[], $9::real[], $10::real[], $11::boolean[]
-           ) as t(trace_id, session_id, turn_id, query, trigger, entity_id, channel, rank, raw_score, fused_score, injected)`,
+           ) as t(trace_id, session_id, turn_id, query, trigger, entity_id, channel, rank, raw_score, fused_score, injected)
+           join omb.available_entity_view v on v.entity_id = t.entity_id`,
         [
           rows.traceId,
           rows.sessionId,
@@ -1210,7 +1241,7 @@ export class PostgresStore implements Store {
    * 实现要点：
    * - 实体 id 先去重再 unnest：同一条语句 upsert 两次同一主键会被 PostgreSQL 拒绝
    *   （`ON CONFLICT DO UPDATE command cannot affect row a second time`）；
-   * - join omb.entity：并发删除/伪造 id 不会让整批冷却失败；真实写入返回的 id 必然存在；
+   * - 只记可用实体：并发删除、等待分配或伪造 id 不会让整批冷却失败；
    * - turn 必须是安全非负整数（缺失由调用方跳过），拒绝而不是伪造成 0。
    */
   async markSessionCooldown(sessionId: string, entityIds: readonly string[], turn: number): Promise<void> {
@@ -1220,9 +1251,9 @@ export class PostgresStore implements Store {
     await this.run(async () => {
       await this.db.query(
         `insert into omb.recall_cooldown (entity_id, session_id, recorded_turn, recorded_at)
-         select en.id, $2, $3::int, now()
+         select v.entity_id, $2, $3::int, now()
            from unnest($1::text[]) as ids(entity_id)
-           join omb.entity en on en.id = ids.entity_id
+           join omb.available_entity_view v on v.entity_id = ids.entity_id
          on conflict (entity_id, session_id) do update
            set recorded_turn = excluded.recorded_turn,
                recorded_at = excluded.recorded_at`,
@@ -1243,12 +1274,13 @@ export class PostgresStore implements Store {
     assertCooldownTurn('turn', turn)
     assertCooldownTurn('turns', turns)
     const rows = await this.run(() => this.db.query<{ entity_id: string }>(
-      `select entity_id
-         from omb.recall_cooldown
-        where session_id = $1
-          and recorded_turn > $2::int - $3::int
-          and recorded_turn <= $2::int
-        order by recorded_turn desc, recorded_at desc`,
+      `select c.entity_id
+         from omb.recall_cooldown c
+         join omb.available_entity_view v on v.entity_id = c.entity_id
+        where c.session_id = $1
+          and c.recorded_turn > $2::int - $3::int
+          and c.recorded_turn <= $2::int
+        order by c.recorded_turn desc, c.recorded_at desc`,
       [sessionId, turn, turns],
     ))
     return rows.rows.map(row => row.entity_id)
@@ -1302,9 +1334,10 @@ export class PostgresStore implements Store {
       // check:ignore-next-line sec-sql-concat -- id 列表走 $1::text[] 参数，模板无外部片段
       await this.queryWithinOptional(
         timeoutMs,
-        `update omb.entity
-         set access_count = access_count + 1, last_accessed_at = now()
-         where id = any($1::text[]) and lifecycle = 'active' and archived_at is null`,
+        `update omb.entity e
+         set access_count = e.access_count + 1, last_accessed_at = now()
+         from omb.available_entity_view v
+         where e.id = any($1::text[]) and v.entity_id = e.id and e.lifecycle = 'active' and e.archived_at is null`,
         [ids],
       )
     })
@@ -1332,18 +1365,20 @@ export class PostgresStore implements Store {
         // 旧口径兼容读/播种：只写事件级 adopted_at 与 entity.adoption_count，
         // 不参与 receipt 派生的四态指标。插件采用链不再调用它。
         const updated = await client.query(
-          `update omb.recall_event
+          `update omb.recall_event r
            set adopted_at = now(), adoption_kind = $3
-           where trace_id = $1 and entity_id = $2 and adopted_at is null`,
+           from omb.available_entity_view v
+           where r.trace_id = $1 and r.entity_id = $2 and v.entity_id = r.entity_id and r.adopted_at is null`,
           [traceId, entityId, kind],
         )
         if (updated.rowCount !== null && updated.rowCount > 0) {
           // 采用率只累计当前有效条目：历史条目的旧计数保留，但不再被新召回放大。
           // check:ignore-next-line sec-sql-concat -- entityId 走 $1 参数，模板是常量 SQL
           await client.query(
-            `update omb.entity
-             set adoption_count = adoption_count + 1
-             where id = $1 and lifecycle = 'active' and archived_at is null`,
+            `update omb.entity e
+             set adoption_count = e.adoption_count + 1
+             from omb.available_entity_view v
+             where e.id = $1 and v.entity_id = e.id and e.lifecycle = 'active' and e.archived_at is null`,
             [entityId],
           )
         }
@@ -1428,7 +1463,7 @@ export class PostgresStore implements Store {
       const counts = await this.db.query<{ kind: string; count: string; archived: string }>(
         `select kind, count(*) filter (where archived_at is null)::text as count,
                 count(*) filter (where archived_at is not null)::text as archived
-         from omb.entity group by kind`,
+         from omb.available_entity_view group by kind`,
       )
       const byKind = new Map(counts.rows.map(row => [row.kind, row]))
       const attrs = await this.db.query<{ name: string }>(
@@ -1436,7 +1471,7 @@ export class PostgresStore implements Store {
       )
       const facets = await this.db.query<{ category: string | null; scope: string; count: string }>(
         `select category, scope, count(*)::text as count
-         from omb.entity_view
+         from omb.available_entity_view
          where archived_at is null and is_current and lifecycle = 'active'
          group by category, scope`,
       )
@@ -1450,7 +1485,7 @@ export class PostgresStore implements Store {
       }
       const states = await this.db.query<{ id: string; title: string | null; status: string }>(
         `select entity_id as id, title, status
-         from omb.entity_view
+         from omb.available_entity_view
          where kind = 'state' and archived_at is null and is_current and lifecycle = 'active'
            and status is not null
          order by updated_at desc limit 3`,
@@ -1489,8 +1524,11 @@ export class PostgresStore implements Store {
       }>(
         `select id, actor, action, target_ids, inverse, created_at, rolled_back_at,
                 actor_kind, source, expected_revision, current_revision
-         from omb.audit_log
-         where ($2::text is null or $2 = any(target_ids))
+         from omb.audit_log a
+         where ($2::text is null or $2 = any(a.target_ids))
+           and not exists (
+             select 1 from omb.transfer_binding b where b.entity_id = any(a.target_ids) and b.assigned_at is null
+           )
          order by id desc limit $1`,
         [Math.max(1, Math.min(200, limit)), targetId ?? null],
       )
@@ -1609,7 +1647,7 @@ export class PostgresStore implements Store {
       `select c.entity_id, ${fineRank}(c.search_tsv, q) as raw
        from (
          select v.entity_id, v.search_tsv, v.updated_at, ts_rank(v.search_tsv, q) as coarse
-         from omb.entity_view v, to_tsquery('simple', $1) q
+         from omb.available_entity_view v, to_tsquery('simple', $1) q
          where v.search_tsv @@ q ${filter}
          order by coarse desc, v.updated_at desc, v.entity_id asc
          limit ${prefilterParam}
@@ -1639,7 +1677,7 @@ export class PostgresStore implements Store {
       // search_text 是 tokenize 后以空格分隔的词，去空格近似原文，用于给连续子串更高 raw。
       `select v.entity_id,
               case when strpos(replace(v.search_text, ' ', ''), $1) > 0 then 1.0 else 0.5 end as raw
-       from omb.entity_view v
+       from omb.available_entity_view v
        where v.chars @> string_to_array($1, NULL) ${filter}
        order by raw desc, v.updated_at desc, v.entity_id asc
        limit $${params.length}`,
@@ -1673,7 +1711,7 @@ export class PostgresStore implements Store {
       const rows = await client.query<{ entity_id: string; raw: number }>(
         `select v.entity_id, 1 - (e.embedding <=> $1::vector) as raw
          from omb.embedding e
-         join omb.entity_view v on v.entity_id = e.entity_id
+         join omb.available_entity_view v on v.entity_id = e.entity_id
          where true ${filter}
          order by e.embedding <=> $1::vector
          limit $${params.length}`,
@@ -1691,7 +1729,7 @@ export class PostgresStore implements Store {
       spec,
       `select v.entity_id,
               1.0 / (1.0 + greatest(0, extract(epoch from ($3::timestamptz - v.event_time)) / 86400.0 / 30.0)) as raw
-       from omb.entity_view v
+       from omb.available_entity_view v
        where v.event_time >= $1::timestamptz and v.event_time <= $2::timestamptz ${filter}
        order by v.event_time desc
        limit $${params.length}`,
@@ -1710,7 +1748,7 @@ export class PostgresStore implements Store {
       `select v.entity_id,
               case v.status when 'blocked' then 1.0 when 'in_progress' then 0.9 when 'waiting' then 0.7 else 0.5 end
               + 0.1 / (1.0 + greatest(0, extract(epoch from ($1::timestamptz - v.event_time)) / 86400.0 / 30.0)) as raw
-       from omb.entity_view v
+       from omb.available_entity_view v
        where v.kind = 'state' and v.status in ('in_progress','blocked','waiting') ${filter}
        order by raw desc, v.updated_at desc
        limit $${params.length}`,
@@ -1735,7 +1773,7 @@ export class PostgresStore implements Store {
          from (select distinct key from unnest($1::text[]) as input(key)) as cand
          cross join (values ('path'),('tool'),('error'),('entity'),('text')) as k(kind)
          join omb.trigger_key t on t.kind = k.kind and t.key = cand.key
-         join omb.entity_view v on v.entity_id = t.entity_id
+         join omb.available_entity_view v on v.entity_id = t.entity_id
          where true ${filter}
          group by t.entity_id
          order by raw desc
@@ -1754,7 +1792,7 @@ export class PostgresStore implements Store {
         spec,
         `select t.entity_id, t.key, t.weight
          from omb.trigger_key t
-         join omb.entity_view v on v.entity_id = t.entity_id
+         join omb.available_entity_view v on v.entity_id = t.entity_id
          where t.kind = 'regex' ${filter}
          order by t.entity_id asc, t.key asc
          limit ${TRIGGER_REGEX_CANDIDATE_LIMIT}`,

@@ -27,7 +27,7 @@ function stateBoardStatus(attributes: readonly PortableAttribute[]): string | un
 
 /** 状态看板只收当前、未归档、进行中/阻塞/等待且带标题的项目内状态。 */
 export function isStateBoardState(planned: PlannedEntity): boolean {
-  if (planned.reused || planned.source.kind !== 'state' || planned.scope.kind !== 'project') return false
+  if (planned.reused || planned.binding.waiting || planned.source.kind !== 'state' || planned.scope.kind !== 'project') return false
   if (planned.source.archivedAt !== undefined || planned.source.lifecycle !== 'active' || !planned.source.isCurrent) return false
   return stateBoardStatus(planned.source.attributes) !== undefined
     && attributeString(planned.source.attributes, 'title') !== undefined
@@ -175,14 +175,32 @@ async function insertEntityBatch(client: TransferDb, part: readonly PlannedEntit
 }
 
 export async function insertEntities(client: TransferDb, plan: Plan): Promise<void> {
-  const regular = plan.entities.filter(entity => !entity.reused && entity.source.kind !== 'state_version')
-  for (const part of chunks(regular)) {
-    await insertEntityBatch(client, part, '目标库在导入计划生成后写入了同 ID 实体，已回滚')
+  const entities = plan.entities.filter(entity => !entity.reused)
+  const pending = new Set(entities.map(entity => entity.targetId))
+  const dependents = new Map<string, PlannedEntity[]>()
+  const incoming = new Map<string, number>()
+  for (const entity of entities) {
+    const refs = new Set([entity.source.supersededBy, entity.source.versionOf]
+      .filter((id): id is string => id !== undefined && pending.has(id)))
+    incoming.set(entity.targetId, refs.size)
+    for (const id of refs) {
+      const items = dependents.get(id)
+      if (items === undefined) dependents.set(id, [entity])
+      else items.push(entity)
+    }
   }
-  // state_version 的 version_of 指向 state；先插 state，避免自引用外键顺序问题。
-  const versions = plan.entities.filter(entity => !entity.reused && entity.source.kind === 'state_version')
-  for (const part of chunks(versions)) {
-    await insertEntityBatch(client, part, '目标库在导入计划生成后写入了同 ID 状态历史，已回滚')
+  // 生命周期/历史的外键需要先插目标；思维链循环是另一种关系，不参与排序。
+  const ordered = entities.filter(entity => incoming.get(entity.targetId) === 0)
+  for (let index = 0; index < ordered.length; index += 1) {
+    for (const dependent of dependents.get(ordered[index]?.targetId ?? '') ?? []) {
+      const remaining = (incoming.get(dependent.targetId) as number) - 1
+      incoming.set(dependent.targetId, remaining)
+      if (remaining === 0) ordered.push(dependent)
+    }
+  }
+  if (ordered.length !== entities.length) throw new TransferError('invalid-snapshot', '取代或状态历史关系存在循环')
+  for (const part of chunks(ordered)) {
+    await insertEntityBatch(client, part, '目标库在导入计划生成后写入了同 ID 实体，已回滚')
   }
 }
 

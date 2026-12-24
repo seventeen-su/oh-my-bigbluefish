@@ -88,11 +88,13 @@ export class PostgresDependencyGraph implements DependencyGraph {
   async edgesTargeting(targetEntityIds: readonly string[]): Promise<readonly DependencyEdge[]> {
     if (targetEntityIds.length === 0) return []
     const rows = await this.db.query<EdgeRow>(
-      `select source_entity_id, source_attr_name, source_ordinal,
-              target_entity_id, target_attr_name, origin, relation
-       from omb.dynamic_dependency
-       where target_entity_id = any($1::text[])
-       order by target_entity_id, source_entity_id, source_attr_name, source_ordinal, origin, relation`,
+      `select d.source_entity_id, d.source_attr_name, d.source_ordinal,
+              d.target_entity_id, d.target_attr_name, d.origin, d.relation
+       from omb.dynamic_dependency d
+       join omb.available_entity_view source on source.entity_id = d.source_entity_id
+       join omb.available_entity_view target on target.entity_id = d.target_entity_id
+       where d.target_entity_id = any($1::text[])
+       order by d.target_entity_id, d.source_entity_id, d.source_attr_name, d.source_ordinal, d.origin, d.relation`,
       [[...targetEntityIds]],
     )
     return rows.rows.map(row => ({
@@ -110,10 +112,12 @@ export class PostgresDependencyGraph implements DependencyGraph {
     const found = new Map<string, DependencyAttributeRef[]>()
     if (entityIds.length === 0) return found
     const rows = await this.db.query<AttributeKeyRow>(
-      `select entity_id, name, ordinal
-       from omb.attribute
-       where entity_id = any($1::text[]) and value_kind = 'dynamic'
-       order by entity_id, ordinal, name`,
+      `select a.entity_id, a.name, a.ordinal
+       from omb.attribute a
+       join omb.available_entity_view v on v.entity_id = a.entity_id
+       where a.entity_id = any($1::text[]) and a.value_kind = 'dynamic'
+         and a.expr->>'kind' is distinct from 'migrated'
+       order by a.entity_id, a.ordinal, a.name`,
       [[...entityIds]],
     )
     for (const row of rows.rows) {
@@ -134,6 +138,8 @@ export class PostgresDependencyGraph implements DependencyGraph {
               e->>'root_entity_id', e->>'operation', coalesce((e->>'depth')::int, 0),
               e->>'reason', (e->>'marked_at')::timestamptz
        from jsonb_array_elements($1::jsonb) as e
+       join omb.available_entity_view target on target.entity_id = e->>'entity_id'
+       join omb.available_entity_view root on root.entity_id = e->>'root_entity_id'
        on conflict (entity_id, attr_name, ordinal) do update set
          root_entity_id = excluded.root_entity_id,
          operation = excluded.operation,
@@ -342,10 +348,13 @@ export async function readDependencyMarks(
   entityId: string,
 ): Promise<readonly DependencyStaleMark[]> {
   const rows = await db.query<MarkRow>(
-    `select entity_id, attr_name, ordinal, depth, reason, root_entity_id, operation, marked_at
-     from omb.dynamic_stale
-     where entity_id = $1
-     order by depth asc, marked_at asc, attr_name asc, ordinal asc`,
+    `select s.entity_id, s.attr_name, s.ordinal, s.depth, s.reason, s.root_entity_id, s.operation, s.marked_at
+     from omb.dynamic_stale s
+     join omb.available_entity_view target on target.entity_id = s.entity_id
+     join omb.available_entity_view root on root.entity_id = s.root_entity_id
+     join omb.attribute a on a.entity_id = s.entity_id and a.name = s.attr_name and a.ordinal = s.ordinal
+     where s.entity_id = $1 and a.value_kind = 'dynamic' and a.expr->>'kind' is distinct from 'migrated'
+     order by s.depth asc, s.marked_at asc, s.attr_name asc, s.ordinal asc`,
     [entityId],
   )
   return rows.rows.map(row => ({
@@ -367,7 +376,11 @@ export async function clearDependencyMarks(
   attrs?: readonly DependencyAttributeRef[],
 ): Promise<void> {
   if (attrs === undefined) {
-    await db.query('delete from omb.dynamic_stale where entity_id = $1', [entityId])
+    await db.query(
+      `delete from omb.dynamic_stale s using omb.available_entity_view v
+       where s.entity_id = $1 and v.entity_id = s.entity_id`,
+      [entityId],
+    )
     return
   }
   if (attrs.length === 0) return
@@ -376,8 +389,8 @@ export async function clearDependencyMarks(
      using (
        select e->>'name' as name, coalesce((e->>'ordinal')::int, 0) as ordinal
        from jsonb_array_elements($2::jsonb) as e
-     ) as k
-     where s.entity_id = $1 and s.attr_name = k.name and s.ordinal = k.ordinal`,
+     ) as k, omb.available_entity_view v
+     where s.entity_id = $1 and v.entity_id = s.entity_id and s.attr_name = k.name and s.ordinal = k.ordinal`,
     [entityId, jsonRecords(attrs.map(attr => ({ name: attr.name, ordinal: attr.ordinal })))],
   )
 }
@@ -414,7 +427,11 @@ export async function readDependencyTargets(
               s.entity_id, s.depth, s.marked_at, e.last_accessed_at
        from omb.dynamic_stale s
        join omb.entity e on e.id = s.entity_id
+       join omb.available_entity_view target on target.entity_id = s.entity_id
+       join omb.available_entity_view root on root.entity_id = s.root_entity_id
+       join omb.attribute a on a.entity_id = s.entity_id and a.name = s.attr_name and a.ordinal = s.ordinal
        where s.root_entity_id = $1 and e.archived_at is null
+         and a.value_kind = 'dynamic' and a.expr->>'kind' is distinct from 'migrated'
        order by s.entity_id, s.depth asc, s.marked_at asc
      ) as targets
      order by depth asc, marked_at asc, last_accessed_at desc nulls last

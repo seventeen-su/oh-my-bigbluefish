@@ -28,6 +28,9 @@ user-invocable: false
 `omb_status` 的 `consolidationModes=` 会报每个任务当前分类（event/time/fallback）。
 reaction 一律用 `singletonKey` 合并同一实体的事件风暴；任务执行完由调度驱动的执行方 rearm 下一期。
 
+迁移等待区不是巩固任务。待分配条目不参与召回、去重、遗忘或动态刷新；原数据与图谱仍保留。
+工作区登记或变更、导入和宿主 Agent 空闲事件唤醒分配器；只对唯一强身份或 owner 明确选定的目标短批分配，不按目录名猜测。`jobs=false` 停止自动分配，`omb_status` 的 `migrationWaiting` 和 `migrationHostActivity` 显示实测状态。
+
 ## 写入幂等（两层）
 
 1. **工具调用 commandId**：`omb_remember`/`omb_update` 用宿主 `callId` 合成稳定键

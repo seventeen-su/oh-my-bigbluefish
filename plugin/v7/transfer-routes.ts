@@ -3,8 +3,8 @@
  *
  * 为什么用同源 HTTP 而不是 Remote 命名空间：导入/导出是显式的用户动作，需要浏览器
  * 下载文件、上传文件与本地备份路径；DSH 的 webServer 已负责认证/同源/CSRF 边界。
- * 路由要求同源（`auth: 'required'`）但不锁 loopback，以支持动态 IP/反向代理和异地
- * 已认证 owner；跨站来源仍被拒绝。
+ * 路由要求同源且只准入已认证的 owner。新宿主从 `auth: 'required'` 路由传入 Peer，
+ * 旧宿主使用 Connection 的逐请求准入。受信任的反向代理和异地访问由宿主认证策略决定。
  *
  * 路由只允许精确路径、GET/POST，且导入永远先做 dry-run 预览、再在事务内执行；
  * 任何失败都整笔回滚，不修改既有行。
@@ -22,12 +22,15 @@ import {
   importPortableSnapshot,
   previewPortableImport,
 } from '../../packages/v7/src/transfer/import.js'
-import type { PortableSnapshot } from '../../packages/v7/src/transfer/types.js'
+import { listWaitingProjects, setWaitingDestination } from '../../packages/v7/src/transfer/waiting.js'
+import { MAX_PORTABLE_SNAPSHOT_BYTES, type ImportOptions, type PortableSnapshot, type TargetProject } from '../../packages/v7/src/transfer/types.js'
+import { transferRouteDenial } from './web-transfer.js'
 
 const PREFIX = '/omb/transfer'
 const EXPORT_PATH = `${PREFIX}/export`
 const IMPORT_PATH = `${PREFIX}/import`
-const MAX_TRANSFER_BYTES = 64 * 1024 * 1024
+const WAITING_PATH = `${PREFIX}/waiting`
+const MAX_TRANSFER_BYTES = MAX_PORTABLE_SNAPSHOT_BYTES + 4 * 1024 * 1024
 const BACKUP_PREFIX = 'omb-backup'
 
 interface RouteRequest extends AsyncIterable<Uint8Array> {
@@ -55,16 +58,6 @@ interface WebServerLike {
   }): () => void
 }
 
-interface PeerLike {
-  readonly principal?: { readonly kind?: string }
-}
-
-function isOwnerPeer(peer: unknown): boolean {
-  return typeof peer === 'object'
-    && peer !== null
-    && (peer as PeerLike).principal?.kind === 'owner'
-}
-
 export interface TransferRoutesHandle {
   readonly available: boolean
   readonly reason?: string
@@ -76,22 +69,6 @@ const UNAVAILABLE: TransferRoutesHandle = { available: false, reason: '宿主没
 function headerValue(req: RouteRequest, name: string): string | undefined {
   const value = req.headers[name]
   return Array.isArray(value) ? value[0] : value
-}
-
-function sameOrigin(req: RouteRequest, origin: string | undefined): boolean {
-  if (headerValue(req, 'sec-fetch-site') === 'cross-site') return false
-  const requestOrigin = headerValue(req, 'origin')
-  if (requestOrigin === undefined || requestOrigin === '') return true
-  const host = headerValue(req, 'host')
-  if (host !== undefined && (requestOrigin === `http://${host}` || requestOrigin === `https://${host}`)) return true
-  if (origin !== undefined) {
-    try {
-      return requestOrigin === new URL(origin).origin
-    } catch {
-      return false
-    }
-  }
-  return false
 }
 
 function sendJson(res: RouteResponse, status: number, value: unknown): void {
@@ -109,31 +86,33 @@ function fail(res: RouteResponse, status: number, code: string, detail: string):
 }
 
 function statusForTransferError(code: string): number {
-  if (code === 'schema-mismatch' || code === 'concurrent-conflict') return 409
+  if (code === 'schema-mismatch' || code === 'concurrent-conflict' || code === 'profile-conflict' || code === 'waiting-group-absent' || code === 'preview-changed') return 409
   if (code === 'snapshot-too-large' || code === 'backup-too-large' || code === 'export-too-large') return 413
   if (code === 'internal') return 500
   return 400
 }
 
-async function readJsonBody(req: RouteRequest): Promise<{ ok: true; value: unknown } | { ok: false; reason: string }> {
+async function readJsonBody(req: RouteRequest, maxBytes = MAX_TRANSFER_BYTES): Promise<{ ok: true; value: unknown } | { ok: false; reason: string }> {
   const contentType = headerValue(req, 'content-type')?.split(';', 1)[0]?.trim().toLowerCase()
   if (contentType !== 'application/json') return { ok: false, reason: '请求体必须是 application/json' }
-  const chunks: Uint8Array[] = []
+  const chunks: Buffer[] = []
   let size = 0
   try {
     for await (const chunk of req) {
       size += chunk.byteLength
-      if (size > MAX_TRANSFER_BYTES) {
+      if (size > maxBytes) {
         req.resume?.()
-        return { ok: false, reason: '快照超过 64 MiB 上限' }
+        return { ok: false, reason: '请求体超过上限' }
       }
-      chunks.push(chunk)
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
     }
   } catch {
     return { ok: false, reason: '请求体读取失败' }
   }
   try {
-    return { ok: true, value: JSON.parse(Buffer.concat(chunks.map(chunk => Buffer.from(chunk))).toString('utf8')) }
+    const text = Buffer.concat(chunks, size).toString('utf8')
+    chunks.length = 0
+    return { ok: true, value: JSON.parse(text) }
   } catch {
     return { ok: false, reason: '请求体不是合法 JSON' }
   }
@@ -149,7 +128,7 @@ function mappingOf(value: unknown): Record<string, string | null> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TransferError('invalid-mapping', 'mapping 必须是对象')
   }
-  const mapping: Record<string, string | null> = {}
+  const mapping: Record<string, string | null> = Object.create(null) as Record<string, string | null>
   for (const [key, item] of Object.entries(value)) {
     if (item !== null && typeof item !== 'string') throw new TransferError('invalid-mapping', `mapping.${key} 必须是 workspaceId 或 null`)
     mapping[key] = item
@@ -167,7 +146,7 @@ async function writeBackup(db: PostgresDb): Promise<string> {
   const path = join(dir, `${BACKUP_PREFIX}-${timestamp()}-${randomUUID().slice(0, 8)}.json`)
   const snapshot = await exportPortableSnapshot(db)
   const text = JSON.stringify(snapshot)
-  if (Buffer.byteLength(text, 'utf8') > MAX_TRANSFER_BYTES) {
+  if (Buffer.byteLength(text, 'utf8') > MAX_PORTABLE_SNAPSHOT_BYTES) {
     throw new TransferError('backup-too-large', '备份快照超过 64 MiB，已中止导入')
   }
   await writeFile(path, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
@@ -175,35 +154,36 @@ async function writeBackup(db: PostgresDb): Promise<string> {
 }
 
 /**
- * 注册两条精确路由。失败只降级为日志；插件页按钮会看到 404 并显示原因。
+ * 注册仅 owner 可用的迁移路由；宿主缺少所需能力时不放宽授权。
  */
 export function createTransferRoutes(
   ctx: HostContextLike | undefined,
-  options: { db: PostgresDb; logger: Logger },
+  options: {
+    db: PostgresDb
+    logger: Logger
+    ready?: () => Promise<boolean>
+    targets?: () => Promise<readonly TargetProject[]>
+    targetsSignature?: () => string
+    requestAssignment?: () => void
+    activity?: () => string
+  },
 ): TransferRoutesHandle {
   const raw = readService(ctx, 'webServer')
   const register = methodOf(raw, 'register') as WebServerLike['register'] | undefined
   if (register === undefined) return UNAVAILABLE
   const server = raw as WebServerLike
-  const origin = (() => {
-    try {
-      const value = (raw as { readonly getOrigin?: unknown }).getOrigin
-      return typeof value === 'string' ? value : undefined
-    } catch {
-      return undefined
-    }
-  })()
 
   const guard = (handler: (req: RouteRequest, res: RouteResponse) => Promise<void>) => async (req: RouteRequest, res: RouteResponse, peer?: unknown): Promise<void> => {
-    if (!isOwnerPeer(peer)) {
-      fail(res, 403, 'owner-required', '导出/导入只允许已认证的 owner')
-      return
-    }
-    if (!sameOrigin(req, origin)) {
-      fail(res, 403, 'origin-mismatch', '请求来源与当前实例不一致')
+    const denial = transferRouteDenial(ctx, raw, req, peer)
+    if (denial !== undefined) {
+      fail(res, denial.status, denial.code, denial.message)
       return
     }
     try {
+      if (options.ready !== undefined && !await options.ready()) {
+        fail(res, 503, 'database-not-ready', 'OMB 数据库尚未就绪；请查看 omb_status')
+        return
+      }
       await handler(req, res)
     } catch (error) {
       const code = error instanceof TransferError ? error.code : 'internal'
@@ -230,7 +210,7 @@ export function createTransferRoutes(
         }
         const snapshot = await exportPortableSnapshot(options.db)
         const text = JSON.stringify(snapshot)
-        if (Buffer.byteLength(text, 'utf8') > MAX_TRANSFER_BYTES) {
+        if (Buffer.byteLength(text, 'utf8') > MAX_PORTABLE_SNAPSHOT_BYTES) {
           fail(res, 413, 'export-too-large', '快照超过 64 MiB')
           return
         }
@@ -265,16 +245,64 @@ export function createTransferRoutes(
         const snapshot = asSnapshot(record['snapshot'])
         const dryRun = record['dryRun'] !== false
         const mapping = mappingOf(record['mapping'])
+        const recoverFromWorkspaceId = record['recoverFromWorkspaceId']
+        if (recoverFromWorkspaceId !== undefined && (typeof recoverFromWorkspaceId !== 'string'
+          || recoverFromWorkspaceId.length === 0 || recoverFromWorkspaceId.length > 512)) {
+          throw new TransferError('invalid-mapping', '旧落点必须是工作区 ID')
+        }
+        const expectedPlanToken = record['expectedPlanToken']
+        if (!dryRun && (typeof expectedPlanToken !== 'string' || !/^[0-9a-f]{64}$/u.test(expectedPlanToken))) {
+          throw new TransferError('preview-changed', '请重新预览后确认此次迁移')
+        }
+        const signature = options.targetsSignature?.()
+        const targetsCurrent = (): boolean => signature === options.targetsSignature?.()
+        const targetProjectRows = await options.targets?.()
+        if (!targetsCurrent()) throw new TransferError('preview-changed', '工作区发生变化，请重新预览')
+        const importOptions: ImportOptions = {
+          ...(mapping === undefined ? {} : { mapping }), ...(targetProjectRows === undefined ? {} : { targetProjectRows }),
+          ...(recoverFromWorkspaceId === undefined ? {} : { recoverFromWorkspaceId }),
+          ...(typeof expectedPlanToken === 'string' ? { expectedPlanToken } : {}), targetsCurrent,
+        }
         if (dryRun) {
-          const preview = await previewPortableImport(options.db, snapshot, { ...(mapping === undefined ? {} : { mapping }) })
+          const preview = await previewPortableImport(options.db, snapshot, importOptions)
           sendJson(res, 200, preview)
           return
         }
         // 先完成格式/schema/项目匹配校验，再写全库备份；非法快照不产生备份文件。
-        await previewPortableImport(options.db, snapshot, { ...(mapping === undefined ? {} : { mapping }) })
+        const reviewed = await previewPortableImport(options.db, snapshot, importOptions)
+        if (reviewed.planToken !== expectedPlanToken) throw new TransferError('preview-changed', '待处理的记录发生变化，请重新预览')
         const backupPath = await writeBackup(options.db)
-        const result = await importPortableSnapshot(options.db, snapshot, { ...(mapping === undefined ? {} : { mapping }) })
+        const result = await importPortableSnapshot(options.db, snapshot, importOptions)
+        options.requestAssignment?.()
         sendJson(res, 200, { ...result, backupPath })
+      }),
+    }))
+    disposers.push(server.register({
+      kind: 'exact', path: WAITING_PATH, auth: 'required',
+      handler: guard(async (req, res) => {
+        if (req.method === 'GET') {
+          const [groups, targetProjects] = await Promise.all([listWaitingProjects(options.db), options.targets?.() ?? []])
+          const activity = options.activity?.()
+          sendJson(res, 200, { ok: true, groups, targetProjects, ...(activity === undefined ? {} : { activity }) })
+          return
+        }
+        if (req.method !== 'POST') {
+          fail(res, 405, 'method-not-allowed', '等待区只接受 GET/POST')
+          return
+        }
+        const body = await readJsonBody(req, 4_096)
+        const value = body.ok && typeof body.value === 'object' && body.value !== null && !Array.isArray(body.value)
+          ? body.value as Record<string, unknown> : undefined
+        const groupId = value?.['groupId']
+        const workspaceId = value?.['workspaceId']
+        if (typeof groupId !== 'string' || !/^[0-9a-f]{40}$/u.test(groupId)
+          || (workspaceId !== null && (typeof workspaceId !== 'string' || workspaceId.length === 0 || workspaceId.length > 512))) {
+          fail(res, 400, 'body-invalid', '等待区分配需要项目 ID 与工作区 ID')
+          return
+        }
+        await setWaitingDestination(options.db, groupId, workspaceId, await options.targets?.() ?? [])
+        options.requestAssignment?.()
+        sendJson(res, 200, { ok: true })
       }),
     }))
   } catch (error) {

@@ -198,7 +198,33 @@ async function migrate() {
   }
 }
 
-migrate().catch(error => {
+/** 只读检测：不建库、不装扩展、不加迁移锁、不触碰业务行。 */
+async function check() {
+  const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 5_000, statement_timeout: 5_000 })
+  await client.connect()
+  try {
+    const { rows: [probe] } = await client.query("select to_regclass('omb.schema_migrations') is not null as exists")
+    const applied = probe?.exists
+      ? (await client.query('select name, checksum from omb.schema_migrations')).rows : []
+    const byName = new Map(applied.map(row => [row.name, row.checksum]))
+    const pending = []
+    for (const file of migrationFiles()) {
+      const previous = byName.get(file.name)
+      if (previous === undefined) pending.push(file.name)
+      else if (previous !== file.checksum) throw new Error(`迁移 ${file.name} 的校验和不一致；未写入数据`)
+    }
+    if (pending.length === 0) console.log('[v7:db] 数据库迁移已就绪；本次未写入')
+    else {
+      console.log(`[v7:db] 待应用：${pending.join(', ')}；本次未写入`)
+      process.exitCode = 2
+    }
+  } finally {
+    await client.end()
+  }
+}
+
+const operation = process.argv.includes('--check') ? check : migrate
+operation().catch(error => {
   console.error(`[v7:db] 失败：${error instanceof Error ? error.message : String(error)}`)
   process.exitCode = 1
 })

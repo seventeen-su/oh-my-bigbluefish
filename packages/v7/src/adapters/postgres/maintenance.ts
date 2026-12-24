@@ -45,8 +45,9 @@ export class PostgresMaintenance implements MaintenanceQueries {
     const rows = await this.db.query<{ entity_id: string }>(
       `select distinct a.entity_id
        from omb.attribute a
-       join omb.entity e on e.id = a.entity_id
-       where a.value_kind = 'dynamic' and e.archived_at is null and e.lifecycle = 'active'
+       join omb.available_entity_view v on v.entity_id = a.entity_id
+       where a.value_kind = 'dynamic' and v.archived_at is null and v.lifecycle = 'active'
+         and a.expr->>'kind' is distinct from 'migrated'
          and (a.cached_at is null
               or a.last_error is not null
               or a.cached_at + (coalesce(a.stale_after_ms, 300000) * interval '1 millisecond') <= now())
@@ -64,7 +65,7 @@ export class PostgresMaintenance implements MaintenanceQueries {
   async missingEmbeddings(limit: number): Promise<string[]> {
     const rows = await this.db.query<{ entity_id: string }>(
       `select v.entity_id
-       from omb.entity_view v
+       from omb.available_entity_view v
        left join omb.embedding e on e.entity_id = v.entity_id
        where v.archived_at is null and v.is_current and v.lifecycle = 'active' and e.entity_id is null
        order by v.updated_at desc
@@ -78,7 +79,7 @@ export class PostgresMaintenance implements MaintenanceQueries {
     const rows = await this.db.query<RecentRow>(
       `select v.entity_id, v.kind, v.category, v.status, v.title, v.snippet, v.attrs,
               e.origin, e.confidence, e.pinned, e.salience, e.adoption_count, e.access_count, v.updated_at
-       from omb.entity_view v
+       from omb.available_entity_view v
        join omb.entity e on e.id = v.entity_id
        where v.archived_at is null and v.is_current and v.lifecycle = 'active'
        order by v.updated_at desc
@@ -118,9 +119,9 @@ export class PostgresMaintenance implements MaintenanceQueries {
        from adopted a
        join adopted b
          on a.trace_id = b.trace_id and a.entity_id < b.entity_id
-       join omb.entity_view av on av.entity_id = a.entity_id
+       join omb.available_entity_view av on av.entity_id = a.entity_id
          and av.archived_at is null and av.is_current and av.lifecycle = 'active'
-       join omb.entity_view bv on bv.entity_id = b.entity_id
+       join omb.available_entity_view bv on bv.entity_id = b.entity_id
          and bv.archived_at is null and bv.is_current and bv.lifecycle = 'active'
        where av.kind in ('memory', 'state', 'state_version')
          and bv.kind in ('memory', 'state', 'state_version')
@@ -154,7 +155,8 @@ export class PostgresMaintenance implements MaintenanceQueries {
       `with recursive profile_member(member_id, depth) as (
          select cm.member_id, 0
            from omb.chain_member cm
-           join omb.entity_view chain on chain.entity_id = cm.chain_id
+           join omb.available_entity_view chain on chain.entity_id = cm.chain_id
+           join omb.available_entity_view member on member.entity_id = cm.member_id
           where chain.kind = 'chain'
             and chain.archived_at is null and chain.is_current and chain.lifecycle = 'active'
             and chain.attrs->>'chainRole' = 'profile'
@@ -162,6 +164,7 @@ export class PostgresMaintenance implements MaintenanceQueries {
          select cm.member_id, pm.depth + 1
            from profile_member pm
            join omb.chain_member cm on cm.chain_id = pm.member_id
+           join omb.available_entity_view member on member.entity_id = cm.member_id
           where pm.depth < 8
        ), evidence as (
          select v.entity_id, v.category, v.kind, e.confidence, e.pinned, v.updated_at,
@@ -176,7 +179,7 @@ export class PostgresMaintenance implements MaintenanceQueries {
                 (case when coalesce(m.opportunities, 0) = 0 then 0
                       else least(1.0, m.refuted_count::float / m.opportunities)
                  end) as refutation_rate
-           from omb.entity_view v
+           from omb.available_entity_view v
            join omb.entity e on e.id = v.entity_id
            left join omb.adoption_metric m on m.entity_id = v.entity_id
           where v.kind = 'memory' and v.archived_at is null and v.is_current
@@ -272,7 +275,8 @@ export class PostgresMaintenance implements MaintenanceQueries {
       `select r.source_entity_id, r.source_attr_name, r.source_ordinal,
               r.target_entity_id, r.target_attr_name, r.kind
        from omb.reference r
-       join omb.entity target on target.id = r.target_entity_id
+       join omb.available_entity_view source on source.entity_id = r.source_entity_id
+       join omb.available_entity_view target on target.entity_id = r.target_entity_id
        where r.target_attr_name <> '' and not exists (
                select 1 from omb.attribute a
                where a.entity_id = r.target_entity_id and a.name = r.target_attr_name
@@ -299,7 +303,8 @@ export class PostgresMaintenance implements MaintenanceQueries {
 
   async evidenceFor(entityId: string): Promise<EntityEvidence> {
     const entity = await this.db.query<{ content_key: string | null }>(
-      'select content_key from omb.entity where id = $1',
+      `select e.content_key from omb.entity e
+       join omb.available_entity_view v on v.entity_id = e.id where e.id = $1`,
       [entityId],
     )
     const records = await this.db.query<{
@@ -315,11 +320,12 @@ export class PostgresMaintenance implements MaintenanceQueries {
       detail: string | null
       created_at: Date | string
     }>(
-      `select id, entity_id, source_type, source_id, observed_at, content_hash,
-              confidence, verification_status, subject_key, detail, created_at
-       from omb.evidence
-       where entity_id = $1
-       order by observed_at asc, id asc
+      `select ev.id, ev.entity_id, ev.source_type, ev.source_id, ev.observed_at, ev.content_hash,
+              ev.confidence, ev.verification_status, ev.subject_key, ev.detail, ev.created_at
+       from omb.evidence ev
+       join omb.available_entity_view v on v.entity_id = ev.entity_id
+       where ev.entity_id = $1
+       order by ev.observed_at asc, ev.id asc
        limit 200`,
       [entityId],
     )

@@ -31,7 +31,7 @@ import {
 } from './dependency.js'
 import { boardProjectionsFor, boardProjectionsForRename, PostgresProjectionTaskStore } from './projection.js'
 import { autoArchivedAt, buildViewValues, mapEntity, type EntityRow } from './rows.js'
-import { insertAudit, insertEvent, nextStreamVersion } from './writer-audit.js'
+import { insertAudit, insertEvent, lockTransferTargets, nextStreamVersion, pendingTransferIds } from './writer-audit.js'
 import { contentHashOf, insertEvidence } from './writer-evidence.js'
 import { createLinkCommand, unlinkCommand } from './writer-links.js'
 import { rollbackAudit } from './writer-rollback.js'
@@ -188,8 +188,14 @@ export class AttributeWriter implements CommandWriter {
     try {
       return await this.db.transaction(async client => {
         await client.query('select pg_advisory_xact_lock(hashtext($1))', [meta.commandId])
-        const seen = await client.query('select 1 from omb.audit_log where command_id = $1', [meta.commandId])
-        if ((seen.rowCount ?? 0) > 0) throw new OmbFailure(duplicateCommandFailure(meta.commandId))
+        const seen = await client.query<{ target_ids: string[] }>(
+          'select target_ids from omb.audit_log where command_id = $1', [meta.commandId],
+        )
+        const prior = seen.rows[0]
+        if (prior !== undefined) {
+          if ((await pendingTransferIds(client, prior.target_ids)).size > 0) throw new OmbFailure(notFound('实体不存在'))
+          throw new OmbFailure(duplicateCommandFailure(meta.commandId))
+        }
         return await this.dispatch(client, command, meta)
       })
     } catch (error) {
@@ -212,7 +218,9 @@ export class AttributeWriter implements CommandWriter {
         `select a.id::text as id, a.stream_id, a.stream_version, o.payload
          from omb.audit_log a
          left join omb.outbox o on o.event_id = a.id
-         where a.command_id = $1
+         where a.command_id = $1 and not exists (
+           select 1 from omb.transfer_binding b where b.entity_id = any(a.target_ids) and b.assigned_at is null
+         )
          order by a.id asc
          limit 1`,
         [commandId],
@@ -227,7 +235,11 @@ export class AttributeWriter implements CommandWriter {
       // 实体 id 优先取 payload.entityId：EvidenceAdded 的 streamId 是 `evidence:<id>`。
       let entity: CommandOutcome['entity']
       if (entityId.length > 0) {
-        const entityRow = await this.db.query<EntityRow>('select * from omb.entity where id = $1', [entityId])
+        const entityRow = await this.db.query<EntityRow>(
+          `select e.* from omb.entity e
+           join omb.available_entity_view v on v.entity_id = e.id where e.id = $1`,
+          [entityId],
+        )
         const current = entityRow.rows[0]
         if (current !== undefined) {
           const attributes = await selectAttributes(asAttributeQuery(this.db as unknown as PoolClient), entityId)
@@ -278,14 +290,15 @@ export class AttributeWriter implements CommandWriter {
     if (contentHash !== null) {
       await client.query('select pg_advisory_xact_lock(hashtext($1))', [`omb:content:${contentHash}`])
       const existing = await client.query<EntityRow>(
-        `select * from omb.entity
-          where content_key = $1 and kind = $2 and archived_at is null and is_current and lifecycle = 'active'
-          order by created_at asc
-          limit 1`,
+        `select e.* from omb.entity e
+          join omb.available_entity_view v on v.entity_id = e.id
+          where e.content_key = $1 and e.kind = $2 and e.archived_at is null and e.is_current and e.lifecycle = 'active'
+          order by e.created_at asc
+          limit 1 for key share of e`,
         [contentHash, input.kind],
       )
       const row = existing.rows[0]
-      if (row !== undefined) {
+      if (row !== undefined && !(await pendingTransferIds(client, [row.id])).has(row.id)) {
         await insertEvidence(client, row.id, meta.evidence, contentHash)
         const attributes = await selectAttributes(asAttributeQuery(client), row.id)
         const revision = Number(row.revision)
@@ -350,6 +363,7 @@ export class AttributeWriter implements CommandWriter {
     // trigger_key/reference/entity_view 都从同一事务内读回的属性行派生（唯一真源）。
     const persisted = await selectAttributes(asAttributeQuery(client), input.id)
     const references = deriveReferences(persisted)
+    await lockTransferTargets(client, [...references.map(reference => reference.targetEntityId), ...(input.group ?? [])])
     await replaceReferences(client, input.id, references)
     await replaceReferenceDependencyEdges(client, input.id, input.kind, references)
     await insertTriggers(client, input.id, deriveTriggers(persisted))
@@ -392,8 +406,7 @@ export class AttributeWriter implements CommandWriter {
   ): Promise<CommandOutcome> {
     const now = nowIso()
     const contentHash = contentHashOf(input)
-    const currentResult = await client.query<EntityRow>('select * from omb.entity where id = $1 for update', [input.id])
-    const current = currentResult.rows[0]
+    const current = await this.lockAvailableEntity(client, input.id)
     if (current === undefined) throw new OmbFailure(notFound(`实体不存在：${input.id}`))
     if (current.archived_at !== null) throw new OmbFailure({ code: 'archived', message: `实体已归档：${input.id}` })
     if (current.kind !== input.kind) throw new OmbFailure(conflict(`实体类型不能从 ${current.kind} 改为 ${input.kind}`))
@@ -424,6 +437,18 @@ export class AttributeWriter implements CommandWriter {
     const scopeChanged = oldScope.kind !== input.scope.kind
       || (oldScope.kind === 'project' && input.scope.kind === 'project' && oldScope.projectKey !== input.scope.projectKey)
     if (scopeChanged) throw new OmbFailure(conflict('补丁不能改变作用域'))
+
+    const oldReferenceIds = new Set(deriveReferences(oldAttributes).map(reference => reference.targetEntityId))
+    const changedTargets = new Set(deriveReferences(input.attributes)
+      .map(reference => reference.targetEntityId).filter(id => !oldReferenceIds.has(id)))
+    if (input.kind === 'chain' && input.group !== undefined) {
+      const group = attributeValue(oldEntity, 'group')
+      const oldMembers = new Set(Array.isArray(group) ? group.filter((id): id is string => typeof id === 'string') : [])
+      const newMembers = new Set(input.group)
+      for (const id of newMembers) if (!oldMembers.has(id)) changedTargets.add(id)
+      for (const id of oldMembers) if (!newMembers.has(id)) changedTargets.add(id)
+    }
+    await lockTransferTargets(client, [...changedTargets])
 
     let history: StateVersion | undefined
     if (current.kind === 'state') history = await this.snapshotState(client, current, oldAttributes, now)
@@ -600,8 +625,7 @@ export class AttributeWriter implements CommandWriter {
 
   private async archiveEntity(client: PoolClient, id: string, reason: string, meta: CommandMeta): Promise<CommandOutcome> {
     const expected = meta.expectedRevision
-    const currentResult = await client.query<EntityRow>('select * from omb.entity where id = $1 for update', [id])
-    const current = currentResult.rows[0]
+    const current = await this.lockAvailableEntity(client, id)
     if (current === undefined) throw new OmbFailure(notFound(`实体不存在：${id}`))
     if (current.archived_at !== null) {
       // 已归档：带 expectedRevision 的命令返回可恢复冲突；旧路径保持静默 no-op。
@@ -659,8 +683,7 @@ export class AttributeWriter implements CommandWriter {
 
   private async unarchiveEntity(client: PoolClient, id: string, reason: string, meta: CommandMeta): Promise<CommandOutcome> {
     const expected = meta.expectedRevision
-    const currentResult = await client.query<EntityRow>('select * from omb.entity where id = $1 for update', [id])
-    const current = currentResult.rows[0]
+    const current = await this.lockAvailableEntity(client, id)
     if (current === undefined) throw new OmbFailure(notFound(`实体不存在：${id}`))
     if (current.archived_at === null) {
       if (expected === undefined) return noopOutcome(id)
@@ -737,9 +760,10 @@ export class AttributeWriter implements CommandWriter {
     const targetNewId = command.newId
     if (oldId === targetNewId) throw new OmbFailure(conflict('不能把实体取代为它自己'))
     const effectiveAt = command.effectiveAt ?? nowIso()
-    const oldResult = await client.query<EntityRow>('select * from omb.entity where id = $1 for update', [oldId])
-    const old = oldResult.rows[0]
+    const old = await this.lockAvailableEntity(client, oldId)
     if (old === undefined) throw new OmbFailure(notFound(`实体不存在：${oldId}`))
+    // 已取代的幂等分支也不能返回一个尚在等待区的目标。
+    if (old.lifecycle === 'superseded') await lockTransferTargets(client, [old.superseded_by ?? targetNewId])
     if (old.archived_at !== null) throw new OmbFailure({ code: 'archived', message: `实体已归档，不能取代：${oldId}` })
     if (old.lifecycle === 'superseded') {
       if (old.superseded_by === targetNewId) {
@@ -796,8 +820,7 @@ export class AttributeWriter implements CommandWriter {
       createdEvents.push(...createdOutcome.events)
       newIdForRow = entity.id
     } else {
-      const newResult = await client.query<EntityRow>('select * from omb.entity where id = $1 for update', [targetNewId])
-      newRow = newResult.rows[0]
+      newRow = await this.lockAvailableEntity(client, targetNewId)
       if (newRow === undefined) throw new OmbFailure(notFound(`取代的新实体不存在：${targetNewId}`))
       if (newRow.archived_at !== null) throw new OmbFailure({ code: 'archived', message: `取代的新实体已归档：${targetNewId}` })
     }
@@ -942,8 +965,7 @@ export class AttributeWriter implements CommandWriter {
     meta: CommandMeta,
   ): Promise<CommandOutcome> {
     const effectiveAt = effectiveAtInput ?? nowIso()
-    const currentResult = await client.query<EntityRow>('select * from omb.entity where id = $1 for update', [id])
-    const current = currentResult.rows[0]
+    const current = await this.lockAvailableEntity(client, id)
     if (current === undefined) throw new OmbFailure(notFound(`实体不存在：${id}`))
     if (current.archived_at !== null) throw new OmbFailure({ code: 'archived', message: `实体已归档，不能撤回：${id}` })
     if (current.lifecycle === 'retracted') {
@@ -1038,24 +1060,34 @@ export class AttributeWriter implements CommandWriter {
     // check:ignore-next-line sec-sql-concat -- from/to 只作为 $1 参数值，不是 SQL 片段
     await client.query('select pg_advisory_xact_lock(hashtext($1))', [`omb:rename-attr:${from}->${to}`])
     const affected = await client.query<{ entity_id: string }>(
-      'select distinct entity_id from omb.attribute where name = $1 order by entity_id asc',
+      `select e.id as entity_id from omb.entity e
+       join omb.available_entity_view v on v.entity_id = e.id
+       where exists (select 1 from omb.attribute a where a.entity_id = e.id and a.name = $1)
+       order by e.id for update of e`,
       [from],
     )
-    const entityIds = affected.rows.map(row => row.entity_id)
+    const candidates = affected.rows.map(row => row.entity_id)
+    // 等待区可能在取得锁之前刚提交；锁后复查，所有写和 inverse 都只使用同一组可用实体。
+    const pending = await pendingTransferIds(client, candidates)
+    const entityIds = candidates.filter(id => !pending.has(id))
     if (entityIds.length === 0) return noopOutcome(from)
     const before = await client.query<Record<string, unknown>>(
       `select entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_at,
               stale_after_ms, last_error, is_required, confidence, source
-       from omb.attribute where name in ($1, $2) order by entity_id, name, ordinal`,
-      [from, to],
+       from omb.attribute where name in ($1, $2) and entity_id = any($3::text[])
+       order by entity_id, name, ordinal`,
+      [from, to, entityIds],
     )
     await client.query(
       `delete from omb.attribute f
        using omb.attribute t
-       where f.entity_id = t.entity_id and f.name = $1 and t.name = $2`,
-      [from, to],
+       where f.entity_id = t.entity_id and f.name = $1 and t.name = $2 and f.entity_id = any($3::text[])`,
+      [from, to, entityIds],
     )
-    await client.query('update omb.attribute set name = $2, updated_at = now() where name = $1', [from, to])
+    await client.query(
+      'update omb.attribute set name = $2, updated_at = now() where name = $1 and entity_id = any($3::text[])',
+      [from, to, entityIds],
+    )
     const canonical = await client.query('select 1 from omb.attr_registry where name = $1', [to])
     if (canonical.rowCount === 0) {
       await client.query('update omb.attr_registry set name = $2, last_seen = now() where name = $1', [from, to])
@@ -1139,9 +1171,11 @@ export class AttributeWriter implements CommandWriter {
     }
   }
 
-  private async currentEntity(client: PoolClient, id: string): Promise<EntityRow | undefined> {
-    const result = await client.query<EntityRow>('select * from omb.entity where id = $1', [id])
-    return result.rows[0]
+  private async lockAvailableEntity(client: PoolClient, id: string): Promise<EntityRow | undefined> {
+    const result = await client.query<EntityRow>('select * from omb.entity where id = $1 for update', [id])
+    const row = result.rows[0]
+    if (row === undefined || (await pendingTransferIds(client, [id])).has(id)) return undefined
+    return row
   }
 
   /**
@@ -1191,6 +1225,7 @@ export class AttributeWriter implements CommandWriter {
   ): Promise<void> {
     try {
       await this.db.transaction(async client => {
+        if ((await this.lockAvailableEntity(client, entityId)) === undefined) return
         // 成功但解析结果为空（undefined）必须清掉旧缓存：依赖失效后“没有值”也是新结果，
         // 不能因为 coalesce 把旧值留下。失败（error）才保留旧缓存并写 last_error。
         const updated = await client.query(
@@ -1198,7 +1233,8 @@ export class AttributeWriter implements CommandWriter {
            set cached_value = case when $6::text is null then $4::jsonb else coalesce($4::jsonb, cached_value) end,
                cached_at = $5,
                last_error = $6
-           where entity_id = $1 and name = $2 and ordinal = $3`,
+           where entity_id = $1 and name = $2 and ordinal = $3
+             and value_kind = 'dynamic' and expr->>'kind' is distinct from 'migrated'`,
           [entityId, name, ordinal, value === undefined ? null : JSON.stringify(value), cachedAt, error ?? null],
         )
         if (updated.rowCount === 0) return
@@ -1220,8 +1256,7 @@ export class AttributeWriter implements CommandWriter {
     try {
       await this.db.transaction(async client => {
         // 行锁 + 同一事务读属性行，避免重建窗口里读到半更新状态（VIEW 必须可由属性表重建）。
-        const entityResult = await client.query<EntityRow>('select * from omb.entity where id = $1 for update', [id])
-        const row = entityResult.rows[0]
+        const row = await this.lockAvailableEntity(client, id)
         if (row === undefined) return
         const attributes = await selectAttributes(asAttributeQuery(client), id)
         const { view, triggers, references } = buildViewFromRows(row, attributes, now, iso(row.archived_at) ?? null)

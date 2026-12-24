@@ -68,6 +68,8 @@ T0 注入四类内容：绑定当前用户的画像链、绑定当前工作区�
 
 ## 安装
 
+宿主版本范围由 `engines.dsh` 声明为 `>=0.2.2-rc.2 <=0.3.1`；适配目标为 DSH `0.3.0-rc.5`。
+
 1. 打开 DSH 的插件管理。
 2. 粘贴仓库地址 `https://github.com/seventeen-su/oh-my-bigbluefish`。
 3. 安装并启用插件；安装时允许执行安装脚本，安装器会自动初始化数据库，完成后重启 DSH。
@@ -102,16 +104,21 @@ postgres://omb_runtime:<password>@127.0.0.1:5432/omb
 - `autoMigrate`：启动时自动升级数据库结构，默认关闭；只对明确信任的开发库开启。
 - `legacyPreferenceBoard`：继续维护 `preference_board` 兼容读模型，默认关闭；只有旧兼容读取器需要时开启。默认关闭可避免每次偏好写入的额外投影写放大。
 - `managePostgres`：让插件管理专用便携 PostgreSQL；只对专用 `postgresDataDir` 开启，不要指向共享/生产实例。`adoptExisting` 只接管带本插件 marker 的实例，外部实例关闭时不会被停掉。
-- `jobs`：启用后台巩固任务。
+- `jobs`：启用后台巩固任务与空闲迁移分配。
 - `embeddingModel`：嵌入模型目录，默认使用包内模型。
 - `recallCooldownTurns`：记录会话内刚写入实体的自动召回冷却轮数，默认 3；`0` 关闭。
 - `urlAllowlist`：允许动态 URL 读取的域名列表，默认关闭。
 
 ## 导出与导入
 
-Web 宿主里，OMB 的插件详情页提供 **导出数据库 / 导入数据库** 两个按钮。导出生成 `omb-portable` JSON 快照，只包含知识本体：实体、属性、链接、链成员、证据、向量和可重绑定的项目身份；会话、审计、看板、outbox、timer 与工作流等本机运行态不导出。
+Web 宿主的 OMB 插件详情页提供 **知识快照**和**迁移等待区**。`omb-portable` JSON 包含可移植的实体、属性、链接、链成员、证据、向量和项目身份，不包含会话、完整审计、看板、任务等运行态。导出与浏览器导入的快照上限都是 64 MiB。
 
-导入先做 dry-run 预览，再在事务内写入；只 INSERT 不覆盖已有行，现有数据继续可用。实体 ID 冲突会分配新 ID 并重映射 `group`、链接、证据、动态引用、状态版本与依赖；本机路径、`projectKey`、`workspaceId`、画像 `profileKey` 在导出时归一成 `projectRef`，导入时按目标项目/工作区重新绑定，无法匹配的项目在预览里显式选择或跳过。写库前会先把当前库导出到 `~/.dsh/omb-backups`（或 `OMB_BACKUP_DIR`）作为回滚点。导入路由要求同源且已认证的 owner；跨站请求会被拒绝，动态 IP/反向代理部署下的已登录页面可以正常使用。来源证据统一降级为 `tool`/`unverified`，不能把源环境的验证结论当成目标环境的用户确认。
+- **导入**：选择快照，审阅目标和计数，再确认。目标或候选发生变化时需要重新预览。正常导入不覆盖已有实体；ID 冲突时新建副本并重绑定结构关系。写入前生成知识快照备份（`OMB_BACKUP_DIR` 可配置）；完整回滚点需要另做 `pg_dump`。导入证据记为未验证的工具观察，不继承源环境的信任。
+- **等待区**：无唯一强身份的项目不会跳过，也不会放入默认工作区。等待期间保留原结构和来源，不参与召回与巩固。项目新建、重建或登记后，当宿主 Agent 空闲且 `jobs` 开启时再匹配；同名项目不是匹配依据。也可明确指定剩余条目的目的地，已经归属的条目不会随之移动。
+- **恢复旧落点**：使用误归属发生前的原始快照，在预览的恢复选项里选中旧落点。只有 ID、内容、版本和生命周期等可与当前行核对的项目记录会原地进入等待区，保留 ID；无法核对、已修改或无原始快照的条目不自动改归属。
+- **动态属性**：快照中能安全解析的声明式引用按目标 ID 重绑定，源缓存不作为当前值。文件、URL、任务、代码以及无法核对的表达式原样保留但不执行。确认目标环境后，可用已授权的更新明确替换表达式。
+
+迁移路由只接受同源、经过认证的 owner 请求。
 
 ## 使用
 
@@ -135,6 +142,7 @@ DSH 会加载 4 篇技能说明：`omb-memory`、`omb-recall`、`omb-state`、`o
 - `checkpointForced=<reason> handled=<n> expired=<n>`：压缩、任务完成、子代理结算分别统计。
 - `checkpointTrend=24h ...`：当前窗口与前一窗口的总体转化率。
 - `pgvector=<版本>`、`vectorMode=<iterative|exact|disabled>`：向量能力与降级状态。
+- `migrationWaiting`、`migrationHostActivity`：等待实体计数与宿主活动状态。
 
 数据库备份（含记忆正文，按机密数据保存；`.dump` 已在 `.gitignore` 中）：
 
@@ -152,7 +160,7 @@ node node_modules/oh-my-bigbluefish/scripts/v7-db-security-check.mjs --url-env O
 
 `--url-env` 从环境变量读取口令，避免进入 shell 历史和进程参数；源码仓库里也可用 `node scripts/v7-db-security-check.mjs --url-env OMB_DATABASE_URL`。脚本只查系统目录，默认拒绝非 loopback 目标；远程检查需显式 `--allow-remote`，`--help` 可看检查项与退出码。
 
-升级插件后重启 DSH。迁移不会在启动时自动执行：安装器在提供迁移/管理连接时会运行 `v7-install.mjs`；手工部署时先由迁移角色运行 `v7-db-setup.mjs`，再以运行角色启动。
+升级前按 [数据库连接](docs/SECURITY.md#数据库连接) 备份并准备迁移角色；用 `v7-db-setup.mjs --check` 只读检测缺失的迁移，再运行不带 `--check` 的命令应用升级。安装器获得明确的 `OMB_INSTALL_DATABASE_URL` 时会自动执行同一套升级。迁移 `028` 只新增等待区和可用视图，不重写旧实体。数据库运行角色默认不执行 DDL；升级完成后以运行角色启动 DSH。
 
 ## 文档
 

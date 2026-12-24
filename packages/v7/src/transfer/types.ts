@@ -8,6 +8,7 @@
  */
 export const PORTABLE_FORMAT = 'omb-portable' as const
 export const PORTABLE_FORMAT_VERSION = 1 as const
+export const MAX_PORTABLE_SNAPSHOT_BYTES = 64 * 1024 * 1024
 
 import type { JsonValue } from '../domain/json.js'
 
@@ -160,8 +161,11 @@ export interface TargetProject {
   readonly branchId?: string
   readonly rootHint: string
   readonly legacyKeys?: readonly string[]
+  /** 完整旧键的不透明指纹；目录名与路径尾段不构成自动分配依据。 */
+  readonly legacyPathIds?: readonly string[]
   readonly pathSuffixHash?: string
   readonly lastSeenAt?: string
+  readonly title?: string
 }
 
 export interface ImportProjectPreview {
@@ -188,6 +192,8 @@ export interface ImportCounts {
   readonly skippedEntities: number
   readonly skippedLinks: number
   readonly skippedEvidence: number
+  readonly queuedEntities: number
+  readonly recoveredEntities: number
 }
 
 export interface ImportPreview {
@@ -201,6 +207,7 @@ export interface ImportPreview {
   readonly counts: ImportCounts
   readonly warnings: readonly string[]
   readonly mappingRequired: boolean
+  readonly planToken: string
 }
 
 export interface ImportResult {
@@ -212,8 +219,23 @@ export interface ImportResult {
 }
 
 export interface ImportOptions {
-  /** projectRef -> 目标 workspaceId；null/缺省表示跳过该项目的项目内实体。 */
+  /** projectRef -> 目标 workspaceId；null 暂存，缺省按强身份匹配，否则暂存。 */
   readonly mapping?: Readonly<Record<string, string | null>>
-  /** 目标库已有实体数，用于预览。 */
+  /** 宿主提供的现存工作区，缺省使用数据库身份登记。 */
   readonly targetProjectRows?: readonly TargetProject[]
+  /** 指定旧落点时只恢复可核对的既有行；不导入新实体。 */
+  readonly recoverFromWorkspaceId?: string
+  readonly expectedPlanToken?: string
+  /** 事务提交前再次确认宿主工作区清单没有变化。 */
+  readonly targetsCurrent?: () => boolean
+}
+
+export interface WaitingProject {
+  readonly id: string
+  readonly rootHint: string
+  readonly projectId: string
+  readonly entities: number
+  readonly requestedWorkspaceId?: string
+  readonly sourceWorkspaceId?: string
+  readonly branchId?: string
 }

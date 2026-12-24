@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { assertDestructiveAllowed } from '../../security/trust.js'
 import { probePgvector, type PgvectorSupport } from './vector-support.js'
+import type { PostgresDb } from './db.js'
 
 /**
  * 源码测试时 migrations 与 migrate.ts 同目录；esbuild 单文件产物在
@@ -144,6 +145,16 @@ export async function migrateDatabase(connectionString: string, adminConnectionS
   }
 }
 
+export async function assertTransferSchema(db: PostgresDb): Promise<void> {
+  const result = await db.queryWithin<{ ready: boolean }>(2_000, `select
+    to_regclass('omb.transfer_binding') is not null
+    and to_regclass('omb.transfer_group') is not null
+    and to_regclass('omb.available_entity_view') is not null as ready`)
+  if (result.rows[0]?.ready !== true) {
+    throw new Error('OMB 数据库需要升级到迁移 028；用迁移角色运行 scripts/v7-db-setup.mjs --check 检查，再执行升级')
+  }
+}
+
 export async function truncateAll(connectionString: string): Promise<void> {
   // 破坏性操作在建立连接之前就被授权判定拦住（ADR-0010）：
   // 生产库名、NODE_ENV=production、缺少显式 flag 的路径都碰不到任何一行。
@@ -185,6 +196,8 @@ export async function truncateAll(connectionString: string): Promise<void> {
       'omb.artifact',
       'omb.conflict_suppression',
       'omb.project_identity',
+      'omb.transfer_binding',
+      'omb.transfer_group',
     ]
     const existing = await client.query<{ name: string }>(
       'select name from unnest($1::text[]) as name where to_regclass(name) is not null',
