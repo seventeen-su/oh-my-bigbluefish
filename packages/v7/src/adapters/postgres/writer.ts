@@ -7,7 +7,7 @@ import { OmbFailure, conflict, internal, invalid, notFound } from '../../domain/
 import { newId } from '../../domain/ids.js'
 import { isPlainObject, type JsonValue } from '../../domain/json.js'
 import type { EntityLifecycle, RetractResult, SupersedeResult } from '../../domain/lifecycle.js'
-import { deriveReferences, deriveSearchText, deriveTriggers, type NormalizedWrite } from '../../domain/validation.js'
+import { deriveReferences, deriveSearchText, deriveTriggers, normalizeWrite, type NormalizedWrite } from '../../domain/validation.js'
 import type { AuditEntry, RollbackResult } from '../../ports/observability.js'
 import {
   duplicateCommandFailure,
@@ -20,7 +20,8 @@ import {
   type PreparedCommand,
 } from '../../app/commands/index.js'
 import { compatibleMemories } from '../../jobs/overlap.js'
-import type { OverlapBasis, OverlapTarget } from '../../ports/maintenance.js'
+import type { AssociationPlan, AssociationResult, OverlapBasis, OverlapTarget } from '../../ports/maintenance.js'
+import { createHash } from 'node:crypto'
 import { embeddingBody } from '../../app/embedding.js'
 import type { ProjectionName } from '../../app/projections/types.js'
 import type { ProjectionTaskStore } from '../../app/projections/tasks.js'
@@ -38,7 +39,7 @@ import { boardProjectionsFor, boardProjectionsForRename, PostgresProjectionTaskS
 import { autoArchivedAt, buildViewValues, mapEntity, type EntityRow } from './rows.js'
 import { insertAudit, insertEvent, lockTransferTargets, nextStreamVersion, pendingTransferIds } from './writer-audit.js'
 import { contentHashOf, insertEvidence } from './writer-evidence.js'
-import { createLinkCommand, unlinkCommand } from './writer-links.js'
+import { createLinkCommand, firstAvailableAssociation, unlinkCommand } from './writer-links.js'
 import { rollbackAudit } from './writer-rollback.js'
 import {
   mapPgError,
@@ -374,20 +375,19 @@ export class AttributeWriter implements CommandWriter {
     if (entityRow === undefined) throw new OmbFailure(internal('实体写入没有返回行'))
     const persisted = await insertAttributes(client, input.id, input.attributes, true)
     await insertEvidence(client, input.id, meta.evidence, contentHash)
-    const references = deriveReferences(persisted)
+    const { view, triggers, references } = buildViewFromRows(entityRow, persisted, now, archivedAt)
     await lockTransferTargets(client, [...references.map(reference => reference.targetEntityId), ...(input.group ?? [])])
     // 新主键不可能有来自该实体的旧引用；patch/恢复仍必须清除旧边。
     if (references.length > 0) {
       await replaceReferences(client, input.id, references)
       await replaceReferenceDependencyEdges(client, input.id, input.kind, references)
     }
-    await insertTriggers(client, input.id, deriveTriggers(persisted))
+    await insertTriggers(client, input.id, triggers)
     if (input.kind === 'chain' && input.group !== undefined) {
       await assertChainMemberKinds(client, input.group)
       await insertChainMembers(client, input.id, input.group)
       await replaceChainDependencyEdges(client, input.id, input.group)
     }
-    const { view } = buildViewFromRows(entityRow, persisted, now, archivedAt)
     await upsertView(client, view)
     const revision = Number(entityRow.revision)
     const persistedEntity = mapEntity(entityRow, persisted)
@@ -410,6 +410,46 @@ export class AttributeWriter implements CommandWriter {
       revision,
       projectionToken: projectionToken(payloadEntityId(payload, input.id), revision, event),
       entity: persistedEntity,
+    }
+  }
+
+  /** 每轮至多一对或一个三元组。组与三条边同事务成功，仍各有审计、逆操作及 outbox。 */
+  async applyAssociation(plans: readonly AssociationPlan[]): Promise<AssociationResult> {
+    const empty = { linked: 0, grouped: 0 }
+    const actor = 'job:link-suggest'
+    try {
+      return await this.db.transaction(async client => {
+        const plan = await firstAvailableAssociation(client, plans)
+        if (!plan) return empty
+        const correlationId = crypto.randomUUID()
+        if (plan.group) {
+          const { key, count } = plan.group
+          const commandId = `job:auto-group:${createHash('sha256').update(key).digest('hex')}`
+          if ((await client.query('select 1 from omb.audit_log where command_id = $1', [commandId])).rowCount) return empty
+          const normalized = normalizeWrite({
+            kind: 'chain', origin: 'job', group: plan.members.map(m => m.id),
+            scope: plan.projectKey ? { kind: 'project', projectKey: plan.projectKey } : { kind: 'global' },
+            title: `自动分组：${count} 个会话共同召回的 3 条记录`,
+            attrs: { autoGroupKey: key, source: 'link-suggest' },
+          })
+          if (!normalized.ok) return empty
+          await this.createEntity(client, normalized.value, systemCommandMeta(actor, actor, { commandId, correlationId }))
+        }
+        const revisions = new Map(plan.members.map(m => [m.id, m.revision]))
+        for (const { a, b, basis } of plan.edges) {
+          const fromRevision = revisions.get(a)
+          const toRevision = revisions.get(b)
+          const meta = systemCommandMeta(actor, actor, { commandId: `job:co-recalled:${a}|${b}`, correlationId })
+          const outcome = await createLinkCommand(client, {
+            fromId: a, toId: b, relation: 'co_recalled', directed: false,
+            strength: basis.strength, source: `job:co-recall:${fromRevision}:${toRevision}`, origin: 'job',
+          }, meta, toJson({ ...basis, fromRevision, toRevision }))
+          if (!outcome.linkCreated) throw new OmbFailure(conflict('共同召回候选已变化'))
+        }
+        return { linked: plan.edges.length, grouped: plan.group ? 1 : 0 }
+      })
+    } catch (error) {
+      throw mapPgError(error)
     }
   }
 

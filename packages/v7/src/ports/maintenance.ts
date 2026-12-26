@@ -21,10 +21,38 @@ export interface RecentEntity {
   readonly updatedAt: string
 }
 
-export interface CoRecallPair {
-  readonly a: string
-  readonly b: string
+/** 每个有身份的会话只取最近一次检索投递。时间以微秒表示，供统计时裁掉版本出现前的机会。 */
+export interface CoRecallBasket {
+  readonly at: number
+  readonly kind: 't1' | 't2'
+  readonly projectKey: string
+  readonly members: readonly (OverlapTarget & { readonly since: number; readonly occupied?: boolean })[]
+}
+
+/** 仅保留汇总统计，不将会话、查询文本或内容写进关联审计。 */
+export interface AssociationBasis {
+  readonly kind: CoRecallBasket['kind']
+  readonly width: number
+  readonly opportunities: number
+  readonly left: number
+  readonly right: number
   readonly count: number
+  readonly tests: number
+  readonly adjustedP: number
+  readonly strength: number
+}
+
+export interface AssociationPlan {
+  readonly projectKey: string
+  readonly members: readonly OverlapTarget[]
+  readonly edges: readonly { a: string; b: string; basis: AssociationBasis }[]
+  /** 仅三个实体完整同投递且三条边全部达标时才提供建链输入。 */
+  readonly group?: { readonly key: string; readonly count: number }
+}
+
+export interface AssociationResult {
+  readonly linked: number
+  readonly grouped: number
 }
 
 export interface RediscoveryCandidate {
@@ -89,7 +117,9 @@ export interface MaintenanceQueries {
   dependencyTargets(rootEntityId: string, limit: number): Promise<readonly DependencyStaleTarget[]>
   missingEmbeddings(limit: number, model?: string): Promise<string[]>
   recent(limit: number, filter?: RecentFilter): Promise<RecentEntity[]>
-  coRecallPairs(limit: number): Promise<CoRecallPair[]>
+  coRecallWindow(): Promise<CoRecallBasket[]>
+  /** 锁内批量复核；只提交首个仍可用的完整建议。 */
+  applyAssociation(plans: readonly AssociationPlan[]): Promise<AssociationResult>
   rediscoveryCandidates(limit: number, threshold: number, period: number): Promise<RediscoveryCandidate[]>
   attrAliasCandidates(limit: number): Promise<AttrAliasCandidate[]>
   brokenReferences(limit: number): Promise<BrokenReference[]>

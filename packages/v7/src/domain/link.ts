@@ -29,6 +29,8 @@ export interface Expansion {
   readonly viaLinkId: string
   readonly fromId: string
   readonly relation: string
+  /** 由存储层核对版本的自动弱边。人工同名关系不适用。 */
+  readonly associationStrength?: number
   readonly chainId?: string
   /** 思维链成员在链内的位置；普通链接扩展没有该字段。 */
   readonly chainPosition?: number

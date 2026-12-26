@@ -123,7 +123,7 @@ export interface ApplyExpansionsResult {
 
 /**
  * 把阶段二扩展并入候选：
- * - 1/2 跳衰减来自配置（0.5 / 0.25），融合贡献 = links 权重 × 衰减 / (rrfK + 种子名次)；
+ * - 1/2 跳基础衰减来自配置（0.5 / 0.25），再乘扇出抑制与自动边强度，融合贡献 = links 权重 × 衰减 / (rrfK + 种子名次)；
  * - 来源种子按 `resolveExpansionProvenance` 解析：链扩展用组成员里最好的种子，
  *   2 跳用 1 跳祖先的种子；无法归因的路径**跳过**，不回退到全局最强种子；
  * - 同一实体被多条路径扩展时只保留贡献最高的一条（去重，不重复累加）；
@@ -139,16 +139,28 @@ export function applyExpansions(
 ): ApplyExpansionsResult {
   const provenance = resolveExpansionProvenance(expansions, seedSet, chains)
 
+  // 侧抑制：按真实种子统计不同目标；相同邻居的重复路径不算独立分支。
+  // 每个种子的归一化增益平方和 ≤ 种子预算。高出度不应凭数量制造全局相关性。
+  const branches = new Map<string, number>()
+  for (const proof of provenance.values()) {
+    if (!proof.seed) continue
+    const key = proof.seed.entityId
+    branches.set(key, (branches.get(key) ?? 0) + 1)
+  }
   const bestByEntity = new Map<string, LinkEvidence>()
   let unresolved = 0
   for (const expansion of expansions) {
-    const decay = decayForHop(expansion.hop, config)
-    if (decay === undefined) continue
+    const base = decayForHop(expansion.hop, config)
+    if (base === undefined) continue
     const seed = provenance.get(expansion.entityId)?.seed
     if (seed === undefined) {
       unresolved += 1
       continue
     }
+    const count = branches.get(seed.entityId) ?? 1
+    const confidence = expansion.associationStrength ?? 1
+    const decay = base * Math.sqrt(Math.min(1, Math.max(1, config.seedLimit) / count)) * Math.min(1, confidence)
+    if (!Number.isFinite(decay) || decay <= 0) continue
     const evidence: LinkEvidence = {
       seedId: seed.entityId,
       hop: expansion.hop,

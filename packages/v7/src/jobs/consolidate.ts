@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { isStateStatus } from '../domain/entity.js'
 import type { Entity, EntityKind, StateStatus, WriteEntityInput } from '../domain/entity.js'
 import { conflictingAttributes, linkBestOverlap, type OverlapDeps } from './overlap.js'
+import { associationPlans } from './association.js'
 import { attributeValue, getAttribute, scopeKey, scopeOf } from '../domain/entity-access.js'
 import { summarizeEvidence, shouldPromoteClue, type EvidenceRecord } from '../domain/evidence.js'
 import type { JsonValue } from '../domain/json.js'
@@ -566,68 +567,10 @@ export async function handleCluePromoteFor(deps: ConsolidationDeps, entityId: st
   return { promoted: await promoteClueEntity(deps, entity) ? 1 : 0 }
 }
 
-export async function handleLinkSuggest(deps: ConsolidationDeps, limit = 50): Promise<{ linked: number; grouped: number }> {
-  const pairs = await deps.queries.coRecallPairs(limit)
-  let linked = 0
-  const parent = new Map<string, string>()
-  const find = (id: string): string => {
-    const current = parent.get(id)
-    if (current === undefined || current === id) return id
-    const root = find(current)
-    parent.set(id, root)
-    return root
-  }
-  const union = (a: string, b: string): void => {
-    const left = find(a)
-    const right = find(b)
-    if (left !== right) parent.set(right, left)
-  }
-  for (const pair of pairs) {
-    if (pair.count < 2) continue
-    const result = await deps.store.link({
-      fromId: pair.a,
-      toId: pair.b,
-      relation: 'co_recalled',
-      directed: false,
-      strength: Math.min(1, pair.count / 5),
-      source: 'job',
-      origin: 'job',
-    })
-    if (result.created) linked += 1
-    if (!parent.has(pair.a)) parent.set(pair.a, pair.a)
-    if (!parent.has(pair.b)) parent.set(pair.b, pair.b)
-    union(pair.a, pair.b)
-  }
-
-  const groups = new Map<string, string[]>()
-  for (const id of parent.keys()) {
-    const root = find(id)
-    const members = groups.get(root) ?? []
-    members.push(id)
-    groups.set(root, members)
-  }
-  let grouped = 0
-  for (const members of groups.values()) {
-    if (members.length < 3) continue
-    const ids = [...members].sort()
-    const key = ids.join('|')
-    const existing = await deps.store.findByAttribute?.('autoGroupKey', key, 'chain')
-    if (existing !== undefined) continue
-    const summaries = await deps.store.summaries(ids)
-    const labels = summaries.slice(0, 2).map(item => item.title ?? item.snippet.slice(0, 20)).filter(Boolean)
-    const title = `自动分组：${labels.join(' / ') || `${ids.length} 条共同召回`}`.slice(0, 120)
-    const candidate: WriteEntityInput = {
-      kind: 'chain',
-      scope: { kind: 'global' },
-      title,
-      group: ids,
-      origin: 'job',
-      attrs: { autoGroupKey: key, source: 'link-suggest' },
-    }
-    const result = await writeCandidate(deps.store, candidate, { commandId: autoGroupCommandId(key) })
-    if (result !== undefined && result.deduped === undefined) grouped += 1
-  }
-  return { linked, grouped }
+export async function handleLinkSuggest(deps: Pick<ConsolidationDeps, 'queries'>, limit = 50): Promise<{ linked: number; grouped: number }> {
+  const plans = associationPlans(await deps.queries.coRecallWindow(), limit)
+  if (plans.length === 0) return { linked: 0, grouped: 0 }
+  return deps.queries.applyAssociation(plans)
 }
 
 /** 旧调度名对应低活跃记忆再发现。显著度只决定检查顺序，不控制保留或可见性。 */

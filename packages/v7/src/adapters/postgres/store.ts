@@ -639,14 +639,15 @@ export class PostgresStore implements Store {
         hop: number
         score: number
         via_link_id: string
+        association_strength: number | null
         from_id: string
         relation: string
       }>(
         options,
         `with recursive visible as not materialized (select * from omb.available_entity_view v where true ${scope.sql}),
-         walk (id, hop, score, via_link_id, from_id, relation, path, project_key, category, inferred) as (
+         walk (id, hop, score, via_link_id, from_id, relation, path, project_key, category, inferred, confidence) as (
            select s.id, 0, 1.0, null::text, null::text, null::text, array[s.id], seed.project_key,
-                  case when seed.lifecycle = 'active' and seed.is_current and seed.archived_at is null then seed.category end, false
+                  case when seed.lifecycle = 'active' and seed.is_current and seed.archived_at is null then seed.category end, false, null::float8
            from unnest($1::text[]) as s(id)
            join visible seed on seed.entity_id = s.id
            union all
@@ -656,31 +657,35 @@ export class PostgresStore implements Store {
                   l.id,
                   w.id,
                   l.relation,
-                  w.path || n.next_id, next.project_key, next.category, n.inferred
+                  w.path || n.next_id, next.project_key, next.category, n.inferred,
+                  case when n.inferred then l.strength::float8 end
            from walk w
            join omb.link l on l.archived_at is null
              and l.relation <> 'supersedes'
              and (l.from_id = w.id or (not l.directed and l.to_id = w.id))
            cross join lateral (
              select case when l.from_id = w.id then l.to_id else l.from_id end as next_id,
-                    l.relation = 'content_overlap' and l.source like 'job:overlap:%' as inferred
+                    (l.relation = 'content_overlap' and l.source like 'job:overlap:%')
+                      or (l.relation = 'co_recalled' and l.source like 'job:co-recall:%') as inferred
            ) n
            join visible next on next.entity_id = n.next_id
            where w.hop < $2 and not (n.next_id = any(w.path)) and not w.inferred
-             -- 自动重叠是两份特定内容间的提示，不传递、不跨项目、不为修改后的内容背书。
+             -- 自动弱边是两份特定内容间的提示，不传递、不跨项目、不为修改后的内容背书。
              and (not n.inferred or (w.hop = 0 and next.lifecycle = 'active' and next.is_current and next.archived_at is null
-               and w.project_key = next.project_key and w.category = next.category
-               and l.source = (select 'job:overlap:' || a.revision::text || ':' || b.revision::text
-                               from omb.entity a, omb.entity b where a.id = l.from_id and b.id = l.to_id)))
+               and w.project_key = next.project_key and (l.relation = 'co_recalled' or w.category = next.category)
+               and l.source = (select (case when l.relation = 'co_recalled' then 'job:co-recall:' else 'job:overlap:' end)
+                                 || a.revision::text || ':' || b.revision::text
+                               from omb.entity a, omb.entity b where a.id = l.from_id and b.id = l.to_id
+                                 and a.lifecycle = 'active' and b.lifecycle = 'active' and a.is_current and b.is_current
+                                 and a.archived_at is null and b.archived_at is null)))
          )
-         select id as entity_id, min(hop) as hop, max(score) as score,
-                (array_agg(via_link_id order by score desc, from_id, via_link_id))[1] as via_link_id,
-                (array_agg(from_id order by score desc, from_id, via_link_id))[1] as from_id,
-                (array_agg(relation order by score desc, from_id, via_link_id))[1] as relation
-         from walk
-         where hop > 0
-         group by id
-         order by score desc
+         select * from (
+           select distinct on (id) id as entity_id, hop, score, via_link_id, from_id, relation,
+                  confidence as association_strength
+             from walk where hop > 0
+            order by id, score desc, inferred, confidence desc, from_id, via_link_id
+         ) best
+         order by score desc, association_strength desc nulls first, entity_id
          limit 100`,
         [seeds, hops, ...scope.params],
         startedAt,
@@ -735,6 +740,7 @@ export class PostgresStore implements Store {
           hop: Number(row.hop),
           score: Number(row.score),
           viaLinkId: row.via_link_id,
+          ...(row.association_strength === null ? {} : { associationStrength: Number(row.association_strength) }),
           fromId: row.from_id,
           relation: row.relation,
         })
@@ -742,7 +748,7 @@ export class PostgresStore implements Store {
       for (const row of chainRows.rows) {
         const existing = byId.get(row.member_id)
         const score = 0.4
-        if (existing === undefined || existing.score < score) {
+        if (existing === undefined || existing.score < score || existing.associationStrength !== undefined) {
           byId.set(row.member_id, {
             entityId: row.member_id,
             hop: 1,

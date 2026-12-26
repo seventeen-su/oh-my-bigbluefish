@@ -511,7 +511,7 @@ describe('background consolidation', () => {
     await db.close()
   })
 
-  it('共同召回连通子图自动成组，且重复运行不重复建组', async () => {
+  it('同会话重复共同召回不建边，独立会话的稳定三元投递相对对照富集才成组且不重复', async () => {
     const { db, deps: context } = await deps()
     const ids: string[] = []
     for (const title of ['共同一', '共同二', '共同三']) {
@@ -526,9 +526,21 @@ describe('background consolidation', () => {
       })))
       await db.recordAdoptionReceipt({ traceId: trace, sessionId: 'session-co', kind: 't1', injected: true, keptIds: ids })
     }
+    expect(await handleLinkSuggest(context)).toEqual({ linked: 0, grouped: 0 })
+    const controls = []
+    for (let i = 0; i < 8; i++) {
+      const entity = await write(db, {
+        kind: 'memory', category: 'fact', scope: { kind: 'global' }, attrs: { title: `对照 ${i}` },
+      })
+      controls.push(entity.entity.id)
+    }
+    for (let i = 0; i < 8; i++) {
+      const keptIds = [...controls, ...controls].slice(i, i + 3)
+      await db.recordAdoptionReceipt({ traceId: `c${i}`, sessionId: `c${i}`, kind: 't1', injected: true, keptIds })
+      if (i > 0) await db.recordAdoptionReceipt({ traceId: `p${i}`, sessionId: `p${i}`, kind: 't1', injected: true, keptIds: ids })
+    }
     const first = await handleLinkSuggest(context)
-    expect(first.linked).toBeGreaterThan(0)
-    expect(first.grouped).toBe(1)
+    expect(first).toEqual({ linked: 3, grouped: 1 })
     const chain = await db.db.query<{ group_value: string[] }>(
       `select a.value as group_value from omb.entity e join omb.attribute a on a.entity_id = e.id
        where e.kind = 'chain' and a.name = 'group'`,

@@ -5,7 +5,9 @@ import { systemCommandMeta } from '../../app/commands/index.js'
 import type {
   AttrAliasCandidate,
   BrokenReference,
-  CoRecallPair,
+  AssociationPlan,
+  AssociationResult,
+  CoRecallBasket,
   EntityEvidence,
   RediscoveryCandidate,
   MaintenanceQueries,
@@ -18,6 +20,7 @@ import type { DependencyStaleTarget } from '../../ports/dependency.js'
 import { iso, PostgresDb } from './db.js'
 import { readDependencyTargets } from './dependency.js'
 import { AttributeWriter } from './writer.js'
+import { MAX_RECEIPT_ROWS, RECEIPT_WINDOW } from '../../jobs/association.js'
 
 /** 自动归并不能改写结构、来源、画像绑定以及后台用作身份的字段。 */
 const PROTECTED_ATTRIBUTES = [
@@ -126,32 +129,51 @@ export class PostgresMaintenance implements MaintenanceQueries {
     }))
   }
 
-  async coRecallPairs(limit: number): Promise<CoRecallPair[]> {
-    const rows = await this.db.query<{ a: string; b: string; count: string }>(
-      // 只看真正一起展示的检索结果。逐实体回执的主键已按 (trace_id, entity_id) 去重；
-      // 隔离项、T0 常驻共现、单纯通道审计都不构成共同召回，更不代表已被采用。
-      `with shown as (
-         select h.trace_id, h.entity_id
-           from omb.adoption_receipt_hit h
-           join omb.adoption_receipt r on r.trace_id = h.trace_id
-          where r.injected and r.kind in ('t1', 't2') and h.disposition = 'kept'
+  async coRecallWindow(): Promise<CoRecallBasket[]> {
+    // 先按时间截窗，再选每会话最近一次投递；选取不依赖命中的实体。超宽、跨作用域、
+    // 含旧版或不可见成员的投递整条放弃，不把裁剪后的子集当作一次完整的共同召回。
+    const rows = await this.db.query<CoRecallBasket>(
+      `with recent as materialized (
+         select trace_id, session_id, kind, created_at from omb.adoption_receipt
+          where injected and kind in ('t1', 't2') and session_id is not null and btrim(session_id) <> ''
+          order by created_at desc, trace_id desc limit $1
+       ), latest as (
+         select distinct on (btrim(session_id)) trace_id, kind, created_at
+           from recent order by btrim(session_id), created_at desc, trace_id desc
+       ), shown as materialized (
+         select r.*, h.entity_id, h.updated_at from latest r
+         cross join lateral (
+           select *, count(*) over () as total from (
+             select entity_id, disposition, updated_at from omb.adoption_receipt_hit
+              where trace_id = r.trace_id order by entity_id limit $2
+           ) bounded
+         ) h where h.total < $2 and h.disposition = 'kept'
+       ), endpoints as materialized (
+         select v.entity_id, v.project_key, e.revision, v.updated_at,
+                exists (select 1 from omb.link l where l.relation = 'co_recalled' and l.archived_at is null
+                         and (l.from_id = v.entity_id or l.to_id = v.entity_id)) as occupied
+           from (select distinct entity_id from shown) ids
+           join omb.available_entity_view v using (entity_id)
+           join omb.entity e on e.id = v.entity_id
+          where v.archived_at is null and v.is_current and v.lifecycle = 'active' and v.kind in ('memory', 'state')
        )
-       select a.entity_id as a, b.entity_id as b, count(*)::text as count
-       from shown a
-       join shown b
-         on a.trace_id = b.trace_id and a.entity_id < b.entity_id
-       join omb.available_entity_view av on av.entity_id = a.entity_id
-         and av.archived_at is null and av.is_current and av.lifecycle = 'active'
-       join omb.available_entity_view bv on bv.entity_id = b.entity_id
-         and bv.archived_at is null and bv.is_current and bv.lifecycle = 'active'
-       where av.kind in ('memory', 'state', 'state_version')
-         and bv.kind in ('memory', 'state', 'state_version')
-       group by a.entity_id, b.entity_id
-       order by count(*) desc, a.entity_id, b.entity_id
-       limit $1`,
-      [Math.max(1, Math.min(200, limit))],
+       select (extract(epoch from r.created_at) * 1000000)::float8 as at, r.kind,
+              min(v.project_key) as "projectKey",
+              json_agg(json_build_object('id', v.entity_id, 'revision', v.revision, 'occupied', v.occupied,
+                                        'since', extract(epoch from v.updated_at) * 1000000)
+                       order by v.entity_id collate "C") as members
+         from shown r left join endpoints v on v.entity_id = r.entity_id and v.updated_at <= r.created_at
+          and (r.updated_at is null or date_trunc('milliseconds', r.updated_at) = date_trunc('milliseconds', v.updated_at))
+        group by r.trace_id, r.created_at, r.kind
+       having count(*) >= 2 and count(*) = count(v.entity_id) and min(v.project_key) = max(v.project_key)
+        order by r.created_at desc, r.trace_id desc`,
+      [RECEIPT_WINDOW, MAX_RECEIPT_ROWS + 1],
     )
-    return rows.rows.map(row => ({ a: row.a, b: row.b, count: Number(row.count) }))
+    return rows.rows
+  }
+
+  applyAssociation(plans: readonly AssociationPlan[]): Promise<AssociationResult> {
+    return this.writer.applyAssociation(plans)
   }
 
   async rediscoveryCandidates(limit: number, threshold: number, period: number): Promise<RediscoveryCandidate[]> {

@@ -86,7 +86,7 @@ describe('召回事件写入与 co-recall 归因（RET-08 / RET-14，真实 Post
     expect(metric.rows).toHaveLength(0)
   })
 
-  it('给定两条 trace 且每条都多通道当 coRecallPairs 则按 trace 去重，不按通道行放大', async () => {
+  it('共同召回按独立会话的实际投递取样，不按 trace 通道行放大', async () => {
     const a = await writeMemory('共同召回甲')
     const b = await writeMemory('共同召回乙')
     for (const trace of ['trc_co_1', 'trc_co_2']) {
@@ -107,17 +107,16 @@ describe('召回事件写入与 co-recall 归因（RET-08 / RET-14，真实 Post
     const maintenance = new PostgresMaintenance(db.db)
     // 仅通道事件、常驻共现、隔离和裁剪均不构成一起展示的检索结果。
     await db.recordAdoptionReceipt({ traceId: 't0', kind: 't0', injected: true, keptIds: [a, b] })
-    await db.recordAdoptionReceipt({ traceId: 'q', kind: 't1', injected: true, keptIds: [a, b], quarantinedIds: [b] })
-    await db.recordAdoptionReceipt({ traceId: 'd', kind: 't2', injected: true, keptIds: [a], droppedIds: [b] })
-    expect(await maintenance.coRecallPairs(10)).toEqual([])
+    await db.recordAdoptionReceipt({ traceId: 'q', sessionId: 'q', kind: 't1', injected: true, keptIds: [a, b], quarantinedIds: [b] })
+    await db.recordAdoptionReceipt({ traceId: 'd', sessionId: 'd', kind: 't2', injected: true, keptIds: [a], droppedIds: [b] })
+    await db.recordAdoptionReceipt({ traceId: 'anonymous', kind: 't2', injected: true, keptIds: [a, b] })
+    expect(await maintenance.coRecallWindow()).toEqual([])
     for (const kind of ['t1', 't2'] as const) {
-      await db.recordAdoptionReceipt({ traceId: kind === 't1' ? 'trc_co_1' : 'trc_co_2', kind, injected: true, keptIds: [a, b] })
+      await db.recordAdoptionReceipt({ traceId: kind === 't1' ? 'trc_co_1' : 'trc_co_2', sessionId: kind, kind, injected: true, keptIds: [a, b] })
     }
-    const pairs = await maintenance.coRecallPairs(10)
-
-    const [left, right] = [a, b].sort()
-    // 每条 trace 3×3=9 行组合、两条 trace 共 18；真实共同召回次数只能是 2。
-    expect(pairs).toEqual([{ a: left, b: right, count: 2 }])
+    // 每条 trace 3×3=9 行组合、两条 trace 共 18；真实共同召回机会只有 2。
+    const baskets = await maintenance.coRecallWindow()
+    expect(baskets.map(row => row.members.map(member => member.id))).toEqual([[a, b].sort(), [a, b].sort()])
   })
 
   it('给定通道失败当召回则 channel error 写进 omb.recall_channel_error，trace 可对齐 recall_event', async () => {

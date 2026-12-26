@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg'
 import type { Link, LinkInput } from '../../domain/link.js'
+import type { AssociationPlan } from '../../ports/maintenance.js'
 import { OmbFailure, conflict, notFound } from '../../domain/errors.js'
 import { newId } from '../../domain/ids.js'
 import type { JsonValue } from '../../domain/json.js'
@@ -45,8 +46,52 @@ function mapLink(row: LinkRow): Link {
   }
 }
 
+/** 稳定锁序 + 锁后新快照：并发运行、修改版本、迁移、人工取消均不能用旧候选补写。 */
+export async function firstAvailableAssociation(client: PoolClient, plans: readonly AssociationPlan[]): Promise<AssociationPlan | undefined> {
+  const ids = [...new Set(plans.flatMap(plan => plan.members.map(m => m.id)))]
+  const locked = await client.query<{ id: string }>(
+    `select id from omb.entity where id = any($1::text[]) order by id for update skip locked`, [ids],
+  )
+  if (!locked.rowCount) return undefined
+  const edges = plans.flatMap(plan => plan.edges)
+  const allowed = await client.query<{ a: string; b: string; project_key: string; ar: string; br: string }>(
+    `with eligible as materialized (
+       select v.entity_id as id, v.project_key, e.revision
+         from omb.available_entity_view v join omb.entity e on e.id = v.entity_id
+        where v.entity_id = any($1::text[]) and v.kind in ('memory','state')
+          and v.is_current and v.archived_at is null and v.lifecycle = 'active'
+          and not exists (select 1 from omb.adoption_metric m where m.entity_id = e.id and m.refuted_count > 0)
+          and not exists (select 1 from omb.evidence ev where ev.entity_id = e.id
+                          and ev.content_hash = e.content_key and ev.verification_status = 'refuted')
+          -- 不把已有关系或手工组的扩展回显再学习成更大的自动组。
+          and not exists (select 1 from omb.link l where l.archived_at is null and l.relation = 'co_recalled'
+                          and (l.from_id = e.id or l.to_id = e.id))
+     )
+     select p.a, p.b, a.project_key, a.revision as ar, b.revision as br
+       from unnest($2::text[], $3::text[]) p(a,b)
+       join eligible a on a.id = p.a join eligible b on b.id = p.b and b.project_key = a.project_key
+      where not exists (select 1 from omb.link l where l.relation = 'co_recalled'
+                         and ((l.from_id = p.a and l.to_id = p.b) or (l.from_id = p.b and l.to_id = p.a)))
+        and not exists (select 1 from omb.link l where l.archived_at is null
+                         and ((l.from_id = p.a and l.to_id = p.b) or (l.from_id = p.b and l.to_id = p.a)))
+        and not exists (select 1 from omb.chain_member x join omb.chain_member y on y.chain_id = x.chain_id
+                         where x.member_id = p.a and y.member_id = p.b)`,
+    [locked.rows.map(row => row.id), edges.map(edge => edge.a), edges.map(edge => edge.b)],
+  )
+  const pairs = new Map(allowed.rows.map(row => [`${row.a}|${row.b}`, row]))
+  return plans.find(plan => {
+    const { members, edges, group } = plan
+    if (members.length !== (group ? 3 : 2) || edges.length !== (group ? 3 : 1)) return false
+    const revisions = new Map(members.map(member => [member.id, member.revision]))
+    return edges.every(({ a, b }) => {
+      const row = pairs.get(`${a}|${b}`)
+      return row?.project_key === plan.projectKey && Number(row.ar) === revisions.get(a) && Number(row.br) === revisions.get(b)
+    })
+  })
+}
+
 export async function createLinkCommand(
-  client: PoolClient, input: LinkInput, meta: CommandMeta, overlap?: JsonValue,
+  client: PoolClient, input: LinkInput, meta: CommandMeta, basis?: JsonValue,
 ): Promise<CommandOutcome> {
   if (input.fromId === input.toId) throw new OmbFailure(conflict('不能链接到自己'))
   const relation = input.relation.trim()
@@ -126,7 +171,9 @@ export async function createLinkCommand(
     streamVersion,
     targetIds: [input.fromId, input.toId],
     payload,
-    after: toJson({ linkId: link.id, relation, directed: link.directed, ...(overlap === undefined ? {} : { overlap }) }),
+    after: toJson({ linkId: link.id, relation, directed: link.directed,
+      ...(basis === undefined ? {} : relation === 'co_recalled' ? { association: basis } : { overlap: basis }),
+    }),
     inverse: toJson({ action: 'unlink', linkId: link.id }),
   })
   return {
