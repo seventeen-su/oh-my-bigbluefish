@@ -274,7 +274,6 @@ function t1TextHash(text: string): string {
  */
 export class T1ContentWindow {
   private readonly entries = new Map<string, T1ContentEntry[]>()
-  private seq = 0
 
   isDuplicate(
     sessionId: string,
@@ -286,7 +285,8 @@ export class T1ContentWindow {
     const hash = t1TextHash(text)
     const list = this.entries.get(sessionId)
     if (list === undefined) return false
-    return list.some(entry => this.withinWindow(entry, position)
+    const seq = list.at(-1)?.seq ?? 0
+    return list.some(entry => this.withinWindow(entry, position, seq)
       && (entry.hash === hash || overlapsRecent(entry.entityIds, entityIds)))
   }
 
@@ -297,17 +297,17 @@ export class T1ContentWindow {
     entityIds: readonly string[] = [],
   ): void {
     if (text.trim().length === 0) return
-    this.seq += 1
     const list = this.entries.get(sessionId) ?? []
+    const seq = (list.at(-1)?.seq ?? 0) + 1
     list.push({
       hash: t1TextHash(text),
       entityIds: [...new Set(entityIds)],
       ...(position.turn === undefined ? {} : { turn: position.turn }),
       ...(position.step === undefined ? {} : { step: position.step }),
-      seq: this.seq,
+      seq,
     })
-    // 只保留窗口内条目；即使 turn/step 缺失，也最多留 32 条。
-    const pruned = list.filter(entry => this.withinWindow(entry, position)).slice(-32)
+    // 窗口包含当前位置及之前 90 步；无位置信息时按本会话注入序号退化。
+    const pruned = list.filter(entry => this.withinWindow(entry, position, seq)).slice(-T1_DEDUP_WINDOW_STEPS - 1)
     this.entries.set(sessionId, pruned)
     while (this.entries.size > 256) {
       const oldest = this.entries.keys().next().value
@@ -317,9 +317,10 @@ export class T1ContentWindow {
   }
 
   /** 窗口内已经展示过的实体 id；召回装配时过滤掉，避免同一批记忆换顺序重复出现。 */
-  recentEntityIds(sessionId: string): ReadonlySet<string> {
+  recentEntityIds(sessionId: string, position: StepPosition = {}): ReadonlySet<string> {
     const list = this.entries.get(sessionId) ?? []
-    return new Set(list.flatMap(entry => entry.entityIds))
+    const seq = list.at(-1)?.seq ?? 0
+    return new Set(list.filter(entry => this.withinWindow(entry, position, seq)).flatMap(entry => entry.entityIds))
   }
 
   clear(sessionId: string): void {
@@ -330,11 +331,11 @@ export class T1ContentWindow {
     this.entries.clear()
   }
 
-  private withinWindow(entry: T1ContentEntry, position: StepPosition): boolean {
+  private withinWindow(entry: T1ContentEntry, position: StepPosition, seq: number): boolean {
     const turn = position.turn
     const step = position.step
     if (turn === undefined || entry.turn === undefined) {
-      return this.seq - entry.seq <= T1_DEDUP_WINDOW_STEPS
+      return seq - entry.seq <= T1_DEDUP_WINDOW_STEPS
     }
     if (turn === entry.turn) {
       if (step === undefined || entry.step === undefined) return true

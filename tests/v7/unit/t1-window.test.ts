@@ -48,6 +48,16 @@ describe('T1ContentWindow: 跨步/跨轮内容去重', () => {
     )).toBe(false)
   })
 
+  it('没有后续注入时按当前位置释放实体，其他会话不消耗本会话的窗口', () => {
+    const window = new T1ContentWindow()
+    window.remember(session, content, { turn: 1, step: 1 }, ['a'])
+    expect(window.recentEntityIds(session, { turn: 1, step: 91 })).toEqual(new Set(['a']))
+    expect(window.recentEntityIds(session, { turn: 1, step: 92 }).size).toBe(0)
+    expect(window.recentEntityIds(session, { turn: 9, step: 1 }).size).toBe(0)
+    for (let index = 0; index < 100; index += 1) window.remember('other', `其他会话 ${index}`)
+    expect(window.isDuplicate(session, content)).toBe(true)
+  })
+
   it('不同内容不互相抑制', () => {
     const window = new T1ContentWindow()
     window.remember(session, content, { turn: 1, step: 1 })

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { RecallService } from '../../../../packages/v7/src/app/recall.js'
+import type { DynamicRefreshOptions, DynamicService } from '../../../../packages/v7/src/app/dynamic.js'
 import type { RecallEventInput } from '../../../../packages/v7/src/ports/observability.js'
 import type { EntityPriorFeatures, EntitySummary } from '../../../../packages/v7/src/ports/search.js'
 import type { ChannelHit } from '../../../../packages/v7/src/ports/search.js'
@@ -51,6 +53,51 @@ function elapsedOf(startedAt: number): number {
 }
 
 describe('召回管线总 deadline（后处理也受同一预算约束）', () => {
+  it('T2 动态刷新共享检索总预算，传递项目身份并在截止时中止', async () => {
+    const store = new FakeStore()
+    store.channelHits.fulltext = [hit('mem_a', 1, 0.5, 'fulltext')]
+    seed(store, ['mem_a'])
+    const engine = makeEngine(store, undefined, undefined, { totalBudgetMs: 150 })
+    let options: DynamicRefreshOptions | undefined
+    const dynamic = {
+      async refreshById(_id: string, input: DynamicRefreshOptions) {
+        options = input
+        return new Promise<never>(() => {})
+      },
+    } as unknown as DynamicService
+    const started = performance.now()
+    const result = await new RecallService(engine, dynamic).recall({ query: 'needle' }, {
+      sessionId: 's-timeout', projectKey: 'workspace:test',
+      projectIdentity: {
+        projectId: 'workspace:test', workspaceId: 'workspace:test', source: 'workspace',
+        projectRoot: '/project', workspaceRoot: '/project', legacyProjectKeys: [],
+      },
+    })
+    expect(performance.now() - started).toBeLessThan(800)
+    expect(options).toMatchObject({ projectKey: 'workspace:test', projectRoot: '/project' })
+    expect(options?.signal?.aborted).toBe(true)
+    expect(result).toMatchObject({ ok: true, value: expect.stringContaining('动态值可能过期') })
+  })
+
+  it('expand 用掉的时间必须从 links 收敛查询预算扣除', async () => {
+    class MeasuredStore extends FakeStore {
+      remaining = 0
+      override async chainIdsFor(_ids: readonly string[], timeoutMs?: number): Promise<readonly string[]> {
+        this.remaining = timeoutMs ?? 0
+        return []
+      }
+    }
+    const store = new MeasuredStore()
+    store.channelHits.fulltext = [hit('mem_a', 1, 0.5, 'fulltext')]
+    store.expandLatencyMs = 50
+    seed(store, ['mem_a'])
+    const engine = makeEngine(store, undefined, undefined, { totalBudgetMs: 500, stageOneBudgetMs: 300, providerTimeoutMs: 500 })
+    const result = await engine.recall({ query: 'needle', now: FIXED_NOW })
+    expect(result.hits.map(item => item.entityId)).toEqual(['mem_a'])
+    expect(store.remaining).toBeGreaterThan(0)
+    expect(store.remaining).toBeLessThan(270)
+  })
+
   it('给定摘要读取永不返回当总预算 150ms 则召回在预算附近返回 deadline 空结果', async () => {
     const store = new SlowSummariesStore()
     store.channelHits.fulltext = [hit('mem_a', 1, 0.5, 'fulltext')]

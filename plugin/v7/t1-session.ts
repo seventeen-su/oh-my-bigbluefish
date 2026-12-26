@@ -96,6 +96,7 @@ export interface PrefetchedT1 {
 
 /** 注入 receipt 的补充元数据（不属于 RecallNotice，由调用点提供）。 */
 export interface InjectionMeta {
+  readonly kind?: 't0' | 't1'
   readonly turnId?: string
   readonly source?: string
   readonly text?: string
@@ -181,13 +182,12 @@ export interface T1Session {
    * 任务登记 Exposure。T1 必须带 `notice.receipt`；T0 由 build 结果提供可见命中。
    */
   rememberInjection(sessionId: string, notice: RecallNotice, meta?: InjectionMeta): void
-  /** T0 实际注入的偏好/状态写事件级 recall_event 审计，并落 T0 receipt + 候选。 */
+  /** T0 整轮只提交一次完整 receipt，逐实体处置由装配结果决定。 */
   recordResidentHits(
     sessionId: string,
     turn: number | undefined,
     traceId: string,
-    query: string,
-    hits: readonly AdoptionHit[],
+    receipt: InjectionReceipt,
   ): Promise<void>
   /**
    * 消费一条 session/event 证据：Reference/Utilization/Validation/Refutation 各按层级写证据。
@@ -619,8 +619,9 @@ export function createT1Session(deps: {
    * - Exposure 写入与 evidence 处理共用同一串行链，事件到达前机会已存在。
    */
   function rememberInjection(sessionId: string, notice: RecallNotice, meta: InjectionMeta = {}): void {
-    persistInjectionReceipt(notice)
     const receipt = notice.receipt
+    const kind = meta.kind ?? (receipt === undefined ? 't0' : 't1')
+    if (kind === 't1') persistInjectionReceipt(notice)
     const taskId = meta.taskId ?? currentTaskId(sessionId)
     const visibleHits = receiptVisibleHits(notice.hits, receipt)
     const injected = receipt?.injected ?? visibleHits.length > 0
@@ -636,7 +637,7 @@ export function createT1Session(deps: {
       : adoptionFieldsFromEntities(entities)
     scheduleReceipt(sessionId, taskId, {
       traceId: notice.traceId,
-      kind: receipt === undefined ? 't0' : 't1',
+      kind,
       sessionId,
       taskId,
       ...(meta.turnId === undefined ? {} : { turnId: meta.turnId }),
@@ -665,26 +666,34 @@ export function createT1Session(deps: {
     })
   }
 
-  /**
-   * T0 实际注入的偏好/状态先写事件级 recall_event 审计，再落 T0 receipt + 候选。
-   * recall_event 写失败只记日志：采用证据来自 receipt，不应被审计表故障阻断。
-   */
+  /** 即使全部隔离也保留 receipt；只有 kept 才进入候选、Exposure 和事件审计。 */
   async function recordResidentHits(
     sessionId: string,
     turn: number | undefined,
     traceId: string,
-    query: string,
-    hits: readonly AdoptionHit[],
+    receipt: InjectionReceipt,
   ): Promise<void> {
-    if (hits.length === 0) return
+    if (!receipt.injected) return
+    const kept = (entityReceiptsOf(receipt) ?? []).filter(item => item.state === 'kept')
+    const hits = kept.map(item => ({
+      id: item.entityId,
+      ...(item.title === undefined ? {} : { title: item.title }),
+      ...(item.updatedAt === undefined ? {} : { updatedAt: item.updatedAt }),
+    }))
+    rememberInjection(sessionId, { traceId, hits, receipt }, {
+      kind: 't0',
+      ...(turn === undefined ? {} : { turnId: String(turn) }),
+      source: 't0-resident',
+    })
+    if (kept.length === 0) return
     try {
-      await store.recordRecall(hits.map((hit, index) => ({
+      await store.recordRecall(kept.map((item, index) => ({
         traceId,
         sessionId,
         ...(turn === undefined ? {} : { turnId: String(turn) }),
-        query,
+        query: `T0 常驻 ${item.section ?? ''}`.trim(),
         trigger: 't0',
-        entityId: hit.id,
+        entityId: item.entityId,
         channel: 'resident',
         rank: index + 1,
         injected: true,
@@ -692,11 +701,6 @@ export function createT1Session(deps: {
     } catch (error) {
       logger.warn('T0 常驻 recall_event 审计写入失败', messageOf(error))
     }
-    rememberInjection(sessionId, { traceId, hits }, {
-      ...(turn === undefined ? {} : { turnId: String(turn) }),
-      source: 't0-resident',
-      text: query,
-    })
   }
 
   function observeTaskState(sessionId: string, taskId: string | undefined, status: TaskStatus): void {
@@ -770,7 +774,7 @@ export function createT1Session(deps: {
     rememberT1Content: (sessionId, text, position, entityIds) =>
       contentWindow.remember(sessionId, text, position, entityIds),
     clearT1Content: sessionId => contentWindow.clear(sessionId),
-    recentT1EntityIds: sessionId => contentWindow.recentEntityIds(sessionId),
+    recentT1EntityIds: sessionId => contentWindow.recentEntityIds(sessionId, currentStep.get(sessionId)),
     rememberPendingRecall,
     rememberInjection,
     recordResidentHits,

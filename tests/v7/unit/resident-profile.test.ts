@@ -128,6 +128,24 @@ describe('T0 画像链与跨项目偏好', () => {
     ])
   })
 
+  it('超长画像成员不挤掉其余成员，回执只保留展示出来的索引', async () => {
+    const built = await buildResident(emptyEngine(), CONTEXT, 600, undefined, undefined, undefined, undefined, {
+      residentProfiles: async () => ({
+        user: outline({
+          id: 'ch_budget', title: '用户画像', owner: 'user', key: 'default',
+          members: [
+            { id: 'mem_too_long', title: '超长'.repeat(1000), kind: 'memory', updatedAt: NOW },
+            { id: 'mem_short', title: '短标题', kind: 'memory', updatedAt: NOW },
+          ],
+        }),
+      }),
+      residentPreferences: async () => [],
+    })
+    expect(built.text).toContain('短标题')
+    expect(built.text).not.toContain('mem_too_long')
+    expect(built.receipt.entities?.map(item => item.entityId)).toEqual(['ch_budget', 'mem_short'])
+  })
+
   it('空画像链不产生画像段；偏好仍按跨项目索引注入', async () => {
     const built = await buildResident(emptyEngine(), CONTEXT, 600, undefined, undefined, undefined, undefined, {
       residentProfiles: async () => ({

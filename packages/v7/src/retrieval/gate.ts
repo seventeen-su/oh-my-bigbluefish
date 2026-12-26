@@ -81,6 +81,8 @@ export interface GateOutcome {
 }
 
 export interface GateOptions {
+  /** T2 已按各通道原始分、共识与显式结构条件核实的直接证据。 */
+  readonly manualEvidenceIds?: ReadonlySet<string>
   /**
    * 结构查询（显式 channels 限定，例如 T0 状态看板）：跳过绝对相关性判定。
    * 只有计划里带显式 channels 时才为 true；普通语义召回必须走绝对门控。
@@ -212,7 +214,7 @@ function absoluteEvidenceOf(
   if (link === undefined) return undefined
   const floor = absoluteFloorOf(link.seedChannel, gate)
   if (floor === undefined || !(link.decay > 0)) return undefined
-  const seedRaw = link.rawScore / link.decay
+  const seedRaw = link.seedChannelRaw ?? link.rawScore / link.decay
   if (!Number.isFinite(seedRaw) || seedRaw < floor) return undefined
   return { channel: link.seedChannel, value: seedRaw, floor }
 }
@@ -339,8 +341,11 @@ export function gateCandidates(
     const kept: FusionCandidate[] = []
     for (const candidate of passed) {
       const item = evidenceById.get(candidate.entityId)
-      const absolute = item === undefined ? undefined : absoluteEvidenceOf(item, absoluteGate, timeFloor)
-      if (absolute !== undefined) {
+      const manual = options.manualEvidenceIds
+      const accepted = manual === undefined
+        ? item !== undefined && absoluteEvidenceOf(item, absoluteGate, timeFloor) !== undefined
+        : manual.has(candidate.entityId) || (candidate.link !== undefined && manual.has(candidate.link.seedId))
+      if (accepted) {
         kept.push(candidate)
         continue
       }

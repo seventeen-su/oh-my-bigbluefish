@@ -38,6 +38,7 @@ export class ExpandProvider implements IndexProvider {
       plan.hops,
       {
         ...(plan.filters.includeArchived ? { includeArchived: true } : {}),
+        mode: plan.expand, scope: plan.filters.scope, projectKey: plan.filters.projectKey,
         timeoutMs: context.timeoutMs,
       },
     )
@@ -99,7 +100,7 @@ async function resolveChains(
   // 单独补一次组归属查询，否则命中成员会丢失组标题与同组关系。
   if (context.store.chainIdsFor !== undefined) {
     try {
-      for (const chainId of await context.store.chainIdsFor(context.seeds, context.timeoutMs)) {
+      for (const chainId of await context.store.chainIdsFor(context.seeds, context.timeoutMs, plan.filters)) {
         add(chainId, context.seeds.includes(chainId) ? 0 : 1)
       }
     } catch (error) {
@@ -112,6 +113,7 @@ async function resolveChains(
   if (chainIds.length > limited.length) {
     warnings.push(`发现 ${chainIds.length} 个思维链组，只解析前 ${limited.length} 个（maxChainGroups）`)
   }
+  if (context.signal.aborted) return new Map()
   const entities = await Promise.allSettled(limited.map(chainId =>
     context.store.get(chainId, plan.filters.includeArchived ? { includeArchived: true } : {}),
   ))
@@ -130,7 +132,7 @@ async function resolveChains(
     }
     chains.set(chainId, { chainId, members, ...(title === undefined ? {} : { title }) })
   })
-  await expandNestedChains(context.store, chains, warnings, context.timeoutMs)
+  await expandNestedChains(plan, context, chains, warnings)
   return chains
 }
 
@@ -141,11 +143,12 @@ async function resolveChains(
  * 把一次召回拖成全库遍历。这里只读 group 属性，不建立动态引用依赖边。
  */
 async function expandNestedChains(
-  store: ProviderContext['store'],
+  plan: RetrievalPlan,
+  context: ProviderContext,
   chains: ReadonlyMap<string, ChainInfo>,
   warnings: string[],
-  timeoutMs?: number,
 ): Promise<void> {
+  const { store, signal } = context
   const maxEntities = 256
   for (const [rootId, chain] of chains) {
     const visited = new Set<string>([rootId])
@@ -162,18 +165,18 @@ async function expandNestedChains(
       if (unique.length === 0) break
       let summaries
       try {
-        summaries = await store.summaries(unique, timeoutMs)
+        if (signal.aborted) return
+        summaries = await store.summaries(unique, context.timeoutMs, plan.filters)
       } catch (error) {
         warnings.push(`读取嵌套链成员失败：${error instanceof Error ? error.message : String(error)}`)
         return
       }
-      for (const summary of summaries) {
-        if (summary.kind !== 'chain') visited.add(summary.id)
-      }
+      // 缺失/不可见的成员也算已访问，否则下一层会重复批查直到深度上限。
+      for (const id of unique) visited.add(id)
       const chainIds = summaries.filter(summary => summary.kind === 'chain').map(summary => summary.id)
       for (const chainId of chainIds) {
-        if (visited.has(chainId) || expanded >= maxEntities) continue
-        visited.add(chainId)
+        if (signal.aborted) return
+        if (expanded >= maxEntities) break
         expanded += 1
         let entity: Entity | undefined
         try {
@@ -190,7 +193,7 @@ async function expandNestedChains(
       frontier = [...chain.members].filter(id => id !== rootId && !visited.has(id))
       depth += 1
     }
-    if (depth > MAX_CHAIN_DEPTH) {
+    if (frontier.length > 0 && depth > MAX_CHAIN_DEPTH) {
       warnings.push(`思维链 ${rootId} 嵌套超过 ${MAX_CHAIN_DEPTH} 层，已截断`)
     }
     if (expanded >= maxEntities) {
@@ -220,7 +223,7 @@ export async function runExpansionProviders(
   options: ExpansionRunOptions,
 ): Promise<ExpansionRunResult> {
   const warnings: string[] = []
-  if (plan.expand === 'none') {
+  if (plan.expand === 'none' || options.seeds.length === 0) {
     return { expansions: [], chains: new Map(), warnings, outcomes: [] }
   }
   const expandOutcome = await runProvider(new ExpandProvider(), plan, services, {
@@ -238,7 +241,7 @@ export async function runExpansionProviders(
     return { expansions: [], chains: new Map(), warnings, outcomes }
   }
   const linksOutcome = await runProvider(new LinksProvider(), plan, services, {
-    nowMs: options.nowMs,
+    nowMs: options.nowMs + expandOutcome.elapsedMs,
     seeds: options.seeds,
     expansions: expandOutcome.expansions,
   })

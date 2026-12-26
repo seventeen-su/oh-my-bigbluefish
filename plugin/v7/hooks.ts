@@ -27,7 +27,7 @@ import type { PostgresStore } from '../../packages/v7/src/adapters/postgres/stor
 import type { RecallEngine } from '../../packages/v7/src/retrieval/engine.js'
 import type { RecallScenario } from '../../packages/v7/src/retrieval/types.js'
 import type { ResidentMemoryQuery, ResidentProfileQuery } from '../../packages/v7/src/ports/store.js'
-import type { ResidentBoardsOptions, RecallNotice } from '../../packages/v7/src/recall/resident.js'
+import type { ResidentBoardsOptions, ResidentBuild, RecallNotice } from '../../packages/v7/src/recall/resident.js'
 import { buildEventRecallText, buildResident } from '../../packages/v7/src/recall/resident.js'
 import { recallScenarioForQuery } from '../../packages/v7/src/app/recall.js'
 import type { Logger } from '../../packages/v7/src/ports/jobs.js'
@@ -88,6 +88,8 @@ interface PreparedT1Injection {
   readonly step?: number
   /** 本次装配的 receipt/命中；只有文本真的追加进 decision.messages 时才登记采用。 */
   readonly notice?: RecallNotice
+  /** T0 首次装配结果随准入提交；被拒绝的步骤不能记采用或占用本轮缓存。 */
+  readonly residentBuild?: ResidentBuild
 }
 
 /** 本步 claimed 消息里的助手文本（正常 DSH 不会出现在 pre-step，宿主变体/测试可能）。 */
@@ -603,8 +605,9 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     // 没有 turn 的宿主不能把“undefined===undefined”当成同一轮：否则整个会话只建一次 T0。
     const cacheable = turn !== undefined
     const cached = cacheable ? session.residentCache.get(sessionId) : undefined
-    let resident = cached !== undefined && cached.turn === turn ? cached.text : ''
-    if (resident.length === 0) {
+    let residentBuild: ResidentBuild | undefined
+    const cachedResident = cached?.turn === turn ? cached?.text : undefined
+    if (cachedResident === undefined) {
       const cooled = await cooledEntityIds(sessionId, turn)
       const excludeEntityIds = cooled.length === 0 ? undefined : new Set(cooled)
       const built = await withTimeout(
@@ -613,7 +616,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
           context,
           config.residentBudget,
           () => store.stats(),
-          notice => session.rememberInjection(sessionId, notice),
+          undefined, // 回退检索不是注入；仅在 enter 后按 T0 的最终 receipt 记账。
           limit => store.preferenceSummaries?.(limit) ?? Promise.resolve([]),
           // T0 优先读投影看板（两块看板各一条 SQL + 一条新鲜度 SQL）；投影未启动
           // （DB 未就绪/启动失败）时保持旧的 engine/stats 路径，行为与没有读模型前一致。
@@ -634,11 +637,8 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         ),
         1_500,
       )
-      resident = built?.text ?? ''
+      residentBuild = built
       if (built !== undefined) {
-        const trace = turn === undefined
-          ? built.trace
-          : { ...built.trace, turnId: String(turn) }
         // 回退不是静默降级：原因已写进 trace 的 section.fallbackReason；错误/超时再落日志。
         // “读模型为空”在首次回填前是正常状态，不当错误刷日志。
         const fallback = built.trace.sections.find(section => (
@@ -647,21 +647,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         if (fallback?.fallbackReason !== undefined) {
           logger.warn(`T0 读模型回退写模型：${fallback.fallbackReason}`, { sessionId, turn })
         }
-        // trace 是 T0 的预算/裁剪证据；写失败不能阻断本轮注入。
-        void store.recordResidentTrace(trace).catch(error => {
-          logger.warn('T0 常驻 trace 写入失败', messageOf(error))
-        })
-        // 偏好与（读模型路径的）状态都必须写 recall_event，后续才能记录引用/验证。
-        // 等待落库再返回：这不是轮询，而是让“本次注入的候选”在下一步事件到达前已可查。
-        await Promise.all([
-          session.recordResidentHits(sessionId, turn, built.trace.traceId, 'T0 常驻画像', built.profileHits),
-          session.recordResidentHits(sessionId, turn, built.trace.traceId, 'T0 常驻偏好', built.preferenceHits),
-          session.recordResidentHits(sessionId, turn, built.trace.traceId, 'T0 常驻状态', built.stateHits),
-        ])
-        // T0 的 Exposure 也是事件驱动写入；等它落库后本步才返回（不是轮询）。
-        await session.flushEvidence(sessionId)
       }
-      if (cacheable) rememberSessionState(session.residentCache, sessionId, { turn, text: resident })
     }
     // 聚焦查询：只取“本步当前”的事件、用户消息、工具结果；最近两轮不再拼进查询。
     const toolText = lastToolText(record['messages'])
@@ -727,9 +713,10 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       }
     }
     // T0 仍走 promptSink；RUN-04：本轮没有 T0 时也要覆盖写空串，清掉上一轮旧文本。
-    promptSink.write(sessionId, resident)
+    promptSink.write(sessionId, cachedResident ?? residentBuild?.text ?? '')
     return {
       sessionId,
+      ...(residentBuild === undefined ? {} : { residentBuild }),
       text: injected,
       immediate: pendingImmediate !== undefined,
       fingerprint,
@@ -752,6 +739,16 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     const decision = await next()
     if (!isEnterDecisionLike(decision)) return decision
     if (prepared === undefined) return decision
+    if (prepared.residentBuild !== undefined) {
+      const { sessionId, turn, residentBuild: built } = prepared
+      if (turn !== undefined) rememberSessionState(session.residentCache, sessionId, { turn, text: built.text })
+      const trace = turn === undefined ? built.trace : { ...built.trace, turnId: String(turn) }
+      void store.recordResidentTrace(trace).catch(error => {
+        logger.warn('T0 常驻 trace 写入失败', messageOf(error))
+      })
+      await session.recordResidentHits(sessionId, turn, built.trace.traceId, built.receipt)
+      await session.flushEvidence(sessionId)
+    }
     if (prepared.immediate) {
       // 工具结果的即时注入已经送达：本步只消费一次配额，不再追加第二条 T1。
       session.immediateT1.delete(prepared.sessionId)

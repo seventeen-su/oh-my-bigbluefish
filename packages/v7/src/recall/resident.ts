@@ -299,11 +299,6 @@ function notifyHits(
   })
 }
 
-function notify(result: RecallResult | undefined, sink: RecallNoticeSink | undefined): void {
-  if (result === undefined) return
-  notifyHits(result.traceId, result.hits, sink)
-}
-
 const HIT_TEXT_LIMIT = 100
 
 /** 标题/摘要压成一行并截到约 100 字，避免单条命中吃掉整个 T1 预算。 */
@@ -454,30 +449,30 @@ function compactProfiles(
   const parts: string[] = []
   const entities: ResidentHit[] = []
   for (const outline of outlines) {
-    const memberTitles = outline.members
-      .slice(0, 6)
-      .map(member => `${member.title ?? member.id}（${member.id}）`)
-      .join('、')
-    const sheetTitles = outline.sheets
-      .slice(0, 2)
-      .map(sheet => `${sheet.name}=${sheet.preview}`)
-      .join('；')
-    const hasContent = outline.summary !== undefined || memberTitles.length > 0 || sheetTitles.length > 0
-    if (!hasContent) continue
+    // 逐条装入索引和 Sheet；超长成员不能让整条画像消失，也不能拿到 kept 回执。
+    const fits = (candidate: string): boolean => estimateTokens(`画像：${[...parts, candidate].join('；')}`) <= limit
     const label = outline.owner === 'user' ? '用户画像' : '工作区画像'
-    const head = (outline.summary ?? outline.title).replace(/\s+/g, ' ').trim()
-    const details = [
-      memberTitles.length > 0 ? `索引：${memberTitles}` : '',
-      sheetTitles.length > 0 ? `Sheet：${sheetTitles}` : '',
-    ].filter(part => part.length > 0).join('；')
-    const line = `${label}：${head}（${outline.id}）${details.length > 0 ? `；${details}` : ''}`
-    const next = parts.length === 0 ? line : `${parts.join('；')}；${line}`
-    if (parts.length > 0 && estimateTokens(next) > limit) break
-    parts.push(line)
-    entities.push(residentEntity(outline.id, outline.title, outline.updatedAt))
+    const summary = outline.summary?.trim()
+    const head = (summary || outline.title).replace(/\s+/g, ' ').trim()
+    let line = `${label}：${head}（${outline.id}）`
+    if (!fits(line)) continue
+    const visible: ResidentHit[] = []
     for (const member of outline.members.slice(0, 6)) {
-      entities.push(residentEntity(member.id, member.title, member.updatedAt))
+      const next = `${line}${visible.length === 0 ? '；索引：' : '、'}${member.title ?? member.id}（${member.id}）`
+      if (!fits(next)) continue
+      visible.push(residentEntity(member.id, member.title, member.updatedAt))
+      line = next
     }
+    let hasSheet = false
+    for (const sheet of outline.sheets.slice(0, 2)) {
+      const next = `${line}；${hasSheet ? '' : 'Sheet：'}${sheet.name}=${sheet.preview}`
+      if (!fits(next)) continue
+      hasSheet = true
+      line = next
+    }
+    if (visible.length === 0 && !hasSheet && !summary) continue
+    parts.push(line)
+    entities.push(residentEntity(outline.id, outline.title, outline.updatedAt), ...visible)
   }
   if (parts.length === 0) return undefined
   return {
@@ -909,23 +904,14 @@ export async function buildResident(
     return undefined
   }
 
-  const [directProfiles, directPreferences] = await Promise.all([loadProfiles(), loadPreferences()])
-  // 只有调用方完全没有新直读方法时才走旧 fake/看板兼容；生产组合根两者都有。
+  // 三路读取彼此独立；状态板与两次直读并行，避免两个 250ms 的等待窗口串行叠加。
   const legacyMode = options.residentProfiles === undefined && options.residentPreferences === undefined
-  const profileSnapshot = directProfiles
-  const legacy = legacyMode ? await loadMemories() : undefined
-  const fallbackPreferenceItems = legacyMode
-    ? (directPreferences ?? (legacy === undefined ? undefined : visibleSummaries(legacy.preferences)))
-    : directPreferences
-
-  let candidates: ResidentCandidate[]
-  let recalledStates: RecallResult | undefined
-  let fallbackReason: string | undefined
-  let usedBoards = false
-
-  const boardOutcome = boards === undefined
-    ? undefined
-    : await readBoardsWithTimeout(
+  const [directProfiles, directPreferences, boardOutcome, legacy] = await Promise.all([
+    loadProfiles(),
+    loadPreferences(),
+    boards === undefined
+      ? undefined
+      : readBoardsWithTimeout(
         boards.reader,
         {
           ...(projectKey === undefined ? {} : { projectKey }),
@@ -937,7 +923,15 @@ export async function buildResident(
           stateOnly: !legacyMode,
         },
         boards.timeoutMs ?? DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS,
-      )
+      ),
+    legacyMode ? loadMemories() : undefined,
+  ])
+  const profileSnapshot = directProfiles
+  const fallbackPreferenceItems = directPreferences ?? (legacy === undefined ? undefined : visibleSummaries(legacy.preferences))
+  let candidates: ResidentCandidate[]
+  let recalledStates: RecallResult | undefined
+  let fallbackReason: string | undefined
+  let usedBoards = false
 
   // 读模型有行也可能已经落后：worker 停摆时水位不再前进。超龄且仍有未投影任务就回退写模型。
   const staleReason = boardOutcome?.snapshot === undefined
@@ -1013,7 +1007,8 @@ export async function buildResident(
         channels: ['state_board'],
         expand: 'none',
         sessionId: context.sessionId,
-        injected: true,
+        // 回退命中还要经过任务、冷却、风险与预算裁剪，实际注入由 T0 receipt 登记。
+        injected: false,
       }).catch(() => undefined),
       legacyMode && stats !== undefined ? stats().catch(() => undefined) : Promise.resolve(undefined),
     ])
@@ -1145,9 +1140,12 @@ export async function buildResident(
     && keptBlockIds.has(blockId)
     && !receipt.quarantinedIds.includes(blockId)
 
-  // 只有状态段真正进入文本时才登记召回（adoption 只认实际注入的命中）；读模型路径
-  // 没有 engine trace，由 plugin 用 build 结果里的 stateHits 写 recall_event。
-  if (recalledStates !== undefined && blockVisible(stateBlockId)) notify(recalledStates, onRecall)
+  // 兼容旧的写模型通知，也只允许逐实体 receipt 里可见的状态；生产路径由宿主在准入后提交。
+  if (recalledStates !== undefined && onRecall !== undefined && blockVisible(stateBlockId)) {
+    const ids = new Set(receipt.entities?.filter(item => item.section === 'states' && item.state === 'kept')
+      .map(item => item.entityId))
+    notifyHits(recalledStates.traceId, recalledStates.hits.filter(hit => ids.has(hit.entityId)), onRecall)
+  }
 
   // 命中列表与逐实体 receipt 同源：段 kept 且未被隔离时，段里的实体都真的在文本里。
   const profileCandidate = profileBlock < 0 ? undefined : candidates[profileBlock]
@@ -1241,6 +1239,7 @@ export async function buildEventRecallText(
     // 不强制 scope='project'（RET-03）：T1 要同时看到全局偏好/事实与当前项目。
     // state_board 通道在没有显式 scope 时仍按 projectKey 收窄，不会跨项目串状态。
     ...(projectKey !== undefined ? { projectKey } : {}),
+    ...(context.projectIdentity === undefined ? {} : { projectRoot: context.projectIdentity.projectRoot }),
     limit: 6,
     sessionId: context.sessionId,
     // T1 先检索、后由宿主实际追加消息；injected 由投递点 markRecallInjected 置 true，

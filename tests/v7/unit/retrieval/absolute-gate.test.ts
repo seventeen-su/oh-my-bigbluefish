@@ -5,7 +5,7 @@ import { applyExpansions, fuseStageOne } from '../../../../packages/v7/src/retri
 import { gateCandidates } from '../../../../packages/v7/src/retrieval/gate.js'
 import type { StageOneChannel } from '../../../../packages/v7/src/retrieval/types.js'
 import type { ChannelHit } from '../../../../packages/v7/src/ports/search.js'
-import { FakeStore, FIXED_NOW, expansion, hit, makeEngine, summary } from './fake.js'
+import { FakeStore, FIXED_NOW, entity, expansion, hit, makeEngine, summary } from './fake.js'
 
 const WEIGHTS = DEFAULT_RETRIEVAL_CONFIG.scenarios.manual.weights
 
@@ -126,6 +126,29 @@ describe('绝对相关性门控（相对/共识不能单独放行）', () => {
     const hop = result.hits.find(entry => entry.entityId === 'mem_hop')
     expect(hop?.expanded).toBe(true)
     expect(hop?.why.some(line => line.startsWith('link:hop1'))).toBe(true)
+  })
+
+  it('两个互为成员的链同时通过门控时保留排名更高的一条，避免相互折叠成空', async () => {
+    const store = new FakeStore()
+    store.channelHits.fulltext = [hit('ch_a', 1, 0.5, 'fulltext'), hit('ch_b', 2, 0.5, 'fulltext')]
+    for (const [id, other] of [['ch_a', 'ch_b'], ['ch_b', 'ch_a']] as const) {
+      store.entitiesById.set(id, entity({ id, kind: 'chain', group: [other] }))
+      store.summariesById.set(id, summary({ id, kind: 'chain', title: id }))
+    }
+    const result = await makeEngine(store).recall({ query: 'needle', now: FIXED_NOW })
+    expect(result.hits.map(item => item.entityId)).toEqual(['ch_a'])
+    expect(store.getCalls.length).toBeLessThanOrEqual(4)
+  })
+
+  it('弱全文种子不能把背景时间分拿来当作全文分放行邻居', async () => {
+    const store = new FakeStore()
+    store.channelHits.fulltext = [hit('mem_seed', 1, 0.021, 'fulltext')]
+    store.channelHits.time = [hit('mem_seed', 2, 0.95, 'time')]
+    store.expansions = [expansion({ entityId: 'mem_hop', fromId: 'mem_seed', hop: 1 })]
+    seed(store, ['mem_seed', 'mem_hop'])
+    const result = await makeEngine(store).recall({ query: 'needle', now: FIXED_NOW })
+    expect(result.hits).toEqual([])
+    expect(result.emptyReason?.code).toBe('no-absolute-evidence')
   })
 
   it('给定图扩展种子只有弱全文分当扩展候选则既无共识也无绝对证据、不返回', () => {

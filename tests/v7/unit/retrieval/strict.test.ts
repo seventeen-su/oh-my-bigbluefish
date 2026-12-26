@@ -31,6 +31,15 @@ describe('严格召回切面提取', () => {
     expect(result.dropped).toContain('项目')
   })
 
+  it('项目根、稳定项目身份和引号包裹的项目名均不能成为锚点', () => {
+    const input = { config: CONFIG, projectKey: 'git-remote:example.com/acme/fish', projectRoot: '/work/acme/fish' }
+    for (const query of ['`fish`', '“Fish”', '/work/acme/fish', input.projectKey]) {
+      expect(extractRecallFacets({ ...input, query }).facets).toEqual([])
+    }
+    const file = extractRecallFacets({ ...input, query: '/work/acme/fish/src/reader.ts' })
+    expect(file.facets.some(item => item.kind === 'path' && item.text.endsWith('src/reader.ts'))).toBe(true)
+  })
+
   it('给定项目名加"其它工作"这类泛词当提取切面则没有切面', () => {
     expect(extract('xxx 项目其它工作怎么样了').facets).toEqual([])
     expect(extract('xxx 项目 别的部分').facets).toEqual([])

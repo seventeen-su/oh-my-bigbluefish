@@ -233,6 +233,7 @@ export interface RetrievalPlan {
   readonly thresholds: PlanThresholds
   /** 严格自动召回切面快照；T1 注入为 enabled，T2/T0 为 disabled+reason。 */
   readonly strict: PlanStrict
+  readonly manualGate?: RecallRequest['manualGate']
   readonly deadline: PlanDeadline
   /** 计划内容哈希（不含本字段）；`parseRetrievalPlan` 会重算校验。 */
   readonly hash: string
@@ -516,6 +517,7 @@ function compileStrict(
     ...(request.focus === undefined ? {} : { focus: request.focus }),
     query: request.query,
     ...(request.projectKey === undefined ? {} : { projectKey: request.projectKey }),
+    ...(request.projectRoot === undefined ? {} : { projectRoot: request.projectRoot }),
     config: settings,
   })
   const enabled = channels === undefined
@@ -680,6 +682,7 @@ export function compileRetrievalPlan(request: RecallRequest, context: PlanCompil
       absoluteGate: context.config.absoluteGate,
     },
     strict,
+    ...(request.manualGate === undefined ? {} : { manualGate: { ...request.manualGate } }),
     deadline: {
       atMs: Math.floor(context.executionAnchorMs) + totalMs,
       ms: totalMs,
@@ -743,6 +746,18 @@ export function parseRetrievalPlan(value: unknown): RetrievalPlan {
     for (const key of ['trigger', 'fulltext', 'vector', 'singleChar'] as const) {
       if (!Number.isFinite(thresholds.absoluteGate[key])) {
         fail(invalid(`RetrievalPlan.thresholds.absoluteGate.${key} 必须是有限数字`))
+      }
+    }
+  }
+  if (value.manualGate !== undefined) {
+    const gate = value.manualGate
+    if (!isRecord(gate) || typeof gate.status !== 'boolean' || typeof gate.time !== 'boolean') {
+      fail(invalid('RetrievalPlan.manualGate 必须带 status/time 标记'))
+    }
+    for (const key of ['relativeFloor', 'vectorStrong', 'vectorConsensus'] as const) {
+      const floor = gate[key]
+      if (typeof floor !== 'number' || !Number.isFinite(floor) || floor < 0 || floor > 1) {
+        fail(invalid(`RetrievalPlan.manualGate.${key} 必须是 0..1 的有限数字`))
       }
     }
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { RecallService, formatRecall, recallScenarioForQuery } from '../../../packages/v7/src/app/recall.js'
 import type { RecallEngine } from '../../../packages/v7/src/retrieval/engine.js'
+import { FakeStore, hit, makeEngine, summary } from './retrieval/fake.js'
 import type { RecallHit, RecallRequest, RecallResult } from '../../../packages/v7/src/retrieval/types.js'
 
 function engineWithCapture(): { engine: RecallEngine; requests: RecallRequest[] } {
@@ -25,6 +26,36 @@ function engineWithCapture(): { engine: RecallEngine; requests: RecallRequest[] 
 }
 
 describe('RecallService 场景选择', () => {
+  it('真实引擎在 limit 和审计之前过滤弱向量与隐式结构证据，只扩展强种子', async () => {
+    const store = new FakeStore()
+    store.channelHits.vector = [hit('mem_weak', 1, 0.55, 'vector'), hit('mem_strong', 2, 0.61, 'vector')]
+    store.channelHits.time = [hit('mem_weak', 1, 0.95, 'time')]
+    for (const id of ['mem_weak', 'mem_strong']) store.summariesById.set(id, summary({ id, title: id }))
+    const result = await new RecallService(makeEngine(store)).recall(
+      { query: '上次之前的部署状态', limit: 1 }, { sessionId: 'session-1', cwd: '/workspace' },
+    )
+    expect(result).toMatchObject({ ok: true, value: expect.stringContaining('mem_strong') })
+    expect(store.expandCalls[0]?.seeds).toEqual(['mem_strong'])
+    expect(store.recallEvents.map(event => event.entityId)).toEqual(['mem_strong'])
+  })
+
+  it('显式状态或时间范围可单独作为结构证据，无参数时只有弱证据返回空', async () => {
+    const store = new FakeStore()
+    const context = { sessionId: 'session-1', cwd: '/workspace' }
+    const service = new RecallService(makeEngine(store))
+    store.channelHits.state_board = [hit('st_board', 1, 0.9, 'state_board')]
+    store.channelHits.time = [hit('st_time', 1, 0.8, 'time')]
+    for (const id of ['st_board', 'st_time']) {
+      store.summariesById.set(id, summary({ id, kind: 'state', title: id, status: 'waiting' }))
+    }
+    const query = '昨天的状态'
+    expect(await service.recall({ query }, context)).toMatchObject({ value: expect.stringContaining('无强相关记忆') })
+    expect(store.recallEvents).toEqual([])
+    expect(await service.recall({ query, status: ['waiting'] }, context)).toMatchObject({ value: expect.stringContaining('st_board') })
+    expect(await service.recall({ query, timeFrom: '2026-11-01T00:00:00Z' }, context)).toMatchObject({ value: expect.stringContaining('st_time') })
+    expect(store.recallEvents.map(event => event.entityId)).toEqual(['st_board', 'st_time'])
+  })
+
   it('用户提到上次/之前时使用 last-time 场景', async () => {
     const { engine, requests } = engineWithCapture()
     const result = await new RecallService(engine).recall(
@@ -223,7 +254,7 @@ describe('RecallService 场景选择', () => {
     expect(result.value).not.toContain('mem_c')
   })
 
-  it('显式“当前状态”查询保留 state_board 结构命中', async () => {
+  it('只有显式 status 参数能保留 state_board 结构命中，泛词不算证据', async () => {
     const engine = {
       async recall(request: RecallRequest): Promise<RecallResult> {
         return {
@@ -255,10 +286,11 @@ describe('RecallService 场景选择', () => {
         }
       },
     } as unknown as RecallEngine
-    const result = await new RecallService(engine).recall(
-      { query: '当前项目状态' },
-      { sessionId: 'session-1', cwd: '/workspace', projectKey: '/workspace' },
-    )
+    const service = new RecallService(engine)
+    const context = { sessionId: 'session-1', cwd: '/workspace', projectKey: '/workspace' }
+    const implicit = await service.recall({ query: '当前项目状态' }, context)
+    expect(implicit).toMatchObject({ ok: true, value: expect.stringContaining('无强相关记忆') })
+    const result = await service.recall({ query: '当前项目状态', status: ['in_progress'] }, context)
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.value).toContain('当前项目状态')

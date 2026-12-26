@@ -157,7 +157,11 @@ export async function runProvider(
     embedder: services.embedder,
     now: plan.time.now,
     signal: controller.signal,
-    timeoutMs,
+    get timeoutMs() {
+      const left = timeoutMs - (performance.now() - startedAt)
+      if (controller.signal.aborted || left <= 0) throw new ProviderDeadlineError(timeoutMs)
+      return Math.max(1, Math.floor(left))
+    },
     previous: options.previous ?? new Map(),
     seeds: options.seeds ?? [],
     expansions: options.expansions ?? [],
@@ -180,7 +184,7 @@ export async function runProvider(
         timer = setTimeout(() => {
           controller.abort()
           reject(new ProviderDeadlineError(timeoutMs))
-        }, timeoutMs)
+        }, Math.max(1, timeoutMs - (performance.now() - startedAt)))
         timer.unref?.()
       }),
     ])

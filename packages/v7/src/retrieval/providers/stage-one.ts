@@ -67,7 +67,7 @@ export class TriggerProvider implements IndexProvider {
       // 正则分支超时说明存在病态正则：记录 channel error 后**只重试字面触发键**。
       // 不能把整个 trigger 通道标 failed，否则路径/错误码等字面命中会被一条正则连坐。
       if (toOmbError(error).code !== 'sandbox-timeout') throw error
-      const fallback = await context.store.triggers({ ...base, keys })
+      const fallback = await context.store.triggers({ ...base, keys, timeoutMs: context.timeoutMs })
       return {
         status: 'ok',
         hits: fallback,
@@ -129,6 +129,7 @@ export class VectorProvider implements IndexProvider {
     } catch (error) {
       return { status: 'unavailable', reason: '嵌入器可用性检查失败', issues: [issueOf(error)] }
     }
+    if (context.signal.aborted) return skipped('嵌入器检查已超时')
     if (!available) return { status: 'unavailable', reason: '嵌入器不可用' }
     if (embedder.dims !== VECTOR_DIMS) {
       return { status: 'unavailable', reason: `嵌入维度 ${embedder.dims} 与存储的 ${VECTOR_DIMS} 不匹配` }
@@ -140,7 +141,7 @@ export class VectorProvider implements IndexProvider {
         ? await embedder.embed([query])
         : await embedder.embedQuery([query])
       const first = vectors[0]
-      if (first === undefined || first.length !== VECTOR_DIMS) {
+      if (first === undefined || first.length !== VECTOR_DIMS || !first.every(Number.isFinite)) {
         return {
           status: 'unavailable',
           reason: '嵌入结果维度不匹配',
@@ -151,8 +152,9 @@ export class VectorProvider implements IndexProvider {
     } catch (error) {
       return { status: 'unavailable', reason: '嵌入失败', issues: [issueOf(error)] }
     }
+    if (context.signal.aborted) return skipped('嵌入已超时')
     // store 侧仍在事务里 set local hnsw.iterative_scan = 'relaxed_order'（过滤向量不静默少返回）。
-    const hits = await context.store.vector({ ...searchBase(plan, providerLimit(plan, 'vector'), context.timeoutMs), embedding })
+    const hits = await context.store.vector({ ...searchBase(plan, providerLimit(plan, 'vector'), context.timeoutMs), embedding, model: embedder.model })
     return { status: 'ok', hits }
   }
 }

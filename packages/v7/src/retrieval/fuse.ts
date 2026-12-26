@@ -18,6 +18,8 @@ export interface LinkEvidence {
   /** 种子自身的通道名次；图扩展候选的「排名共识」按它判断（种子够精确才免于第二轮门控）。 */
   readonly seedRank: number
   readonly seedChannel: StageOneChannel
+  /** 与 seedChannel 配对的原始分；不能把其它通道的高分套在这个通道的门槛上。 */
+  readonly seedChannelRaw?: number
   readonly chainId?: string
   /** 存储层给的链路分（含其自身衰减），只作为「链路强度」先验证据。 */
   readonly linkScore: number
@@ -157,6 +159,7 @@ export function applyExpansions(
       relation: expansion.relation,
       seedRank: seed.rank,
       seedChannel: seed.channel,
+      seedChannelRaw: seed.rawScore,
       ...(expansion.chainId === undefined ? {} : { chainId: expansion.chainId }),
       linkScore: Number.isFinite(expansion.score) ? Math.max(0, Math.min(1, expansion.score)) : 0,
     }

@@ -25,6 +25,7 @@ import {
 import { collectSeeds, type ChainInfo, type SeedSet } from './expand.js'
 import { applyExpansions, fuseStageOne, sortChannels, type FusionCandidate } from './fuse.js'
 import { gateCandidates } from './gate.js'
+import { filterManual, hasManualEvidence } from './manual.js'
 import { runExpansionProviders, type ExpansionRunResult } from './providers/index.js'
 import { rerankPrior, type PriorResult } from './rerank.js'
 import { assessAspects, facetLabel, type AspectAssessment } from './strict.js'
@@ -253,7 +254,8 @@ export class RecallEngine {
   private readonly store: Store
   private readonly embedder: Embedder
   private readonly clock: Clock
-  private readonly totalBudgetMs: number | undefined
+  /** 调用方的动态刷新等后处理也应共享这个预算。 */
+  readonly recallBudgetMs: number | undefined
   private readonly postReserveMs: number | undefined
   private readonly stageOneBudgetMs: number | undefined
   private readonly providerTimeoutMs: number | undefined
@@ -265,7 +267,7 @@ export class RecallEngine {
     this.embedder = deps.embedder
     this.clock = deps.clock
     this.config = deps.config ?? DEFAULT_RETRIEVAL_CONFIG
-    this.totalBudgetMs = deps.totalBudgetMs
+    this.recallBudgetMs = deps.totalBudgetMs
     this.postReserveMs = deps.postReserveMs
     this.stageOneBudgetMs = deps.stageOneBudgetMs
     this.providerTimeoutMs = deps.providerTimeoutMs
@@ -277,7 +279,7 @@ export class RecallEngine {
       config: this.config,
       now: resolveNowIso(request, this.clock),
       executionAnchorMs: this.executionAnchorMs(),
-      ...(this.totalBudgetMs === undefined ? {} : { totalBudgetMs: this.totalBudgetMs }),
+      ...(this.recallBudgetMs === undefined ? {} : { totalBudgetMs: this.recallBudgetMs }),
       ...(this.postReserveMs === undefined ? {} : { postReserveMs: this.postReserveMs }),
       ...(this.stageOneBudgetMs === undefined ? {} : { retrievalBudgetMs: this.stageOneBudgetMs }),
       ...(this.providerTimeoutMs === undefined ? {} : { providerTimeoutMs: this.providerTimeoutMs }),
@@ -321,7 +323,9 @@ export class RecallEngine {
     const scenario = this.config.scenarios[plan.scenario]
     const startedAt = performance.now()
     // 总 deadline 从进入 execute 的这一刻开始：编译/参数校验之后的所有步骤共用它。
-    const deadline = createDeadline(plan.deadline.ms, startedAt)
+    // 只采一次墙钟锚点；之后按单调时钟扣减，避免阶段二把阶段一耗时算两遍。
+    const anchor = Math.max(this.executionAnchorMs(), plan.deadline.atMs - plan.deadline.ms)
+    const deadline = createDeadline(plan.deadline.atMs - anchor, startedAt)
     const warnings: string[] = []
     if (plan.configVersion !== this.config.version) {
       warnings.push(`plan 由检索配置 ${plan.configVersion} 编译，当前配置 ${this.config.version}：融合/门控按当前配置计算。`)
@@ -330,7 +334,7 @@ export class RecallEngine {
     const stageOne = await runStageOnePlan(
       { store: this.store, embedder: this.embedder },
       plan,
-      { executionAnchorMs: this.executionAnchorMs() },
+      { executionAnchorMs: anchor },
     )
     const stageOneMs = performance.now() - startedAt
     warnings.push(...stageOne.warnings)
@@ -342,9 +346,17 @@ export class RecallEngine {
     const seedConfig: RetrievalConfig = plan.budget.seeds === this.config.seedLimit
       ? this.config
       : { ...this.config, seedLimit: plan.budget.seeds }
-    const seedSet: SeedSet = collectSeeds(stageOne.hitsByChannel, seedConfig)
-    // 阶段二的执行锚点要扣掉阶段一已用时间；否则同一份计划的 deadline 会被两个阶段各用一遍。
-    const expansionAnchorMs = this.executionAnchorMs() + (performance.now() - startedAt)
+    const candidates = fuseStageOne(stageOne.hitsByChannel, scenario.weights, this.config.rrfK)
+    const manual = plan.manualGate
+    // T2 弱种子不能扩出邻居；先合并同一实体的词法/向量通道，再按证据筛选种子。
+    const strongIds = manual === undefined ? undefined : new Set([...candidates.values()]
+      .filter(candidate => hasManualEvidence(Object.fromEntries(candidate.rawByChannel), manual))
+      .map(candidate => candidate.entityId))
+    const seedHits = strongIds === undefined ? stageOne.hitsByChannel : new Map(
+      [...stageOne.hitsByChannel].map(([channel, hits]) => [channel, hits.filter(hit => strongIds.has(hit.entityId))] as const),
+    )
+    const seedSet: SeedSet = collectSeeds(seedHits, seedConfig)
+    const expansionAnchorMs = anchor + (performance.now() - startedAt)
     const expansion = await this.expand(plan, seedSet, warnings, expansionAnchorMs)
     const expansionStats: ExpansionStats = {
       seeds: seedSet.entityIds.length,
@@ -352,7 +364,6 @@ export class RecallEngine {
       chains: expansion.chains.size,
     }
 
-    const candidates = fuseStageOne(stageOne.hitsByChannel, scenario.weights, this.config.rrfK)
     if (expansion.expansions.length > 0) {
       const applied = applyExpansions(candidates, expansion.expansions, seedSet, expansion.chains, scenario.weights, this.config)
       if (applied.unresolved > 0) {
@@ -370,6 +381,7 @@ export class RecallEngine {
       absoluteGate: plan.thresholds.absoluteGate,
     }, {
       structural: plan.channels !== undefined,
+      ...(strongIds === undefined ? {} : { manualEvidenceIds: strongIds }),
       // 查询里带“昨天/最近 N 天”等相对时间词：纯时间查询允许 time 通道作为结构证据。
       timeStructural: plan.time.queryDerived === true,
     })
@@ -421,7 +433,13 @@ export class RecallEngine {
       }))
     }
 
+    const weakManual = (filtered: number): RecallResult => empty({
+      code: 'weak-relevance',
+      message: `没有强相关证据；已过滤 ${filtered} 条低相关候选（需要全文/锚点/强向量证据）`,
+      details: { filtered, strong: 0 },
+    })
     if (gate.passed.length === 0) {
+      if (manual !== undefined && candidates.size > 0) return weakManual(candidates.size)
       return empty(explainEmpty({
         query: plan.query,
         stageOneHitCount,
@@ -438,7 +456,7 @@ export class RecallEngine {
     const summaryIds = gate.passed.map(candidate => candidate.entityId)
     if (deadline.remainingMs() < MIN_POST_READ_MS) return deadlineEmpty('实体摘要读取')
     try {
-      const step = await runWithinDeadline(deadline, '实体摘要读取', timeoutMs => this.store.summaries(summaryIds, timeoutMs))
+      const step = await runWithinDeadline(deadline, '实体摘要读取', timeoutMs => this.store.summaries(summaryIds, timeoutMs, plan.filters))
       if (step.status === 'deadline') {
         warnings.push(step.message)
         return deadlineEmpty('实体摘要读取')
@@ -615,12 +633,22 @@ export class RecallEngine {
     const enrichWindow = Math.max(0, Math.min(prelim.length, Math.max(this.config.rerankEnrichTopK, plan.limit)))
     const enrichIds = prelim.slice(0, enrichWindow).map(item => item.candidate.entityId)
     const featuresById = await this.priorFeaturesOf(enrichIds, warnings, deadline)
-    const scored = prelim.map((item, index) => {
+    const ranked = prelim.map((item, index) => {
       if (index >= enrichWindow) return item
       const features = featuresById.get(item.candidate.entityId)
       // 窗口内但没拿到富化数据：与窗口外完全同一套中性策略，不额外加减乘数。
       return features === undefined ? item : scoreOf(item.candidate, item.summary, features)
     })
+    const scored = manual === undefined ? ranked : filterManual(ranked, manual, item => ({
+      entityId: item.candidate.entityId,
+      rawScores: Object.fromEntries(item.candidate.rawByChannel),
+      score: item.score,
+      ...(item.candidate.link === undefined ? {} : { expansionSeedId: item.candidate.link.seedId }),
+    })).kept
+    if (manual !== undefined && scored.length < ranked.length) {
+      if (scored.length === 0) return weakManual(ranked.length)
+      warnings.push(`手动检索过滤掉 ${ranked.length - scored.length} 条低相关命中（证据不足或低于 ${manual.relativeFloor.toFixed(2)}×最高分）`)
+    }
     scored.sort(compareScored)
     // 显示思维链时不再单独重复成员：先按排名确定会展示的链，再全局抑制这些链的成员。
     // 只抑制成员，不抑制链本身；若嵌套链同时被选中，它也是外层链成员，只保留外层。
@@ -638,9 +666,20 @@ export class RecallEngine {
         if (memberId !== chainId) suppressedMembers.add(memberId)
       }
     }
-    const selected = scored
-      .filter(item => !suppressedMembers.has(item.candidate.entityId))
-      .slice(0, plan.limit)
+    // 允许链成环。若两个候选链互为成员，保留排名更靠前的，不能将整组全部抹掉。
+    for (const chainId of selectedChainIds) {
+      if (!suppressedMembers.has(chainId)) continue
+      const parents = [...selectedChainIds].filter(id => id !== chainId && expansion.chains.get(id)?.members.has(chainId))
+      if (parents.every(id => suppressedMembers.has(id) && expansion.chains.get(chainId)?.members.has(id))) {
+        suppressedMembers.delete(chainId)
+      }
+    }
+    const visible = scored.filter(item => !suppressedMembers.has(item.candidate.entityId))
+    // 只由扩展带入的结果不能挤掉自己的直接种子，或在来源链已被折叠后孤立出现。
+    const seedWindow = new Set(visible.slice(0, plan.limit).map(item => item.candidate.entityId))
+    const selected = visible.filter(({ candidate }) => strongIds === undefined || strongIds.has(candidate.entityId)
+      || (candidate.link !== undefined && seedWindow.has(candidate.link.seedId))).slice(0, plan.limit)
+    if (manual !== undefined && selected.length === 0) return weakManual(scored.length)
 
     const titles = new Map<string, string>()
     for (const summary of summaryMap.values()) {
@@ -657,7 +696,7 @@ export class RecallEngine {
           const step = await runWithinDeadline(
             deadline,
             '思维链同组标题读取',
-            timeoutMs => this.store.summaries(missingSiblingIds, timeoutMs),
+            timeoutMs => this.store.summaries(missingSiblingIds, timeoutMs, plan.filters),
           )
           if (step.status === 'deadline') {
             warnings.push(`${step.message}（同组标题为空，不影响命中）`)
@@ -714,7 +753,7 @@ export class RecallEngine {
         ...(memberships.length === 0 ? {} : { chainMemberships: memberships }),
         ...(item.summary.sheets === undefined ? {} : { sheets: item.summary.sheets }),
         historyCount: item.summary.historyCount,
-        ...(candidate.link === undefined ? {} : { expanded: true }),
+        ...(candidate.link === undefined ? {} : { expanded: true, expansionSeedId: candidate.link.seedId }),
         ...(aspects === undefined
           ? {}
           : {

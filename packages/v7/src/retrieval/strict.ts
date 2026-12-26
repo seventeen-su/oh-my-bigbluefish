@@ -9,7 +9,7 @@ import type { RecallQueryFocus } from './types.js'
  * 说明不了「这一步需要这条记忆」。实测里同一个项目名（xxx）就能让整批项目记忆
  * 通过绝对门控——这不叫相关，只是同项目。严格模式要求候选在**本步聚焦文本**的
  * 多个切面上同时命中，并且至少有一条具体锚点（路径/错误码/版本/commit/ID/引号短语）
- * 或两条非项目内容切面；项目名/项目路径本身不进入切面，永远不能单独作证据。
+ * 或三条非项目内容切面；项目名/项目路径本身不进入切面，永远不能单独作证据。
  *
  * 切面从两个地方来，二者都是纯函数、可写进计划审计：
  * - 锚点：路径、错误码、版本号、commit、OMB/Timeline ID、引号短语；
@@ -42,6 +42,7 @@ export interface FacetExtractionInput {
   readonly query: string
   /** 项目身份（projectId 或 cwd 路径）；它的名字/路径片段不进入切面。 */
   readonly projectKey?: string
+  readonly projectRoot?: string
   readonly config: StrictRecallConfig
 }
 
@@ -165,6 +166,9 @@ const STOPWORDS = new Set([
   'shell', 'script', 'scripts', 'run', 'build', 'install', 'args', 'stdout', 'stderr',
 ])
 
+const CJK_STOPWORDS = [...STOPWORDS].filter(word => /[\u3400-\u4dbf\u4e00-\u9fff]/u.test(word))
+  .sort((left, right) => right.length - left.length)
+
 function uniqueStrings(values: readonly string[]): string[] {
   const seen = new Set<string>()
   const result: string[] = []
@@ -245,9 +249,7 @@ function genericCoverage(text: string): number {
   const normalized = normalizeText(text)
   if (normalized.length === 0) return 0
   const covered = new Array<boolean>(normalized.length).fill(false)
-  const words = [...STOPWORDS].filter(word => /[\u3400-\u4dbf\u4e00-\u9fff]/u.test(word))
-    .sort((left, right) => right.length - left.length)
-  for (const word of words) {
+  for (const word of CJK_STOPWORDS) {
     let from = 0
     while (from <= normalized.length - word.length) {
       const index = normalized.indexOf(word, from)
@@ -292,11 +294,22 @@ function isStopword(text: string): boolean {
  */
 export function extractRecallFacets(input: FacetExtractionInput): FacetExtraction {
   const { config } = input
-  const { aliases, tokens: projectTokens } = projectNameAliases(input.projectKey)
+  const identities = uniqueStrings([input.projectKey ?? '', input.projectRoot ?? ''])
+  const names = identities.map(projectNameAliases)
+  const aliases = uniqueStrings(names.flatMap(name => name.aliases))
+  const projectTokens = uniqueStrings(names.flatMap(name => name.tokens))
+  // 项目根与稳定身份不是路径/引号/commit 锚点。先剔除完整根，再提取根下的具体文件。
+  const roots = identities.filter(value => value.includes(':') || slash(value).includes('/')).map(value =>
+    slash(value).replace(/\/+$/u, ''),
+  ).filter(value => value.length > 0).map(value => new RegExp(
+    `(^|[^A-Za-z0-9_.-])${escapeRegExp(value)}(?=$|[^A-Za-z0-9_.-])`, 'giu',
+  ))
   const parts: { text: string; source: FacetSource }[] = []
   const push = (text: string | undefined, source: FacetSource): void => {
     if (text === undefined || text.trim().length === 0) return
-    parts.push({ text: text.trim(), source })
+    let stripped = slash(text.trim())
+    for (const root of roots) stripped = stripped.replace(root, '$1 ')
+    if (stripped.trim().length > 0) parts.push({ text: stripped.trim(), source })
   }
   if (input.focus !== undefined) {
     push(input.focus.error, 'error')
@@ -323,7 +336,7 @@ export function extractRecallFacets(input: FacetExtractionInput): FacetExtractio
     const text = raw.trim()
     if (text.length < 2) return
     const key = normalizeText(text)
-    if (seen.has(key)) return
+    if (seen.has(key) || projectTokens.includes(key)) return
     seen.add(key)
     anchors.push({ text, kind, source, anchor: true })
   }
@@ -332,7 +345,7 @@ export function extractRecallFacets(input: FacetExtractionInput): FacetExtractio
     const text = stripped.replace(/\s+/gu, ' ').trim()
     const key = normalizeText(text)
     if (key.length === 0) return
-    if (seen.has(key)) return
+    if (seen.has(key) || projectTokens.includes(key)) return
     if (text.length < config.minCjkLength) {
       dropped.push(raw)
       return
@@ -441,7 +454,7 @@ export function extractRecallFacets(input: FacetExtractionInput): FacetExtractio
  * 切面少于 `minFacets`（3）时按「缺一即可」放宽到 `n-1`（至少 1）：短错误文本常常只有
  * 2–3 个切面（错误码 + 一句错误描述），凑不满 3 个；此时要求 100% 会让 tool result 里
  * 一个顺带的 reason 字段（例如 `missing-file`）否决「精确错误码 + 错误描述」这种强匹配。
- * 放宽只作用在数量上：仍然必须至少 1 个锚点或 2 个非项目内容切面（见 assessAspects），
+ * 放宽只作用在数量上：仍然必须至少 1 个锚点或 3 个非项目内容切面（见 assessAspects），
  * 而且项目名永远不是切面——不会退化成「项目名单独放行」。
  */
 export function requiredFacetHits(facetCount: number, config: StrictRecallConfig): number {

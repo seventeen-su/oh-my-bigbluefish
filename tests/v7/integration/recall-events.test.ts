@@ -105,6 +105,14 @@ describe('召回事件写入与 co-recall 归因（RET-08 / RET-14，真实 Post
     }
 
     const maintenance = new PostgresMaintenance(db.db)
+    // 仅通道事件、常驻共现、隔离和裁剪均不构成一起展示的检索结果。
+    await db.recordAdoptionReceipt({ traceId: 't0', kind: 't0', injected: true, keptIds: [a, b] })
+    await db.recordAdoptionReceipt({ traceId: 'q', kind: 't1', injected: true, keptIds: [a, b], quarantinedIds: [b] })
+    await db.recordAdoptionReceipt({ traceId: 'd', kind: 't2', injected: true, keptIds: [a], droppedIds: [b] })
+    expect(await maintenance.coRecallPairs(10)).toEqual([])
+    for (const kind of ['t1', 't2'] as const) {
+      await db.recordAdoptionReceipt({ traceId: kind === 't1' ? 'trc_co_1' : 'trc_co_2', kind, injected: true, keptIds: [a, b] })
+    }
     const pairs = await maintenance.coRecallPairs(10)
 
     const [left, right] = [a, b].sort()

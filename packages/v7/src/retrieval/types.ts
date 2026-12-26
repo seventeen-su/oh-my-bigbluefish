@@ -2,6 +2,7 @@ import type { Category, EntityKind, Scope, StateStatus } from '../domain/entity.
 import type { ChainSheet } from '../domain/chain.js'
 import type { OmbErrorCode } from '../domain/errors.js'
 import type { JsonValue } from '../domain/json.js'
+import type { ManualGate } from './manual.js'
 import type { EntityLifecycle } from '../domain/lifecycle.js'
 import type {
   EXPANSION_MODES,
@@ -62,6 +63,8 @@ export interface RecallRequest {
   readonly channels?: readonly StageOneChannel[]
   readonly scope?: 'global' | 'project'
   readonly projectKey?: string
+  /** 本地项目根只用于在严格切面提取前剔除项目路径，不替代作用域键。 */
+  readonly projectRoot?: string
   readonly kind?: EntityKind
   readonly category?: Category
   readonly status?: readonly StateStatus[]
@@ -77,10 +80,12 @@ export interface RecallRequest {
    *
    * 打开后，候选除了要过原始分/绝对/共识门控，还必须在本步聚焦文本的多个
    * **切面**上同时命中（见 `retrieval/strict.ts`）：项目名本身不构成切面，
-   * 只有锚点（路径/错误码/版本/commit/ID/引号短语）或 ≥2 个内容切面才算证据。
+   * 只有锚点（路径/错误码/版本/commit/ID/引号短语）或 ≥3 个内容切面才算证据。
    * 显式 `channels` 的结构查询（T0 状态看板）不套语义严格门，计划里会记录原因。
    */
   readonly strict?: boolean
+  /** T2 在截断、审计和访问计数之前执行的手动门控。 */
+  readonly manualGate?: ManualGate
   readonly limit?: number
   readonly hops?: 1 | 2
   /** 显式时间窗；缺省时按场景的 timeWindowDays 从 now 回推。 */
@@ -96,7 +101,7 @@ export interface RecallRequest {
   readonly sessionId?: string
   readonly turnId?: string
   readonly trigger?: string
-  /** 本次结果是否会注入上下文；T2 模型主动检索为 false，T0/T1 注入为 true。 */
+  /** 候选审计是否标记为已注入；T0/T1 延迟投递为 false，T2 工具结果为 true。 */
   readonly injected?: boolean
 }
 
@@ -188,6 +193,8 @@ export interface RecallHit {
   readonly historyCount: number
   /** 这条命中是否由图扩展带到结果里（阶段一直接命中为缺省）。 */
   readonly expanded?: boolean
+  /** 扩展结果只继承该实体的证据，不得借用其它强命中。 */
+  readonly expansionSeedId?: string
   /** 严格自动召回的切面证据；宽松检索缺省。 */
   readonly aspects?: AspectEvidence
 }

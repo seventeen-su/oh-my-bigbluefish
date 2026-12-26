@@ -2,6 +2,9 @@ import type { Category, StateStatus } from '../domain/entity.js'
 import { err, ok, type Result } from '../domain/errors.js'
 import { LIFECYCLE_LABELS } from '../domain/lifecycle.js'
 import type { RecallEngine } from '../retrieval/engine.js'
+import { filterManual, type ManualGate } from '../retrieval/manual.js'
+import { DEFAULT_RECALL_BUDGET_MS } from '../retrieval/compiler.js'
+import { createDeadline, runWithinDeadline } from '../retrieval/deadline.js'
 import type { RecallHit, RecallRequest, RecallResult, RecallScenario } from '../retrieval/types.js'
 import type { RuntimeContext } from '../ports/context.js'
 import type { DynamicService } from './dynamic.js'
@@ -121,57 +124,17 @@ export class RecallService {
   }
 
   /**
-   * 手动检索的**绝对**证据门：T2 比 T1 宽松，但不等于“任何低分候选都算命中”。
-   *
-   * 只有下列之一才算强相关：
-   * - 全文/触发/连续单字等词法证据（与绝对相关性门控同一量纲）；
-   * - 向量 cosine 达到手动强下限（单独向量 0.60，避开无关查询的 0.52–0.57 带）；
-   * - 向量达到共识下限且同时有词法通道命中；
-   * - 显式 status/time 结构查询命中对应结构通道。
-   *
-   * 图扩展命中本身不提供语义证据：只有同批存在直接强命中时才保留，避免从一个弱种子
-   * 扩出一串无关邻居。
-   */
-  private hasDirectManualEvidence(hit: RecallResult['hits'][number], input: RecallToolInput): boolean {
-    const raw = hit.rawScores
-    const fulltext = raw.fulltext ?? 0
-    const vector = raw.vector ?? 0
-    const trigger = raw.trigger ?? 0
-    const singleChar = raw.single_char ?? 0
-    const lexicalStrong = fulltext >= 0.025 || trigger >= 0.9 || singleChar >= 0.99
-    if (lexicalStrong) return true
-    if (vector >= this.manualVectorStrongFloor) return true
-    const lexicalAny = fulltext > 0 || trigger > 0 || singleChar > 0
-    if (lexicalAny && vector >= this.manualVectorConsensusFloor) return true
-    const statusIntent = (input.status !== undefined && input.status.length > 0)
-      || /(?:当前|进行中|阻塞|等待|状态|进度|做到哪)/u.test(input.query)
-    const timeIntent = input.timeFrom !== undefined || input.timeTo !== undefined
-      || /(?:上次|之前|以前|原来|昨天|今天|前天|最近|last|previous|before)/iu.test(input.query)
-    if (statusIntent && (raw.state_board ?? 0) >= 0.45) return true
-    if (timeIntent && (raw.time ?? 0) >= 0.2) return true
-    return false
-  }
-
-  /**
    * 手动检索结果过滤：先绝对证据，再相对最高分地板。
    *
    * 绝对证据挡住“nonsense query 靠 0.52 向量分 + 时间/状态/链接通道混进来”；
    * 相对地板继续挡“同项目/同词但明显弱于第一名”的候选。全部被过滤时返回
    * `weak-relevance` 空原因，由 formatRecall 给出“无强相关记忆”的空反馈。
    */
-  private applyManualFloor(result: RecallResult, input: RecallToolInput): RecallResult {
+  private applyManualFloor(result: RecallResult, gate: ManualGate): RecallResult {
     if (result.hits.length === 0) return result
-    const direct = result.hits.map(hit => this.hasDirectManualEvidence(hit, input))
-    const hasDirect = direct.some(Boolean)
-    const evidenced = result.hits.filter((hit, index) => (
-      direct[index] === true || (hasDirect && (hit.rawScores.links ?? 0) > 0)
-    ))
-    const top = evidenced[0]?.score ?? 0
-    const relative = this.manualScoreFloor <= 0 || !Number.isFinite(top) || top <= 0
-      ? evidenced
-      : evidenced.filter((hit, index) => index === 0 || hit.score >= top * this.manualScoreFloor)
-    const filteredLowEvidence = result.hits.length - evidenced.length
-    const filteredRelative = evidenced.length - relative.length
+    // 对实际投递集合再校验一次：截断或链去重后，来源种子可能已不再展示。
+    const { kept: relative, absolute: filteredLowEvidence, relative: filteredRelative } =
+      filterManual(result.hits, gate, hit => hit)
     if (relative.length === 0) {
       const filtered = result.hits.length
       return {
@@ -214,8 +177,19 @@ export class RecallService {
           to: input.timeTo ?? new Date().toISOString(),
         }
       : undefined
+    if (timeWindow !== undefined && !(Date.parse(timeWindow.from) <= Date.parse(timeWindow.to))) {
+      return err({ code: 'invalid-input', message: '时间范围无效：需要合法时间且 timeFrom 不晚于 timeTo' })
+    }
+    const manualGate: ManualGate = {
+      relativeFloor: this.manualScoreFloor,
+      vectorStrong: this.manualVectorStrongFloor,
+      vectorConsensus: this.manualVectorConsensusFloor,
+      status: (input.status?.length ?? 0) > 0,
+      time: timeWindow !== undefined,
+    }
     const request: RecallRequest = {
       query: input.query,
+      manualGate,
       scenario: recallScenarioForQuery(input.query),
       // T2 是模型主动检索：宽松语义（相对/绝对门控照旧），不套 T1 的多切面严格门；
       // 显式 false 让计划审计能区分「手动检索」与「自动注入」。
@@ -243,22 +217,31 @@ export class RecallService {
       injected: true,
     }
     try {
-      const result = this.applyManualFloor(await this.engine.recall(request), input)
+      const deadline = createDeadline(this.engine.recallBudgetMs ?? DEFAULT_RECALL_BUDGET_MS)
+      const result = this.applyManualFloor(await this.engine.recall(request), manualGate)
       const dependencyWarnings = new Set<string>()
-      if (this.dynamic !== undefined && result.hits.length > 0) {
-        await Promise.all(result.hits.slice(0, 5).map(async hit => {
-          const refreshed = await this.dynamic!.refreshById(hit.entityId, {
-            ...(projectRoot !== undefined ? { projectRoot } : {}),
-            caller: context.sessionId,
-            max: 2,
-          }).catch(() => undefined)
-          if (refreshed === undefined) return
-          for (const attribute of refreshed.attributes) {
-            if (attribute.value.kind !== 'dynamic' || attribute.value.staleReason === undefined) continue
-            // 依赖失效且本轮没刷新成功：结果里显式标 stale，不把旧缓存当成当前值。
-            dependencyWarnings.add(`依赖失效待刷新 ${hit.entityId}.${attribute.name}（${attribute.value.staleReason}）`)
-          }
-        }))
+      const dynamic = this.dynamic
+      if (dynamic !== undefined && result.hits.length > 0) {
+        const controller = new AbortController()
+        const refresh = await runWithinDeadline(deadline, '动态属性刷新', () =>
+          Promise.all(result.hits.slice(0, 5).map(async hit => {
+            const refreshed = await dynamic.refreshById(hit.entityId, {
+              ...(projectRoot !== undefined ? { projectRoot } : {}),
+              projectKey: context.projectIdentity?.projectId ?? projectKey,
+              caller: context.sessionId,
+              signal: controller.signal,
+              max: 2,
+            }).catch(() => undefined)
+            if (refreshed === undefined || controller.signal.aborted) return
+            for (const attribute of refreshed.attributes) {
+              if (attribute.value.kind !== 'dynamic' || attribute.value.staleReason === undefined) continue
+              dependencyWarnings.add(`依赖失效待刷新 ${hit.entityId}.${attribute.name}（${attribute.value.staleReason}）`)
+            }
+          })))
+        if (refresh.status === 'deadline') {
+          controller.abort()
+          dependencyWarnings.add(`${refresh.message}，动态值可能过期`)
+        }
       }
       this.onRecall?.({
         sessionId: context.sessionId,
