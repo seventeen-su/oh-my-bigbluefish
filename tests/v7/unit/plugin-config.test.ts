@@ -3,11 +3,17 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { isValidTimeZone } from '../../../packages/v7/src/retrieval/timezone.js'
-import { parseConfig } from '../../../plugin/v7/index.js'
+import hostPlugin, { apply, parseConfig } from '../../../plugin/v7/index.js'
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..')
 
 describe('v7 plugin config', () => {
+  it('宿主将默认入口作为回调执行并接管清理函数，不把它当成构造器', () => {
+    expect(hostPlugin).toBe(apply)
+    // 只检测构造能力，不执行入口或连接数据库。
+    expect(() => Reflect.construct(Object, [], hostPlugin)).toThrow(TypeError)
+  })
+
   it('给定 urlAllowlist 当解析配置则保留 allowlist 与私网开关', () => {
     const parsed = parseConfig({
       databaseUrl: 'postgres://omb_runtime:secret@127.0.0.1:5432/omb_v7_test',

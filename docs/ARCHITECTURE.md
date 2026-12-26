@@ -111,7 +111,7 @@ T2 手动检索不走这道严格门，但有**绝对证据门**：全文/触发
 - 投影只保留 `state_board` 增量维护；`preference_board` 在生产组合根默认关闭（`legacyPreferenceBoard=false`），不再为偏好写入额外投影。T0 生产路径只读状态板，画像链/偏好索引由 store 直读；旧兼容读取器需要时显式开启 `legacyPreferenceBoard`。表保留用于回滚和旧数据，不删已发布迁移。
 - 状态更新和自动刷新都用 revision CAS；冲突返回完整差异，自动刷新不得覆盖人工修改。
 - 动态属性建立有向依赖图；目标更新只标记依赖闭包 stale，按深度定向刷新，深度上限 4。
-- `managePostgres` 生命周期用进程级引用计数和串行状态机；`dispose` 先等 boot in-flight 初始化落地，再停后台任务、监听器、连接池和宿主钩子；`adoptExisting` 只接管带 `omb-managed.marker` 的实例，外部实例不替别人停。`stop` 提升代后，probe 期间迟到的 start 会放弃 spawn。
+- 宿主的默认入口与具名 `apply` 是同一个不可构造的回调，由 Loader 接管它返回的异步清理函数。卸载先注销宿主入口，等待进行中的启动，再收尾任务、监听器和连接池。`managePostgres` 用进程级引用计数和串行状态机；`adoptExisting` 只接管带 `omb-managed.marker` 的实例。`stop` 提升代后，probe 期间迟到的 start 会放弃 spawn。
 - 连接断开、数据库重启和重复装配必须能恢复，且不累积监听器、连接或工具注册。
 
 ### 共同投递与自动关联

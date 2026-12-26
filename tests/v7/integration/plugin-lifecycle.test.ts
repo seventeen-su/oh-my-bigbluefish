@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { basename, delimiter, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { apply } from '../../../plugin/v7/index.js'
 import type { HostContextLike, HostToolDefinition } from '../../../packages/v7/src/adapters/dsh/host.js'
 import { truncateAll } from '../../../packages/v7/src/adapters/postgres/migrate.js'
-import { resetTeardownLedger } from '../../../plugin/v7/teardown.js'
+import { lastTeardown, resetTeardownLedger } from '../../../plugin/v7/teardown.js'
 import { prepareDatabase, TEST_DATABASE_URL } from './helpers.js'
 
 /**
@@ -27,6 +29,54 @@ import { prepareDatabase, TEST_DATABASE_URL } from './helpers.js'
 const PROJECT = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const EXEC = { agent: { session: { id: 'lifecycle-session', header: { cwd: PROJECT } } } }
 const OMB_APPLICATIONS = ['omb-v7', 'omb-v7-worker', 'omb-v7-outbox', 'omb-v7-timer', 'omb-v7-projection'] as const
+const DSH_INSTALLS = (process.env.OMB_DSH_TEST_INSTALL_DIRS ?? '').split(delimiter).filter(Boolean)
+
+/** 只描述隔离宿主验收所需的公开接口；普通测试不安装 DSH。 */
+interface LoaderHost {
+  plugin(plugin: unknown): PromiseLike<unknown>
+  readonly fiber: { dispose(): Promise<void> }
+  readonly loader: {
+    create(options: { id: string; name: string; inject: string[]; config: Record<string, unknown> }): Promise<unknown>
+    update(id: string, options: { disabled: boolean }): Promise<unknown>
+  }
+  readonly tools: {
+    get(name: string): HostToolDefinition | undefined
+    definitions(): readonly HostToolDefinition[]
+  }
+  readonly skills: {
+    list(): Promise<readonly { name: string }[]>
+    get(name: string): Promise<{ content: string } | undefined>
+  }
+}
+
+async function openLoaderHost(location: string): Promise<LoaderHost> {
+  const fromInstall = createRequire(resolve(location, 'package.json'))
+  const moduleUrl = (name: string): string => pathToFileURL(fromInstall.resolve(name)).href
+  const { Context } = await import(moduleUrl('@deepseek-ai/cordis')) as { Context: new () => LoaderHost }
+  const host = new Context()
+  try {
+    const [loader, systemPrompt, tools, skills] = await Promise.all([
+      import(moduleUrl('@deepseek-ai/cordis-plugin-loader')) as Promise<{ default: unknown }>,
+      import(moduleUrl('@deepseek-ai/dsh-system-prompt')) as Promise<{ default: unknown }>,
+      import(moduleUrl('@deepseek-ai/dsh-tools')) as Promise<{ ToolsService: unknown }>,
+      import(moduleUrl('@deepseek-ai/dsh-skill')) as Promise<{ SkillRegistry: unknown }>,
+    ])
+    await host.plugin(loader.default)
+    await host.plugin(systemPrompt.default)
+    await host.plugin(tools.ToolsService)
+    await host.plugin(skills.SkillRegistry)
+    return host
+  } catch (error) {
+    await host.fiber.dispose()
+    throw error
+  }
+}
+
+async function loaderStatus(host: LoaderHost): Promise<string> {
+  const result = await host.tools.get('omb_status')?.execute({}, EXEC)
+  if (result?.ok !== true) throw new Error(`宿主 omb_status 失败：${result?.text ?? '没有注册 omb_status'}`)
+  return result.text
+}
 
 interface LogWaiter {
   readonly matches: (logs: readonly string[]) => boolean
@@ -224,6 +274,47 @@ beforeEach(async () => {
 })
 
 describe('插件热开关：apply/dispose 生命周期', () => {
+  for (const location of DSH_INSTALLS) {
+    it(`真实 Loader 等待发布物卸载，再挂载仍可用 (${basename(location)})`, async () => {
+      const manifest = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8')) as { main: string }
+      const host = await openLoaderHost(location)
+      try {
+        await host.loader.create({
+          id: 'omb-v7',
+          name: pathToFileURL(resolve(PROJECT, manifest.main)).href,
+          inject: ['tools', 'skills', 'systemPrompt'],
+          config: { databaseUrl: TEST_DATABASE_URL, autoMigrate: false, managePostgres: false, jobs: true },
+        })
+        expect(host.tools.definitions().filter(tool => tool.name.startsWith('omb_'))).toHaveLength(7)
+        const loaded = await host.skills.list()
+        expect(loaded.map(skill => skill.name).sort()).toEqual(['omb-consolidate', 'omb-memory', 'omb-recall', 'omb-state'])
+        for (const { name } of loaded) {
+          const markdown = await readFile(resolve(PROJECT, 'skills', name, 'SKILL.md'), 'utf8')
+          expect((await host.skills.get(name))?.content).toBe(markdown.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u, '').trim())
+        }
+        expect(await loaderStatus(host)).toContain('jobs=on')
+        for (const application of ['omb-v7-outbox', 'omb-v7-timer', 'omb-v7-projection']) {
+          expect(await countConnections(application)).toBe(1)
+        }
+
+        await host.loader.update('omb-v7', { disabled: true })
+        // 实际卸载返回时就应完成清理，而不是稍后碰巧结束。
+        expect(lastTeardown()).toMatchObject({ failed: [], timedOut: [], managedDbAfter: 'disabled' })
+        expect(lastTeardown()?.completed).toEqual(expect.arrayContaining(['queue.stop', 'eventRuntime.stop', 'projection.stop', 'store.close']))
+        expect(host.tools.definitions()).toEqual([])
+        expect(await host.skills.list()).toEqual([])
+        await expectNoOmbConnections()
+
+        await host.loader.update('omb-v7', { disabled: false })
+        expect(await loaderStatus(host)).toContain('previousTeardown=ok')
+        expect(host.tools.definitions()).toHaveLength(7)
+      } finally {
+        await host.fiber.dispose()
+      }
+      await expectNoOmbConnections()
+    })
+  }
+
   it('给定关闭插件当 await dispose 则工具/钩子/prompt context 全部注销且没有 OMB 连接', async () => {
     const plugin = startPlugin()
     expect([...plugin.host.tools.keys()]).toHaveLength(7)

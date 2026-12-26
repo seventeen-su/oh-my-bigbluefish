@@ -53,8 +53,10 @@ import type { ParsedV7Config } from './config.js'
 /**
  * 宿主入口：配置/租约层。同一 ctx + 版本 + 配置的重复 `apply` 复用同一个 runtime，
  * 避免热开关重叠时两套 store/queue/LISTEN/受管数据库同时存活。
+ * 必须不可构造：Loader 解包默认导出后，Cordis 会用 `new` 调用可构造的入口，
+ * 而构造器分支不接管返回的 disposer。箭头函数让宿主等待回调返回的异步清理。
  */
-export function apply(ctx: HostContextLike, rawConfig?: unknown): () => Promise<void> {
+export const apply = (ctx: HostContextLike, rawConfig?: unknown): (() => Promise<void>) => {
   const parsed = parseConfig(rawConfig)
   // 配置缺失是部署错误，不是数据库暂时不可用：不要带着空 DSN 构造 pg.Pool
   // （空连接串会被 node-postgres 当作本机默认连接）。让宿主明确显示插件失败。
