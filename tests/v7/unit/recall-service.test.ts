@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { RecallService, formatRecall, recallScenarioForQuery } from '../../../packages/v7/src/app/recall.js'
 import type { RecallEngine } from '../../../packages/v7/src/retrieval/engine.js'
-import { FakeStore, hit, makeEngine, summary } from './retrieval/fake.js'
+import { FakeStore, entity, expansion, hit, makeEngine, summary } from './retrieval/fake.js'
+import { createRetrievalConfig } from '../../../packages/v7/src/retrieval/config.js'
 import type { RecallHit, RecallRequest, RecallResult } from '../../../packages/v7/src/retrieval/types.js'
 
 function engineWithCapture(): { engine: RecallEngine; requests: RecallRequest[] } {
@@ -24,6 +25,136 @@ function engineWithCapture(): { engine: RecallEngine; requests: RecallRequest[] 
   } as unknown as RecallEngine
   return { engine, requests }
 }
+
+const context = { sessionId: 'session-t2-chain', cwd: '/workspace' }
+const memberId = 'mem_econnreset'
+const chainId = 'chain_network'
+const memberTitle = 'ECONNRESET 根因与恢复步骤'
+const chainTitle = '网络故障目录'
+
+function networkChain(): FakeStore {
+  const store = new FakeStore()
+  store.summariesById.set(memberId, summary({ id: memberId, title: memberTitle, snippet: '连接泄漏，先重建连接池。' }))
+  store.entitiesById.set(memberId, entity({ id: memberId, title: memberTitle, pinned: true }))
+  store.entitiesById.set(chainId, entity({ id: chainId, kind: 'chain', title: chainTitle, group: [memberId] }))
+  store.summariesById.set(chainId, summary({ id: chainId, kind: 'chain', title: chainTitle, childCount: 1 }))
+  return store
+}
+
+describe('T2 按实际投递折叠链成员', () => {
+  it('默认 compact 字符预算未展示弱父链时保留强独立成员和所属链', async () => {
+    const store = networkChain()
+    const noise = Array.from({ length: 22 }, (_, i) => `mem_${String(i).padStart(36, '0')}`)
+    const ordered = [memberId, ...noise.slice(0, 8), chainId, ...noise.slice(8)]
+    store.channelHits.fulltext = ordered.map((id, index) => hit(id, index + 1, 0.8, 'fulltext'))
+    store.channelHits.time = ordered.map((id, index) => hit(id, index + 1, 0.8, 'time'))
+    for (const id of noise) store.summariesById.set(id, summary({
+      id, title: `ECONNRESET ${'复核引用'.repeat(30)}`, snippet: `ECONNRESET ${'历史案例待排查'.repeat(80)}`,
+    }))
+    store.summariesById.set(chainId, summary({ id: chainId, kind: 'chain', title: chainTitle, childCount: 1,
+      snippet: `ECONNRESET ${'目录聚合背景'.repeat(70)}` }))
+    const delivered: string[][] = []
+    const service = new RecallService(makeEngine(store), undefined, injection => delivered.push(injection.hits.map(item => item.id)))
+    const none = await service.recall({ query: 'ECONNRESET', expand: 'none' }, context)
+    const result = await service.recall({ query: 'ECONNRESET' }, context)
+    expect(none).toMatchObject({ ok: true, value: expect.stringContaining(memberTitle) })
+    if (!result.ok) throw new Error(result.error.message)
+    expect(result.value).toContain(`1. [memory] ${memberTitle}（${memberId}）`)
+    expect(result.value).toContain(`所属链：${chainTitle}（${chainId}）`)
+    expect(result.value).not.toContain(`[chain] ${chainTitle}`)
+    expect(result.value.length).toBeLessThanOrEqual(4096)
+    expect(delivered[1]?.[0]).toBe(memberId)
+    expect(delivered[1]).not.toContain(chainId)
+    expect(delivered[1]?.length).toBeLessThanOrEqual(10)
+  })
+
+  it('可见父链折叠直接成员并给下一候选补位，limit=1 时不让低位链吞成员', async () => {
+    const store = networkChain()
+    const other = 'mem_unrelated_chain'
+    store.summariesById.set(other, summary({ id: other, title: '独立的第二条证据' }))
+    store.channelHits.fulltext = [memberId, chainId, other].map((id, i) => hit(id, i + 1, 0.8, 'fulltext'))
+    const delivered: string[][] = []
+    const service = new RecallService(makeEngine(store), undefined, injection => delivered.push(injection.hits.map(item => item.id)))
+    const single = await service.recall({ query: 'ECONNRESET', limit: 1 }, context)
+    expect(single).toMatchObject({ ok: true, value: expect.stringContaining(memberTitle) })
+    const two = await service.recall({ query: 'ECONNRESET', limit: 2 }, context)
+    expect(two).toMatchObject({ ok: true, value: expect.stringContaining('直接成员：1') })
+    expect(delivered).toEqual([[memberId], [chainId, other]])
+    expect(store.recallEvents.map(event => event.entityId)).toEqual([memberId, chainId, other])
+  })
+
+  it('隔离父链且不泄露危险归属标题，独立成员仍投递和计账', async () => {
+    const store = networkChain()
+    const poison = 'password=fixture-secret'
+    store.entitiesById.set(memberId, entity({ id: memberId, title: memberTitle }))
+    store.channelHits.fulltext = [chainId, memberId].map((id, i) => hit(id, i + 1, 0.8, 'fulltext'))
+    store.summariesById.set(chainId, summary({ id: chainId, kind: 'chain', title: poison }))
+    store.entitiesById.set(chainId, entity({ id: chainId, kind: 'chain', title: poison, group: [memberId] }))
+    const delivered: { hits: readonly { id: string }[]; quarantinedIds?: readonly string[] }[] = []
+    const service = new RecallService(makeEngine(store), undefined, injection => delivered.push(injection))
+    const result = await service.recall({ query: 'ECONNRESET', limit: 1, explain: true }, context)
+    if (!result.ok) throw new Error(result.error.message)
+    expect(result.value).toContain(memberTitle)
+    expect(result.value).toContain(`所属链：${chainId}`)
+    expect(result.value).toContain('已隔离 1 条')
+    expect(result.value).not.toContain(poison)
+    expect(delivered[0]).toMatchObject({ hits: [{ id: memberId }], quarantinedIds: [chainId] })
+    expect(store.recallEvents.map(event => event.entityId)).toEqual([memberId])
+  })
+
+  it('候选父链只依赖其直接成员时，不能折叠掉自己的可见来源', async () => {
+    const store = networkChain()
+    store.channelHits.fulltext = [hit(memberId, 1, 0.8, 'fulltext')]
+    store.expansions = [expansion({ entityId: chainId, fromId: memberId, chainId })]
+    // 图扩展必须足够高分进入最终候选，否则此测试不会经过折叠逻辑。
+    const config = createRetrievalConfig({ scenarios: { manual: { weights: { links: 2 } } } })
+    const delivered: string[][] = []
+    const engine = makeEngine(store, config)
+    const service = new RecallService(engine, undefined, injection => delivered.push(injection.hits.map(item => item.id)))
+    const result = await service.recall({ query: 'ECONNRESET', expand: 'chain' }, context)
+    if (!result.ok) throw new Error(result.error.message)
+    expect(result.value).toContain(memberTitle)
+    expect(result.value).toContain(`所属链：${chainTitle}`)
+    expect(result.value).not.toContain('[chain]')
+    expect(delivered).toEqual([[memberId]])
+  })
+
+  it('实际可见的独立父链折叠种子后，弱邻居不借其它强命中续命', async () => {
+    const store = networkChain()
+    const independent = 'mem_independent'
+    const neighbor = 'mem_neighbor'
+    store.channelHits.fulltext = [memberId, chainId, independent].map((id, index) => hit(id, index + 1, 0.8, 'fulltext'))
+    store.summariesById.set(independent, summary({ id: independent, title: '另外的独立证据' }))
+    store.summariesById.set(neighbor, summary({ id: neighbor, title: '不具备直接证据的链接邻居' }))
+    store.expansions = [expansion({ entityId: neighbor, fromId: memberId })]
+    const engine = makeEngine(store, createRetrievalConfig({ scenarios: { manual: { weights: { links: 2 } } } }))
+    const delivered: string[][] = []
+    const service = new RecallService(engine, undefined, injection => delivered.push(injection.hits.map(item => item.id)))
+    // 没有链折叠时，这条邻居确实能过门且与真实来源同时展示。
+    await service.recall({ query: 'ECONNRESET', expand: 'links' }, context)
+    const result = await service.recall({ query: 'ECONNRESET' }, context)
+    expect(delivered[0]).toContain(neighbor)
+    expect(delivered[1]).toEqual([chainId, independent])
+    expect(result).toMatchObject({ ok: true, value: expect.not.stringContaining('不具备直接证据的链接邻居') })
+  })
+
+  it('嵌套环保留一个排名靠前的代表；多父成员被可见父链折叠一次', async () => {
+    const store = networkChain()
+    const cycle = 'chain_cycle'
+    const secondParent = 'chain_secondary'
+    store.entitiesById.set(chainId, entity({ id: chainId, kind: 'chain', title: chainTitle, group: [cycle, memberId] }))
+    store.entitiesById.set(cycle, entity({ id: cycle, kind: 'chain', title: '环形目录', group: [chainId, memberId] }))
+    store.entitiesById.set(secondParent, entity({ id: secondParent, kind: 'chain', title: '同一个成员的另一个归属', group: [memberId] }))
+    for (const id of [cycle, secondParent]) store.summariesById.set(id, summary({ id, kind: 'chain', title: id }))
+    store.channelHits.fulltext = [chainId, cycle, memberId, secondParent].map((id, i) => hit(id, i + 1, 0.8, 'fulltext'))
+    const delivered: string[][] = []
+    const service = new RecallService(makeEngine(store), undefined, injection => delivered.push(injection.hits.map(item => item.id)))
+    const result = await service.recall({ query: 'ECONNRESET' }, context)
+    expect(result).toMatchObject({ ok: true, value: expect.stringContaining('命中 2 条') })
+    expect(delivered[0]).toEqual([chainId, secondParent])
+    expect(store.recallEvents.map(event => event.entityId)).toEqual([chainId, secondParent])
+  })
+})
 
 describe('RecallService 场景选择', () => {
   it('真实引擎在 limit 和审计之前过滤弱向量与隐式结构证据，只扩展强种子', async () => {

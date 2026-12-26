@@ -303,9 +303,11 @@ describe('skills 说明与实现一致', () => {
     expect(state).toContain('`expectedRevision` 是必填')
     expect(state).toContain('只有状态机更新会自动写历史快照')
     expect(state).toContain('不是全表扫描')
+    expect(state).toContain('同一宿主调用的重试可读回原修订与历史')
     const recall = contents.get('omb-recall')?.content ?? ''
-    expect(recall).toContain('不再作为独立命中重复展示')
-    expect(recall).toContain('标注「所属链」')
+    expect(recall).toContain('只有父链实际展示时才折叠组内成员')
+    expect(recall).toContain('父链被隔离或省略不会吞掉独立命中')
+    expect(recall).toContain('「所属链」')
     expect(recall).toContain('严格门')
   })
 
@@ -374,6 +376,8 @@ it('技能明确召回、动态缓存、后台投递和冲突保护的协议边�
   const consolidate = await body('omb-consolidate')
   expect(consolidate).toContain('双方均为 `kept`')
   expect(consolidate).toContain('首次并发创建时，锁内重查')
+  expect(consolidate).toContain('仍核对授权与等待分配')
+  expect(consolidate).toContain('已归档或组已改动也可回放原修订和历史')
   expect(consolidate).toContain('跳过同名冲突')
   expect(consolidate).toContain('模型不匹配的向量')
   expect(consolidate).toContain('锁内复核两端版本，在同一事务')

@@ -68,6 +68,17 @@ export interface RecallPlanAudit {
   readonly injected?: boolean
 }
 
+/** 实时 T2 工具投递：格式/安全不写进可重放的检索计划。候选已过门控，按分数惰性构造。 */
+export interface ManualRecallDelivery {
+  readonly includeSiblingTitles: boolean
+  select(window: {
+    readonly candidates: Iterable<RecallHit>
+    readonly candidateCount: number
+    readonly chains: ReadonlyMap<string, ChainInfo>
+    readonly limit: number
+  }): readonly RecallHit[]
+}
+
 interface RecallExecution {
   readonly plan: RetrievalPlan
   readonly traceId: string
@@ -75,6 +86,7 @@ interface RecallExecution {
   readonly turnId?: string
   readonly trigger?: string
   readonly injected: boolean
+  readonly delivery?: ManualRecallDelivery
 }
 
 interface ScoredCandidate {
@@ -164,13 +176,16 @@ function compareScored(left: ScoredCandidate, right: ScoredCandidate): number {
   return left.candidate.entityId < right.candidate.entityId ? -1 : left.candidate.entityId > right.candidate.entityId ? 1 : 0
 }
 
-function collectSiblingIds(hitId: string, chains: ReadonlyMap<string, ChainInfo>, out: Set<string>): void {
-  for (const chain of chains.values()) {
-    const isChain = chain.chainId === hitId
-    const isMember = chain.members.has(hitId)
-    if (!isChain && !isMember) continue
-    for (const memberId of chain.members) if (memberId !== hitId) out.add(memberId)
+/** 仅补缺失摘要；每组扫一次，不按候选重复展开相同成员。 */
+function missingSiblingIdsOf(
+  hitIds: ReadonlySet<string>, chains: ReadonlyMap<string, ChainInfo>, summaries: ReadonlyMap<string, EntitySummary>,
+): string[] {
+  const missing = new Set<string>()
+  for (const { chainId, members } of chains.values()) {
+    if (!hitIds.has(chainId) && ![...members].some(id => hitIds.has(id))) continue
+    for (const id of members) if (!summaries.has(id)) missing.add(id)
   }
+  return [...missing].sort()
 }
 
 function chainMembershipsOf(
@@ -196,6 +211,7 @@ function chainSiblingTitles(
   hitId: string,
   chains: ReadonlyMap<string, ChainInfo>,
   titles: ReadonlyMap<string, string>,
+  orderedMembers?: ReadonlyMap<string, readonly string[]>,
 ): string[] {
   const result: string[] = []
   const seen = new Set<string>()
@@ -210,12 +226,14 @@ function chainSiblingTitles(
     const isMember = chain.members.has(hitId)
     if (!isChain && !isMember) continue
     if (!isChain) push(chain.title)
-    for (const memberId of [...chain.members].sort()) {
+    if (result.length >= MAX_CHAIN_SIBLINGS) return result
+    for (const memberId of orderedMembers?.get(chain.chainId) ?? [...chain.members].sort()) {
       if (memberId === hitId) continue
       push(titles.get(memberId))
+      if (result.length >= MAX_CHAIN_SIBLINGS) return result
     }
   }
-  return result.slice(0, MAX_CHAIN_SIBLINGS)
+  return result
 }
 
 /**
@@ -288,7 +306,7 @@ export class RecallEngine {
     })
   }
 
-  async recall(request: RecallRequest, mode?: 'injection'): Promise<RecallResult> {
+  async recall(request: RecallRequest, mode?: 'injection' | ManualRecallDelivery): Promise<RecallResult> {
     const plan = this.compilePlan(request)
     const { strict } = plan
     // 仅投递路径可以使用不可达证明。诊断与计划重放保留逐候选 whyNot，不虚构通道命中。
@@ -308,6 +326,7 @@ export class RecallEngine {
       ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
       ...(request.trigger === undefined ? {} : { trigger: request.trigger }),
       injected: request.injected === true,
+      ...(plan.manualGate !== undefined && typeof mode === 'object' ? { delivery: mode } : {}),
     })
   }
 
@@ -663,50 +682,53 @@ export class RecallEngine {
       warnings.push(`手动检索过滤掉 ${ranked.length - scored.length} 条低相关命中（证据不足或低于 ${manual.relativeFloor.toFixed(2)}×最高分）`)
     }
     scored.sort(compareScored)
-    // 显示思维链时不再单独重复成员：先按排名确定会展示的链，再全局抑制这些链的成员。
-    // 只抑制成员，不抑制链本身；若嵌套链同时被选中，它也是外层链成员，只保留外层。
-    const selectedChainIds = new Set<string>()
-    for (const item of scored.slice(0, plan.limit)) {
-      if (item.summary.kind === 'chain' && expansion.chains.has(item.candidate.entityId)) {
-        selectedChainIds.add(item.candidate.entityId)
+    // T2 工具只在真实可投递的父链下折叠；其它调用（含计划重放）仍取原检索窗口。
+    let selected = scored
+    if (input.delivery === undefined) {
+      const selectedChainIds = new Set<string>()
+      for (const item of scored.slice(0, plan.limit)) {
+        if (item.summary.kind === 'chain' && expansion.chains.has(item.candidate.entityId)) {
+          selectedChainIds.add(item.candidate.entityId)
+        }
       }
-    }
-    const suppressedMembers = new Set<string>()
-    for (const chainId of selectedChainIds) {
-      const chain = expansion.chains.get(chainId)
-      if (chain === undefined) continue
-      for (const memberId of chain.members) {
-        if (memberId !== chainId) suppressedMembers.add(memberId)
+      const suppressedMembers = new Set<string>()
+      for (const chainId of selectedChainIds) {
+        const chain = expansion.chains.get(chainId)
+        if (chain === undefined) continue
+        for (const memberId of chain.members) {
+          if (memberId !== chainId) suppressedMembers.add(memberId)
+        }
       }
-    }
-    // 允许链成环。若两个候选链互为成员，保留排名更靠前的，不能将整组全部抹掉。
-    for (const chainId of selectedChainIds) {
-      if (!suppressedMembers.has(chainId)) continue
-      const parents = [...selectedChainIds].filter(id => id !== chainId && expansion.chains.get(id)?.members.has(chainId))
-      if (parents.every(id => suppressedMembers.has(id) && expansion.chains.get(chainId)?.members.has(id))) {
-        suppressedMembers.delete(chainId)
+      // 允许链成环，不能将整组全部抹掉。
+      for (const chainId of selectedChainIds) {
+        if (!suppressedMembers.has(chainId)) continue
+        const parents = [...selectedChainIds].filter(id => id !== chainId && expansion.chains.get(id)?.members.has(chainId))
+        if (parents.every(id => suppressedMembers.has(id) && expansion.chains.get(chainId)?.members.has(id))) {
+          suppressedMembers.delete(chainId)
+        }
       }
+      const visible = scored.filter(item => !suppressedMembers.has(item.candidate.entityId))
+      // 只由扩展带入的结果不能在来源链已折叠或超出窗口后孤立出现。
+      const seedWindow = new Set(visible.slice(0, plan.limit).map(item => item.candidate.entityId))
+      selected = visible.filter(({ candidate }) => strongIds === undefined || strongIds.has(candidate.entityId)
+        || (candidate.link !== undefined && seedWindow.has(candidate.link.seedId))).slice(0, plan.limit)
+      if (manual !== undefined && selected.length === 0) return weakManual(scored.length)
     }
-    const visible = scored.filter(item => !suppressedMembers.has(item.candidate.entityId))
-    // 只由扩展带入的结果不能挤掉自己的直接种子，或在来源链已被折叠后孤立出现。
-    const seedWindow = new Set(visible.slice(0, plan.limit).map(item => item.candidate.entityId))
-    const selected = visible.filter(({ candidate }) => strongIds === undefined || strongIds.has(candidate.entityId)
-      || (candidate.link !== undefined && seedWindow.has(candidate.link.seedId))).slice(0, plan.limit)
-    if (manual !== undefined && selected.length === 0) return weakManual(scored.length)
 
     // 未过严格门的链标题不能经“属链”旁路进入提示，也不为未通过的兄弟额外读库。
     const displayChains = strict === undefined ? expansion.chains
       : new Map([...expansion.chains].filter(([id]) => aspectEvidence.has(id)))
+    const delivery = input.delivery
     const titles = new Map<string, string>()
-    for (const summary of summaryMap.values()) {
-      if (strict !== undefined && !aspectEvidence.has(summary.id)) continue
-      if (summary.title !== undefined) titles.set(summary.id, summary.title)
+    if (delivery?.includeSiblingTitles !== false) {
+      for (const summary of summaryMap.values()) {
+        if (strict !== undefined && !aspectEvidence.has(summary.id)) continue
+        if (summary.title !== undefined) titles.set(summary.id, summary.title)
+      }
     }
-    const siblingIds = new Set<string>()
-    if (strict === undefined) {
-      for (const item of selected) collectSiblingIds(item.candidate.entityId, displayChains, siblingIds)
-    }
-    const missingSiblingIds = [...siblingIds].filter(id => !summaryMap.has(id)).sort()
+    const missingSiblingIds = strict === undefined && delivery?.includeSiblingTitles !== false && displayChains.size > 0
+      ? missingSiblingIdsOf(new Set(selected.map(item => item.candidate.entityId)), displayChains, summaryMap)
+      : []
     if (missingSiblingIds.length > 0) {
       if (deadline.remainingMs() < MIN_POST_READ_MS) {
         warnings.push('思维链同组标题读取跳过：召回总预算已用尽（同组标题为空，不影响命中）')
@@ -731,7 +753,10 @@ export class RecallEngine {
       }
     }
 
-    const hits: RecallHit[] = selected.map(item => {
+    const orderedMembers = delivery?.includeSiblingTitles === true
+      ? new Map([...displayChains].map(([id, chain]) => [id, [...chain.members].sort()]))
+      : undefined
+    const toHit = (item: ScoredCandidate): RecallHit => {
       const candidate = item.candidate
       const channels = sortChannels(candidate.rawByChannel.keys())
       const rawScores: Partial<Record<RecallChannel, number>> = {}
@@ -773,7 +798,7 @@ export class RecallEngine {
         why,
         channels,
         rawScores,
-        chainSiblings: chainSiblingTitles(candidate.entityId, displayChains, titles),
+        chainSiblings: delivery?.includeSiblingTitles === false ? [] : chainSiblingTitles(candidate.entityId, displayChains, titles, orderedMembers),
         ...(memberships.length === 0 ? {} : { chainMemberships: memberships }),
         ...(item.summary.sheets === undefined ? {} : { sheets: item.summary.sheets }),
         historyCount: item.summary.historyCount,
@@ -788,6 +813,12 @@ export class RecallEngine {
               },
             }),
       }
+    }
+    const hits = delivery === undefined ? selected.map(toHit) : delivery.select({
+      candidates: (function* () { for (const item of selected) yield toHit(item) })(),
+      candidateCount: selected.length,
+      chains: displayChains,
+      limit: plan.limit,
     })
 
     await this.recordRecall(input, hits, warnings, deadline)
