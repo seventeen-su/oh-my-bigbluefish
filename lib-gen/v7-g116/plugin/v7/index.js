@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.10.2 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.10.3 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -33656,6 +33656,12 @@ function buildRemember(input2, context) {
 }
 function createToolDefinitions(runtime) {
   const definitions = [];
+  async function executionContext(exec) {
+    const unavailable = await runtime.requireReady?.();
+    if (unavailable !== void 0) return { failure: resultOf(unavailable) };
+    const context = await runtime.context(exec);
+    return context === void 0 ? { failure: { ok: false, text: "missing-session: 无法确定会话/项目" } } : { context };
+  }
   const add = (name, description, parameters, execute) => {
     definitions.push({
       name,
@@ -33678,8 +33684,9 @@ function createToolDefinitions(runtime) {
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(rememberSchema, rawArgs, REMEMBER_ARRAY_LIMITS);
       if (!parsed.ok) return { ok: false, text: parsed.text };
-      const context = await runtime.context(exec);
-      if (context === void 0) return { ok: false, text: "missing-session: 无法确定会话/项目" };
+      const captured = await executionContext(exec);
+      if ("failure" in captured) return captured.failure;
+      const { context } = captured;
       const built = buildRemember(parsed.data, context);
       if (built.input === void 0) {
         return { ok: false, text: built.error ?? "invalid-input: 缺少该 kind 的必填字段或项目作用域" };
@@ -33694,8 +33701,9 @@ function createToolDefinitions(runtime) {
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(recallSchema, rawArgs, RECALL_ARRAY_LIMITS);
       if (!parsed.ok) return { ok: false, text: parsed.text };
-      const context = await runtime.context(exec);
-      if (context === void 0) return { ok: false, text: "missing-session: 无法确定会话/项目" };
+      const captured = await executionContext(exec);
+      if ("failure" in captured) return captured.failure;
+      const { context } = captured;
       return resultOf(await runtime.recall(parsed.data, context));
     }
   );
@@ -33710,8 +33718,9 @@ function createToolDefinitions(runtime) {
         return { ok: false, text: "invalid-input: 追加用 appendGroup，整体替换用 group，不能同时传" };
       }
       if (reservedBinding(parsed.data.attrs)) return { ok: false, text: "invalid-input: 不能修改宿主画像绑定" };
-      const context = await runtime.context(exec);
-      if (context === void 0) return { ok: false, text: "missing-session: 无法确定会话/项目" };
+      const captured = await executionContext(exec);
+      if ("failure" in captured) return captured.failure;
+      const { context } = captured;
       const rawAttrs = parsed.data.attrs;
       const patch = {
         id: parsed.data.id,
@@ -33736,8 +33745,9 @@ function createToolDefinitions(runtime) {
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(linkSchema, rawArgs);
       if (!parsed.ok) return { ok: false, text: parsed.text };
-      const context = await runtime.context(exec);
-      if (context === void 0) return { ok: false, text: "missing-session: 无法确定会话/项目" };
+      const captured = await executionContext(exec);
+      if ("failure" in captured) return captured.failure;
+      const { context } = captured;
       if (parsed.data.unlinkId !== void 0) return resultOf(await runtime.unlink(parsed.data.unlinkId, context));
       if (parsed.data.relation === "supersedes") {
         return resultOf(await runtime.supersede({
@@ -33765,8 +33775,9 @@ function createToolDefinitions(runtime) {
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(historySchema, rawArgs);
       if (!parsed.ok) return { ok: false, text: parsed.text };
-      const context = await runtime.context(exec);
-      if (context === void 0) return { ok: false, text: "missing-session: 无法确定会话/项目" };
+      const captured = await executionContext(exec);
+      if ("failure" in captured) return captured.failure;
+      const { context } = captured;
       return resultOf(await runtime.history(parsed.data.id, parsed.data.limit ?? 20, context));
     }
   );
@@ -33783,8 +33794,9 @@ function createToolDefinitions(runtime) {
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(adminSchema, rawArgs);
       if (!parsed.ok) return { ok: false, text: parsed.text };
-      const context = await runtime.context(exec);
-      if (context === void 0) return { ok: false, text: "missing-session: 无法确定会话/项目" };
+      const captured = await executionContext(exec);
+      if ("failure" in captured) return captured.failure;
+      const { context } = captured;
       return resultOf(await runtime.admin(parsed.data, context));
     }
   );
@@ -38952,7 +38964,7 @@ function parseConfig(raw) {
   const adminDatabaseUrl = stringValue2("adminDatabaseUrl") ?? process.env.OMB_ADMIN_DATABASE_URL;
   const databaseProblem = databaseUrl.length === 0 ? "databaseUrl 未配置：请设置 databaseUrl 或 OMB_DATABASE_URL；不再提供默认连接" : databaseUrlProblem(databaseUrl);
   if (databaseProblem !== void 0) problems.push(databaseProblem);
-  const autoUpgrade = Object.hasOwn(record2, "autoUpgrade") ? boolValue("autoUpgrade", false) : boolEnv("OMB_AUTO_UPGRADE", false);
+  const autoUpgrade = Object.hasOwn(record2, "autoUpgrade") ? boolValue("autoUpgrade", false) : process.env.OMB_AUTO_UPGRADE === void 0 || boolEnv("OMB_AUTO_UPGRADE", false);
   const installDatabaseUrl = autoUpgrade ? process.env.OMB_INSTALL_DATABASE_URL?.trim() || void 0 : void 0;
   const embeddingModelDir = stringValue2("embeddingModelDir") ?? process.env.OMB_EMBEDDING_MODEL;
   const managePostgres = boolValue("managePostgres", false);
@@ -38986,8 +38998,8 @@ function parseConfig(raw) {
         20
       ),
       jobs: boolValue("jobs", true),
-      // 公开安装默认不自动执行 DDL：先由管理角色跑 v7:db:setup，或在明确信任的
-      // 开发库显式设 autoMigrate=true。误连到其它库时不会静默建 schema/表。
+      // 公开安装默认不初始化数据库；首次安装由维护者执行 v7:db:setup，或在明确信任的
+      // 开发库显式设 autoMigrate=true。
       autoMigrate: boolValue("autoMigrate", false),
       autoUpgrade,
       legacyPreferenceBoard: boolValue(
@@ -39026,6 +39038,8 @@ var UPGRADE_STATEMENT_MS = 6e4;
 var EXTENSIONS = ["pg_trgm", "vector"];
 var LEDGER = "schema_migrations";
 var MIGRATION_FILE = /^\d{3,}_[a-z0-9_]+\.sql$/u;
+var AUTO_UPGRADE_MINIMUM = "011_contract_legacy_columns.sql";
+var AUTO_UPGRADE_MINIMUM_REASON = `自动升级要求账本已应用 ${AUTO_UPGRADE_MINIMUM}；更早的旧库须由维护者显式核对后迁移`;
 var SENTINELS = {
   "001_init.sql": { r: ["meta", "entity", "attribute", "entity_view", "attr_registry", "link", "chain_member", "trigger_key", "reference", "embedding", "recall_event", "audit_log", "artifact", "conflict_suppression"] },
   "002_view_snippet.sql": { i: ["entity_view_snippet_trgm"] },
@@ -39055,7 +39069,7 @@ var SENTINELS = {
   "030_association_window.sql": { i: ["adoption_receipt_association_window", "link_co_recalled_history"] },
   "031_recall_frontier.sql": { i: ["entity_view_recall_frontier"] }
 };
-var REQUIRED_SHIPPED_FILES = [...Object.keys(SENTINELS), "009_contract.sql", "011_contract_legacy_columns.sql", "026_chain_dependency_edges.sql"];
+var REQUIRED_SHIPPED_FILES = [...Object.keys(SENTINELS), "009_contract.sql", AUTO_UPGRADE_MINIMUM, "026_chain_dependency_edges.sql"];
 var WATCHED_RELATIONS = [LEDGER, ...Object.values(SENTINELS).flatMap((kinds) => Object.values(kinds).flat())];
 function loadMigrationFiles(directory) {
   const files = readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.name.endsWith(".sql"));
@@ -39069,6 +39083,8 @@ function loadMigrationFiles(directory) {
   });
 }
 var SchemaError = class extends Error {
+};
+var SchemaAutoUpgradeRefused = class extends SchemaError {
 };
 function schemaError(message) {
   return new SchemaError(message);
@@ -39304,25 +39320,43 @@ async function checkClientDisconnects(client) {
   await client.query("release savepoint omb_client_connection_check");
 }
 async function runSchemaMigrations(client, migrations, options = {}) {
-  const { signal, existingOnly, beforeWrite, grant } = options;
-  const active = () => signal?.throwIfAborted();
+  const { signal, existingOnly, beforeWrite, grant, marketUpgrade } = options;
+  if (marketUpgrade !== void 0 && (existingOnly !== true || beforeWrite === void 0 || grant !== void 0)) {
+    throw new TypeError("marketUpgrade 要求既有库、同库证明且不重新授予权限");
+  }
+  const active = () => {
+    signal?.throwIfAborted();
+    marketUpgrade?.assertIdle();
+    signal?.throwIfAborted();
+  };
   active();
   try {
     await client.query(`begin isolation level read committed read write;
-      set local lock_timeout = '${LOCK_TIMEOUT_MS}ms'; set local row_security = off` + (existingOnly ? `; set local statement_timeout = '${UPGRADE_STATEMENT_MS}ms'` : ""));
+      set local lock_timeout = '${LOCK_TIMEOUT_MS}ms'; set local row_security = off` + (existingOnly ? `; set local statement_timeout = '${UPGRADE_STATEMENT_MS}ms'` : "") + (marketUpgrade !== void 0 ? "; set local search_path = pg_catalog, pg_temp" : ""));
     active();
     if (existingOnly && signal !== void 0) await checkClientDisconnects(client);
     active();
     if (beforeWrite !== void 0) await beforeWrite(client);
     active();
     await client.query("select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1))", ["omb-v7-migrations"]);
+    active();
     const before = await readSchema(client, migrations);
+    active();
+    if (marketUpgrade !== void 0) {
+      if (before.state === "conflict") throw new SchemaAutoUpgradeRefused(before.reason ?? "数据库结构冲突；未执行 DDL");
+      if (!before.initialized) throw new SchemaAutoUpgradeRefused("目标没有受支持的 OMB 迁移账本；未执行 DDL");
+      if (!before.orderedPrefix) throw new SchemaAutoUpgradeRefused("迁移账本不是已发布迁移的有序前缀；未执行 DDL");
+      if (!migrations.some((file2) => file2.name === AUTO_UPGRADE_MINIMUM) || before.pending.includes(AUTO_UPGRADE_MINIMUM)) {
+        throw new SchemaAutoUpgradeRefused(AUTO_UPGRADE_MINIMUM_REASON);
+      }
+    }
     validateBeforeMigration(before, existingOnly === true);
     if (before.missingExtensions.length > 0) throw schemaError(before.reason);
     const applied = [];
     if (before.pending.length > 0 && !before.initialized) {
       active();
       await client.query("create schema if not exists omb");
+      active();
       await client.query(`create table if not exists omb.schema_migrations (
         name text primary key, checksum text not null, applied_at timestamptz not null default now()
       )`);
@@ -39375,8 +39409,8 @@ async function inspectDatabaseSchema(db) {
   client.on("error", consumeError);
   let discard = false;
   try {
-    const { state, pending, latest, reason } = await inspectSchema(client, migrations);
-    return { state, pending, latest, ...reason === void 0 ? {} : { reason } };
+    const { state, pending, latest, initialized, orderedPrefix, reason } = await inspectSchema(client, migrations);
+    return { state, pending, latest, initialized, orderedPrefix, ...reason === void 0 ? {} : { reason } };
   } catch (error62) {
     discard = true;
     throw error62;
@@ -39385,9 +39419,90 @@ async function inspectDatabaseSchema(db) {
     client.release(discard);
   }
 }
+var RUNTIME_SCHEMA_ACCESS = JSON.stringify([
+  { kind: "v", privileges: ["SELECT"], names: ["available_entity_view", "recall_arc"] },
+  { kind: "r", privileges: ["SELECT"], names: ["meta", "schema_migrations"] },
+  { kind: "r", privileges: ["INSERT"], names: ["recall_channel_error"] },
+  { kind: "r", privileges: ["SELECT", "INSERT"], names: [
+    "adoption_exposure",
+    "checkpoint_event",
+    "conflict_suppression",
+    "evidence",
+    "resident_trace"
+  ] },
+  { kind: "r", privileges: ["SELECT", "INSERT", "UPDATE"], names: [
+    "adoption_metric",
+    "adoption_receipt",
+    "adoption_receipt_hit",
+    "artifact",
+    "audit_log",
+    "entity",
+    "entity_view",
+    "link",
+    "outbox",
+    "project_identity",
+    "projection_task",
+    "projection_watermark",
+    "recall_event",
+    "timer",
+    "transfer_binding",
+    "transfer_group",
+    "usage_opportunity",
+    "workflow_run",
+    "workflow_step"
+  ] },
+  { kind: "r", privileges: ["SELECT", "INSERT", "DELETE"], names: [
+    "dynamic_dependency",
+    "fragment_pending",
+    "recall_fragment",
+    "reference"
+  ] },
+  { kind: "r", privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"], names: [
+    "attr_registry",
+    "attribute",
+    "chain_member",
+    "checkpoint_session",
+    "dynamic_stale",
+    "embedding",
+    "preference_board",
+    "recall_cooldown",
+    "state_board",
+    "trigger_key"
+  ] },
+  // nextval 接受 USAGE 或 UPDATE；只有这里使用 PostgreSQL 的逗号分隔「或」。
+  { kind: "S", privileges: ["USAGE,UPDATE"], names: [
+    "audit_log_id_seq",
+    "checkpoint_event_id_seq",
+    "outbox_id_seq",
+    "recall_channel_error_id_seq",
+    "recall_event_id_seq",
+    "resident_trace_id_seq",
+    "timer_id_seq"
+  ] }
+].flatMap(({ kind, names, privileges }) => names.map((name) => ({ name, kind, privileges }))));
+async function runtimeSchemaPermissionsReady(db) {
+  return db.transactionWithin(2e3, async (client) => {
+    await client.query("set transaction read only; set local search_path = pg_catalog, pg_temp");
+    const { rows: [result] } = await client.query(`
+      select exists (
+        select 1 from pg_catalog.pg_namespace n
+        where n.nspname = 'omb' and pg_catalog.has_schema_privilege(n.oid, 'USAGE') and not exists (
+          select 1 from pg_catalog.jsonb_to_recordset($1::jsonb) as expected(name name, kind text, privileges text[])
+          left join pg_catalog.pg_class c on c.relnamespace = n.oid and c.relname = expected.name
+          cross join lateral pg_catalog.unnest(expected.privileges) as access(privilege)
+          where case
+            when c.relkind::text <> expected.kind or c.oid is null then false
+            when expected.kind = 'S' then pg_catalog.has_sequence_privilege(c.oid, access.privilege)
+            else pg_catalog.has_table_privilege(c.oid, access.privilege)
+          end is not true
+        )
+      ) as ready`, [RUNTIME_SCHEMA_ACCESS]);
+    return result?.ready === true;
+  });
+}
 async function migrateDatabase(connectionString, adminConnectionString, options = {}) {
-  if (options.existingOnly !== true && (options.beforeWrite !== void 0 || options.signal !== void 0)) {
-    throw new Error("beforeWrite 和 signal 仅适用于 existingOnly 迁移");
+  if (options.existingOnly !== true && (options.beforeWrite !== void 0 || options.signal !== void 0 || options.marketUpgrade !== void 0)) {
+    throw new Error("beforeWrite、signal 和 marketUpgrade 仅适用于 existingOnly 迁移");
   }
   options.signal?.throwIfAborted();
   const migrations = loadMigrations();
@@ -40716,37 +40831,187 @@ function assertExplicitMigrationUrl(connectionString) {
     throw new UpgradeRefused("OMB_INSTALL_DATABASE_URL 必须显式指定 PostgreSQL 地址、迁移角色和数据库");
   }
 }
-async function upgradeExistingSchema(runtime, migrationUrl, signal) {
+async function upgradeExistingSchema(runtime, migrationUrl, signal, assertIdle) {
   assertExplicitMigrationUrl(migrationUrl);
-  signal.throwIfAborted();
+  const active = () => {
+    signal.throwIfAborted();
+    assertIdle();
+    signal.throwIfAborted();
+  };
+  active();
   const key = randomBytes(8);
   const high = key.readInt32BE(0);
   const low = key.readInt32BE(4);
-  return migrateDatabase(migrationUrl, void 0, {
-    existingOnly: true,
-    signal,
-    async beforeWrite(migrator) {
-      await runtime.transactionWithin(2e3, async (client) => {
-        signal.throwIfAborted();
-        await client.query("set transaction read only");
-        const { rows: [source] } = await client.query(`select pg_catalog.pg_backend_pid() as pid, current_user::text as "currentRole", session_user::text as login,
-            pg_catalog.pg_try_advisory_xact_lock($1::int, $2::int) as locked`, [high, low]);
-        if (source?.locked !== true) throw new UpgradeRefused("未能验证迁移连接指向当前数据库；未执行 DDL");
-        signal.throwIfAborted();
-        const { rows: [target] } = await migrator.query(`
-          select current_user::text <> $4 and session_user::text <> $5 as "separateRole",
-            exists (
-              select 1 from pg_catalog.pg_locks
-              where locktype = 'advisory' and pid = $3 and granted and mode = 'ExclusiveLock'
-                and database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database())
-                and classid = ($1::bigint & 4294967295)::oid and objid = ($2::bigint & 4294967295)::oid and objsubid = 2
-            ) as "sameDatabase"`, [high, low, source.pid, source.currentRole, source.login]);
-        if (target?.sameDatabase !== true) throw new UpgradeRefused("迁移连接与 OMB 实际运行连接不是同一个数据库；未执行 DDL");
-        if (target.separateRole !== true) throw new UpgradeRefused("自动升级必须使用独立的迁移角色；未执行 DDL");
-      });
-      signal.throwIfAborted();
+  try {
+    return await migrateDatabase(migrationUrl, void 0, {
+      existingOnly: true,
+      signal,
+      marketUpgrade: { assertIdle },
+      async beforeWrite(migrator) {
+        await runtime.transactionWithin(2e3, async (client) => {
+          active();
+          await client.query("set transaction read only; set local search_path = pg_catalog, pg_temp");
+          active();
+          const { rows: [source] } = await client.query(`select pg_catalog.pg_backend_pid() as pid, current_user::text as "currentRole", session_user::text as login,
+              pg_catalog.pg_try_advisory_xact_lock($1::int, $2::int) as locked`, [high, low]);
+          if (source?.locked !== true) throw new UpgradeRefused("未能验证迁移连接指向当前数据库；未执行 DDL");
+          active();
+          const { rows: [target] } = await migrator.query(
+            `
+            select current_user not in ($4::name, $5::name) and session_user not in ($4::name, $5::name) as "separateRole",
+              exists (
+                select 1 from pg_catalog.pg_locks
+                where locktype = 'advisory' and pid = $3 and granted and mode = 'ExclusiveLock'
+                  and database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database())
+                  and classid = ($1::bigint & 4294967295)::oid and objid = ($2::bigint & 4294967295)::oid and objsubid = 2
+              ) as "sameDatabase",
+              (select count(*) = case when current_user = session_user then 1 else 2 end
+                 and bool_and(not (rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls))
+               from pg_catalog.pg_roles where rolname in (current_user, session_user)) as "boundedRole"`,
+            [high, low, source.pid, source.currentRole, source.login]
+          );
+          if (target?.sameDatabase !== true) throw new UpgradeRefused("迁移连接与 OMB 实际运行连接不是同一个数据库；未执行 DDL");
+          if (target.separateRole !== true) throw new UpgradeRefused("自动升级必须使用独立的迁移角色；未执行 DDL");
+          if (target.boundedRole !== true) throw new UpgradeRefused("自动升级不接受超级用户或具备集群管理权限的迁移角色；未执行 DDL");
+        });
+      }
+    });
+  } catch (error62) {
+    if (error62 instanceof SchemaAutoUpgradeRefused) throw new UpgradeRefused(error62.message);
+    throw error62;
+  }
+}
+
+// plugin/v7/upgrade-runtime.ts
+var RETRY_DELAYS = [500, 2e3];
+var RETRYABLE = /* @__PURE__ */ new Set(["（55P03）", "（40001）", "（40P01）", "（57P03）", "（ECONNREFUSED）", "（ECONNRESET）"]);
+var RUNNING = { state: "running", reason: "数据库正在后台升级；Agent 不会等待，记忆操作将在复核后自动恢复" };
+function waiting(state) {
+  return state === "busy" ? { state: "waiting-agents", reason: "等待当前宿主中运行或即将执行的 Agent 自然空闲，记忆数据库将在后台升级" } : { state: "waiting-host", reason: "暂不能确认当前宿主的 Agent 均已空闲；未开始迁移" };
+}
+var AgentBecameActive = class extends Error {
+};
+function createUpgradeRuntime(options) {
+  const migrate = options.migrate;
+  let status = !options.enabled ? { state: "disabled" } : migrate === void 0 ? { state: "not-configured", reason: "宿主未配置独立的 OMB_INSTALL_DATABASE_URL；不能以运行角色升级数据库" } : { state: "armed" };
+  let eligible = false;
+  let terminal = false;
+  let closed = false;
+  let queued = false;
+  let off;
+  let retryTimer;
+  let retries = 0;
+  let attempt;
+  const clear = () => {
+    eligible = false;
+    if (retryTimer !== void 0) clearTimeout(retryTimer);
+    retryTimer = void 0;
+    const unsubscribe = off;
+    off = void 0;
+    unsubscribe?.();
+  };
+  function schedule() {
+    if (closed || !eligible || migrate === void 0) return;
+    const state = options.activity.status();
+    if (state !== "idle") {
+      attempt?.controller.abort(new AgentBecameActive());
+      status = waiting(state);
+      return;
     }
-  });
+    if (attempt !== void 0 || queued) return;
+    if (retryTimer !== void 0) {
+      status = { state: "retrying", reason: "数据库暂时忙，稍后将在 Agent 空闲时自动重试" };
+      return;
+    }
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (closed || !eligible) return;
+      const latest = options.activity.status();
+      if (latest !== "idle") {
+        status = waiting(latest);
+        return;
+      }
+      const controller = new AbortController();
+      const assertIdle = () => {
+        const activity = options.activity.status();
+        if (activity !== "idle") {
+          status = waiting(activity);
+          controller.abort(new AgentBecameActive());
+        }
+        controller.signal.throwIfAborted();
+      };
+      status = RUNNING;
+      const done = Promise.resolve().then(async () => {
+        let settled = false;
+        try {
+          assertIdle();
+          const report = await migrate(controller.signal, assertIdle);
+          if (closed) return;
+          status = { state: "applied" };
+          terminal = settled = true;
+          clear();
+          options.logger.info(`OMB 后台数据库升级完成，应用 ${report.applied.length} 项迁移`);
+        } catch (error62) {
+          if (closed) return;
+          if (controller.signal.reason instanceof AgentBecameActive) return;
+          const code = databaseErrorCode(error62);
+          const delay = error62 instanceof UpgradeRefused || !RETRYABLE.has(code) ? void 0 : RETRY_DELAYS[retries];
+          if (delay !== void 0) {
+            retries += 1;
+            retryTimer = setTimeout(() => {
+              retryTimer = void 0;
+              schedule();
+            }, delay);
+            retryTimer.unref();
+            return;
+          }
+          const reason = error62 instanceof UpgradeRefused ? error62.message : `数据库自动升级未完成${code}；请核对结构、权限或锁占用`;
+          status = { state: "failed", reason };
+          terminal = settled = true;
+          clear();
+          options.logger.warn(reason);
+        } finally {
+          attempt = void 0;
+          if (!closed) {
+            if (settled) options.onSettled();
+            else schedule();
+          }
+        }
+      });
+      attempt = { controller, done };
+    });
+  }
+  return {
+    status: () => status,
+    /** 已知不兼容期间，只让后台调度持有迁移事务；前台从不上这条链路。 */
+    inProgress: () => eligible,
+    observe(schema) {
+      if (closed || terminal || !options.enabled || migrate === void 0) return;
+      if (schema.state === "unavailable" || attempt !== void 0) return;
+      if (schema.state === "ready") {
+        clear();
+        status = { state: "armed" };
+        return;
+      }
+      const reason = schema.state === "conflict" ? schema.reason ?? "数据库结构与已发布迁移不一致" : schema.initialized !== true ? "首次初始化不在自动升级范围内" : schema.orderedPrefix !== true ? "迁移账本不是已发布迁移的有序前缀" : schema.pending.includes(AUTO_UPGRADE_MINIMUM) ? AUTO_UPGRADE_MINIMUM_REASON : void 0;
+      if (reason !== void 0) {
+        clear();
+        status = { state: "failed", reason };
+        return;
+      }
+      eligible = true;
+      off ??= options.activity.watch(schedule);
+      schedule();
+    },
+    async dispose() {
+      closed = true;
+      clear();
+      const current = attempt;
+      current?.controller.abort(new Error("插件卸载，取消未提交的数据库升级"));
+      await current?.done;
+    }
+  };
 }
 
 // plugin/v7/boot.ts
@@ -40758,42 +41023,48 @@ function createBoot(deps) {
   let consolidationJobsRegistered = false;
   let queueStarted = false;
   const stopping = new AbortController();
-  let upgrade = config2.autoUpgrade !== true ? { state: "disabled" } : config2.installDatabaseUrl === void 0 ? { state: "not-configured", reason: "宿主未配置独立的 OMB_INSTALL_DATABASE_URL；未执行自动升级" } : { state: "armed" };
+  let lastSchema;
+  let permissions = "unknown";
+  const url2 = config2.installDatabaseUrl;
+  const upgrade = createUpgradeRuntime({
+    enabled: config2.autoUpgrade !== false,
+    activity: deps.upgradeActivity,
+    logger,
+    ...url2 === void 0 ? {} : { migrate: (signal, assertIdle) => upgradeExistingSchema(store.db, url2, signal, assertIdle) },
+    onSettled() {
+      void startup.whenIdle().then(() => startup.ensureReady({ force: true }));
+    }
+  });
   const assertOpen = () => {
     stopping.signal.throwIfAborted();
   };
+  function readinessMessage(schema) {
+    const status = upgrade.status();
+    return schema.state === "pending" && status.reason !== void 0 ? status.reason : databaseReadinessMessage(schema);
+  }
   async function verifySchema() {
-    let schema = await deps.databaseStatus();
+    const schema = await deps.databaseStatus();
     assertOpen();
-    const url2 = config2.installDatabaseUrl;
-    if (schema.state === "pending" && upgrade.state === "armed" && url2 !== void 0) {
-      upgrade = { state: "running" };
-      try {
-        const report = await upgradeExistingSchema(store.db, url2, stopping.signal);
-        logger.info(`OMB 同库升级完成，应用 ${report.applied.length} 项迁移`);
-        upgrade = { state: "applied" };
-      } catch (error62) {
-        assertOpen();
-        const reason = error62 instanceof UpgradeRefused ? error62.message : `自动升级未完成${databaseErrorCode(error62)}；请用迁移角色核对结构、权限或锁占用`;
-        upgrade = { state: "failed", reason };
-        logger.warn(reason);
-      }
-      assertOpen();
-      schema = await deps.databaseStatus();
-      assertOpen();
-    }
-    if (schema.state !== "ready") throw new Error(databaseReadinessMessage(schema));
+    lastSchema = schema;
+    upgrade.observe(schema);
+    if (schema.state !== "ready") throw new Error(readinessMessage(schema));
+    const allowed = await runtimeSchemaPermissionsReady(store.db);
+    assertOpen();
+    permissions = allowed ? "ready" : "missing";
+    if (!allowed) throw new Error("OMB 迁移账本已就绪，但运行角色缺少必要的读写权限");
   }
   const startup = new LazyInitializer({
     cooldownMs: 1e3,
     onError: (error62) => {
-      if (!stopping.signal.aborted) logger.error(`v7 启动失败（下次调用会重试）：${messageOf8(error62)}`);
+      if (stopping.signal.aborted) return;
+      if (upgrade.inProgress()) logger.debug("OMB 正等待后台数据库升级");
+      else logger.error(`v7 启动失败（下次调用会重试）：${messageOf8(error62)}`);
     },
     initialize: async () => {
       assertOpen();
       await deps.lifecycle?.ensureStarted();
       assertOpen();
-      if (config2.autoMigrate && config2.autoUpgrade !== true && !migrated) {
+      if (config2.autoMigrate && config2.autoUpgrade === false && !migrated) {
         const report = await migrateDatabase(config2.databaseUrl, config2.adminDatabaseUrl);
         assertOpen();
         if (report.applied.includes("028_transfer_waiting.sql") && report.applied.length < report.total) {
@@ -40851,10 +41122,17 @@ function createBoot(deps) {
     }
   });
   async function requireReady() {
-    if (await startup.ensureReady()) return void 0;
+    if (!startup.isClosed) {
+      if (startup.isReady) return void 0;
+      if (!upgrade.inProgress()) {
+        if (await startup.ensureReady()) return void 0;
+      } else if (upgrade.status().state !== "running") {
+        void startup.ensureReady();
+      }
+    }
     return err({
       code: "db-unavailable",
-      message: startup.error ?? "数据库尚未就绪",
+      message: lastSchema?.state === "pending" ? readinessMessage(lastSchema) : startup.error ?? "数据库尚未就绪",
       retryable: true
     });
   }
@@ -40862,14 +41140,212 @@ function createBoot(deps) {
   let disposal;
   return {
     startup,
-    upgradeStatus: () => upgrade,
+    upgradeStatus: upgrade.status,
+    runtimePermissions: () => permissions,
+    memoryReady() {
+      if (startup.isClosed) return false;
+      if (startup.isReady) return true;
+      if (startup.error !== void 0 || upgrade.inProgress() || lastSchema?.state === "pending") return false;
+      return withTimeout(startup.ensureReady(), 250).then((ready) => ready === true && !startup.isClosed);
+    },
     requireReady,
     dispose() {
       if (disposal !== void 0) return disposal;
       startup.close();
       stopping.abort(new Error("v7 启动已被 dispose 取消"));
-      disposal = startup.whenIdle();
+      disposal = Promise.all([upgrade.dispose(), startup.whenIdle()]).then(() => void 0);
       return disposal;
+    }
+  };
+}
+
+// plugin/v7/upgrade-activity.ts
+var CORE_EVENTS = ["agent/status", "agent/created", "agent/disposed"];
+var INBOX_EVENTS = ["agent/inbox/inserted", "agent/inbox/claimed", "agent/inbox/discarded"];
+function readAgents(ctx) {
+  try {
+    const list = methodOf(readService(ctx, "agents"), "list")?.();
+    return Array.isArray(list) ? list : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function activityOf(agent, probes) {
+  try {
+    const row = asRecord(agent);
+    const status = row?.["status"];
+    if (status === "running") return "busy";
+    if (row === void 0 || status !== "idle") return "unavailable";
+    const probe = probes?.get(row);
+    if (probe !== void 0) return probe.failed === true ? "unavailable" : "busy";
+    const inbox = row["inbox"];
+    if (inbox === void 0) return "idle";
+    const turns = asRecord(inbox)?.["nextTurn"];
+    if (!Array.isArray(turns)) return "unavailable";
+    return turns.length === 0 ? "idle" : "busy";
+  } catch {
+    return "unavailable";
+  }
+}
+function detachCall(callback) {
+  try {
+    void Promise.resolve(callback()).catch(() => {
+    });
+  } catch {
+  }
+}
+function followIdle(whenIdle, probe) {
+  const fulfilled = () => {
+    probe.finish?.(true);
+  };
+  const rejected = () => {
+    probe.finish?.(false);
+  };
+  try {
+    void Promise.resolve(whenIdle()).then(fulfilled, rejected);
+  } catch {
+    queueMicrotask(rejected);
+  }
+}
+function forgetProbe(binding, agent) {
+  const probe = binding.probes.get(agent);
+  if (probe === void 0) return;
+  probe.finish = void 0;
+  binding.probes.delete(agent);
+}
+function createUpgradeActivity(ctx) {
+  let binding;
+  let generation = 0;
+  let offInject;
+  const listeners = /* @__PURE__ */ new Set();
+  const notify = () => {
+    for (const entry of [...listeners]) {
+      if (listeners.has(entry)) detachCall(entry.callback);
+    }
+  };
+  const retire = (current) => {
+    if (binding !== current) return;
+    binding = void 0;
+    for (const agent of current.probes.keys()) forgetProbe(current, agent);
+    for (const off of current.off.splice(0)) detachCall(off);
+  };
+  const bind = (scope, owner) => {
+    if (generation !== owner || listeners.size === 0) return void 0;
+    if (binding !== void 0) retire(binding);
+    const current = { scope, probes: /* @__PURE__ */ new Map(), off: [], coreReady: false, notificationQueued: false };
+    binding = current;
+    const notifyLater = () => {
+      if (binding !== current || current.notificationQueued) return;
+      current.notificationQueued = true;
+      queueMicrotask(() => {
+        current.notificationQueued = false;
+        if (binding === current) notify();
+      });
+    };
+    const observed = /* @__PURE__ */ new WeakSet();
+    const observeIdle = (value, discovered = false) => {
+      const agent = asRecord(value);
+      if (agent === void 0 || current.probes.has(agent) || discovered && observed.has(agent)) return;
+      try {
+        if (agent["status"] !== "idle") return;
+        observed.add(agent);
+        const whenIdle = methodOf(agent, "whenIdle");
+        if (whenIdle === void 0) return;
+        const probe = { finish: (idle) => {
+          if (idle) forgetProbe(current, agent);
+          else {
+            probe.failed = true;
+            probe.finish = void 0;
+          }
+          notifyLater();
+        } };
+        current.probes.set(agent, probe);
+        followIdle(whenIdle, probe);
+      } catch {
+        current.probes.set(agent, { failed: true });
+        notifyLater();
+      }
+    };
+    current.discover = (agent) => observeIdle(agent, true);
+    const eventHost = typeof scope.on === "function" ? scope : ctx;
+    const subscribe = (event) => {
+      try {
+        const off = eventHost.on?.(event, (payload) => {
+          if (binding !== current) return;
+          try {
+            const eventPayload = asRecord(payload);
+            const agent = asRecord(eventPayload?.["agent"]);
+            if (agent !== void 0 && (event === "agent/disposed" || event === "agent/status" && eventPayload?.["status"] === "running" && current.probes.get(agent)?.failed === true)) {
+              forgetProbe(current, agent);
+            }
+            if (event === "agent/created" || event === "agent/inbox/inserted" || event === "agent/status" && eventPayload?.["status"] === "idle") observeIdle(agent);
+          } catch {
+          } finally {
+            notify();
+          }
+        }, { global: true, ...event === "agent/created" ? { prepend: true } : {} });
+        if (typeof off !== "function") return false;
+        current.off.push(off);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    current.coreReady = CORE_EVENTS.every(subscribe);
+    if (current.coreReady) {
+      for (const event of INBOX_EVENTS) subscribe(event);
+      for (const agent of readAgents(scope) ?? []) observeIdle(agent);
+    } else {
+      for (const off of current.off.splice(0)) detachCall(off);
+    }
+    notifyLater();
+    return () => {
+      if (binding !== current) return;
+      retire(current);
+      notify();
+    };
+  };
+  return {
+    status() {
+      const current = binding;
+      if (listeners.size > 0 && current?.coreReady !== true) return "unavailable";
+      const agents = readAgents(current?.scope ?? ctx);
+      if (agents === void 0) return "unavailable";
+      try {
+        let incomplete = false;
+        for (const agent of agents) {
+          current?.discover?.(agent);
+          const state = activityOf(agent, current?.probes);
+          if (state === "busy") return state;
+          if (state === "unavailable") incomplete = true;
+        }
+        return incomplete || binding !== current ? "unavailable" : "idle";
+      } catch {
+        return "unavailable";
+      }
+    },
+    watch(callback) {
+      const listener = { callback };
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        const owner = ++generation;
+        if (typeof ctx.inject === "function") {
+          try {
+            const injection = ctx.inject(["agents"], (scope) => bind(scope, owner));
+            offInject = typeof injection === "function" ? () => injection() : methodOf(injection, "dispose");
+          } catch {
+            bind(ctx, owner);
+          }
+        } else bind(ctx, owner);
+      }
+      return () => {
+        if (!listeners.delete(listener) || listeners.size !== 0) return;
+        generation += 1;
+        if (binding !== void 0) retire(binding);
+        const dispose = offInject;
+        offInject = void 0;
+        if (dispose !== void 0) detachCall(dispose);
+      };
     }
   };
 }
@@ -43353,7 +43829,7 @@ function createEventCapture(options) {
   let off;
   const fallbackIdentity = options.resolveIdentity === void 0 ? projectIdentityResolver() : void 0;
   const resolveIdentity = options.resolveIdentity ?? ((cwd, sessionId) => fallbackIdentity?.resolve(cwd, sessionId) ?? Promise.resolve(void 0));
-  const listener = (session, event) => {
+  const observe = (session, event) => {
     if (disposed) return;
     events += 1;
     const sessionId = sessionIdOf(session);
@@ -43425,6 +43901,14 @@ function createEventCapture(options) {
       options.logger?.warn("事件原文落盘失败", error62 instanceof Error ? error62.message : String(error62));
     }));
     return observed;
+  };
+  const listener = (session, event) => {
+    if (disposed) return;
+    const ready = options.ready?.() ?? true;
+    if (ready === true) return observe(session, event);
+    if (ready === false || pending.size >= 64) return;
+    void track(ready.then((allowed) => allowed ? observe(session, event) : void 0).catch(() => {
+    }));
   };
   try {
     if (typeof options.ctx?.on === "function") {
@@ -46944,6 +47428,7 @@ function createHostHooks(deps) {
     store,
     logger,
     onEvent: observeEvent,
+    ready: deps.memoryReady,
     resolveIdentity: deps.resolveIdentity,
     ...deps.queue !== void 0 ? { queue: deps.queue } : {}
   });
@@ -46989,11 +47474,12 @@ function createHostHooks(deps) {
   };
   const preExecuteTool = async (exec, next) => {
     const decision = typeof next === "function" ? await next() : { kind: "allow" };
-    if (asRecord(decision)?.["kind"] === "allow") prefetchToolRecall(exec, sessionFromExec(exec)?.sessionId);
+    if (asRecord(decision)?.["kind"] === "allow" && deps.memoryReady() === true) prefetchToolRecall(exec, sessionFromExec(exec)?.sessionId);
     return decision;
   };
   const postExecuteTool = async (exec, result, next) => {
     const decision = typeof next === "function" ? await next() : { kind: "accept" };
+    if (!await deps.memoryReady()) return decision;
     const decisionRecord = asRecord(decision);
     if (decisionRecord === void 0) return decision;
     try {
@@ -47256,7 +47742,7 @@ function createHostHooks(deps) {
   const preStep = async (payload, next) => {
     let prepared;
     try {
-      prepared = await prepareT1Injection(payload);
+      if (await deps.memoryReady()) prepared = await prepareT1Injection(payload);
     } catch (error62) {
       logger.warn("pre-step 注入失败", messageOf8(error62));
     }
@@ -48073,20 +48559,23 @@ async function createStatusTool(deps) {
   if (schema.state !== "ready" && (initialized || upgrade.state === "applied")) {
     schema = await deps.databaseStatus();
   }
+  const runtimePermissions = deps.runtimePermissions();
   const schemaLines = [
     `databaseSchema=${schema.state}`,
+    `databaseRuntimePermissions=${runtimePermissions}`,
     ...schema.pending.length === 0 ? [] : [`databasePendingMigrations=${schema.pending.join(",")}`],
     ...schema.reason === void 0 ? [] : [`databaseSchemaReason=${oneLine2(schema.reason)}`],
     `autoUpgrade=${upgrade.state}`,
     ...upgrade.reason === void 0 ? [] : [`autoUpgradeReason=${oneLine2(upgrade.reason)}`]
   ];
-  if (schema.state !== "ready") {
-    const dbReason = schema.state === "unavailable" ? "db-down" : `database-schema-${schema.state}`;
+  if (schema.state !== "ready" || runtimePermissions !== "ready") {
+    const dbReason = schema.state === "unavailable" ? "db-down" : schema.state === "ready" ? "database-runtime-permissions" : `database-schema-${schema.state}`;
+    const reason = schema.state === "ready" ? startup.error ?? "正在复核运行角色权限" : schema.state === "pending" ? upgrade.reason ?? databaseReadinessMessage(schema) : databaseReadinessMessage(schema);
     return ok([
       `db=${schema.state === "unavailable" ? "down" : "ok"}`,
       ...schemaLines,
       "startup=degraded",
-      `reason=${databaseReadinessMessage(schema)}`,
+      `reason=${reason}`,
       "projection=unknown",
       `projectionReason=${dbReason}`,
       "checkpoint=unknown",
@@ -48367,6 +48856,7 @@ function createToolRuntime(deps) {
     }
   };
   return {
+    requireReady,
     context: deps.resolveContext,
     async remember(input2, context) {
       const unavailable = await requireReady();
@@ -50437,7 +50927,7 @@ async function queueLegacySelection(db, source, review, current) {
 }
 
 // packages/v7/src/version.ts
-var OMB_VERSION = "7.10.2";
+var OMB_VERSION = "7.10.3";
 
 // plugin/v7/web-transfer.ts
 function singleHeader(headers, name) {
@@ -50657,7 +51147,17 @@ function createTransferRoutes(ctx, options) {
           }
           const { state, pending: pending2, reason } = await databaseStatus();
           if (closed) return fail2(res, 503, "closing", "数据库结构检查正在关闭");
-          sendJson(res, 200, { ok: true, version: OMB_VERSION, state, pending: pending2, ...reason === void 0 ? {} : { reason } });
+          const upgrade = options.upgradeStatus?.().state;
+          const permissions = options.runtimePermissions?.();
+          sendJson(res, 200, {
+            ok: true,
+            version: OMB_VERSION,
+            state,
+            pending: pending2,
+            ...upgrade === void 0 ? {} : { upgrade },
+            ...permissions === void 0 ? {} : { permissions },
+            ...reason === void 0 ? {} : { reason }
+          });
         }, "database-status")
       }));
     }
@@ -51167,10 +51667,15 @@ function applyRuntime(ctx, parsed) {
     // 日历日时区是显式配置：缺省取宿主时区（组合根解析一次），检索模块自己不读本地时区。
     config: retrievalConfig
   });
+  const startupRef = {};
   const checkpointJournal = {
-    load: (sessionId) => store.loadCheckpointSession(sessionId),
-    save: (sessionId, state, events) => store.saveCheckpointSession(sessionId, state, events),
-    clear: (sessionId) => store.clearCheckpointSession(sessionId)
+    load: async (sessionId) => startupRef.current?.isReady ? store.loadCheckpointSession(sessionId) : void 0,
+    save: async (sessionId, state, events) => {
+      if (startupRef.current?.isReady) await store.saveCheckpointSession(sessionId, state, events);
+    },
+    clear: async (sessionId) => {
+      if (startupRef.current?.isReady) await store.clearCheckpointSession(sessionId);
+    }
   };
   const session = createT1Session({ store, logger, checkpointJournal });
   const recallService = new RecallService(
@@ -51185,7 +51690,6 @@ function applyRuntime(ctx, parsed) {
   );
   const maintenance = new PostgresMaintenance(store.db);
   const timerStore = new PostgresTimerStore(store.db);
-  const startupRef = {};
   const startupError = () => startupRef.current?.error;
   const consolidation = createConsolidationRuntime({
     store,
@@ -51230,7 +51734,7 @@ function applyRuntime(ctx, parsed) {
     db: store.db,
     logger,
     enabled: config2.jobs,
-    ready: async () => await startupRef.current?.ensureReady() === true
+    ready: async () => startupRef.current?.isReady === true && !startupRef.current.isClosed
   });
   const boot = createBoot({
     config: config2,
@@ -51239,6 +51743,7 @@ function applyRuntime(ctx, parsed) {
     lifecycle: managedDb,
     store,
     databaseStatus,
+    upgradeActivity: createUpgradeActivity(ctx),
     embedder,
     queue,
     maintenance,
@@ -51264,6 +51769,7 @@ function applyRuntime(ctx, parsed) {
     startup: boot.startup,
     databaseStatus,
     upgradeStatus: boot.upgradeStatus,
+    runtimePermissions: boot.runtimePermissions,
     migrationStatus: migration.status,
     managedDb,
     projectionStatusLines: () => projection.statusLines(),
@@ -51315,6 +51821,7 @@ function applyRuntime(ctx, parsed) {
     promptSink,
     checkpointSink,
     session,
+    memoryReady: boot.memoryReady,
     boards: () => projection.residentBoardsOptions(),
     resolveContext: identities.resolveContext,
     resolveIdentity: identities.resolveIdentity
@@ -51346,8 +51853,10 @@ function applyRuntime(ctx, parsed) {
     routeHandle = createTransferRoutes(scope, {
       db: store.db,
       logger,
-      ready: () => boot.startup.ensureReady(),
+      ready: async () => await boot.requireReady() === void 0,
       databaseStatus,
+      upgradeStatus: boot.upgradeStatus,
+      runtimePermissions: boot.runtimePermissions,
       targets: migration.targets,
       targetsSignature: migration.targetsSignature,
       requestAssignment: migration.request,

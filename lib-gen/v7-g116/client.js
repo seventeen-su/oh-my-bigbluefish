@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.10.2 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
+/*! oh-my-bigbluefish v7.10.3 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
 "use strict";
 (() => {
   // plugin/v7/client/copy.ts
@@ -8,7 +8,14 @@
     refreshDatabase: "刷新数据库状态",
     databaseChecking: "正在检查数据库结构…",
     databaseReady: "上次检查：数据库结构已就绪。",
-    databasePending: "有待应用的数据库迁移。请按 OMB 安装说明备份数据库，由管理员完成迁移，再刷新状态。",
+    databasePending: "有待应用的数据库迁移，请查看 OMB 状态了解进度。",
+    databaseWaitingAgents: "有 Agent 正在运行或即将运行。它们会继续工作，OMB 会在宿主空闲后自动升级数据库。",
+    databaseWaitingHost: "暂不能确认 Agent 全部空闲，OMB 尚未执行升级。",
+    databaseUpgradeRetrying: "数据库暂时忙，OMB 会在空闲时自动重试。",
+    databaseUpgradeRunning: "OMB 正在后台升级数据库，完成并通过校验后将恢复记忆服务。",
+    databaseUpgradeFailed: "OMB 未能自动完成数据库升级，请查看 OMB 状态中的原因。",
+    databaseUpgradeNotConfigured: "宿主缺少独立的迁移连接，OMB 无法自动升级此数据库。",
+    databasePermissionsMissing: "数据库结构已就绪，但运行角色缺少必要的读写权限。",
     databasePendingFiles: "待应用的迁移",
     databaseConflict: "数据库结构或迁移记录与此版本不一致。请联系管理员核对目标数据库、权限和 OMB 版本。",
     databaseUnavailable: "宿主无法检查数据库结构。请检查数据库配置、连接和权限。",
@@ -131,7 +138,14 @@
     refreshDatabase: "Refresh database status",
     databaseChecking: "Checking database schema…",
     databaseReady: "Last check: the database schema was ready.",
-    databasePending: "Database migrations are pending. Follow the OMB installation instructions to back up the database and have an administrator apply the migrations, then refresh.",
+    databasePending: "Database migrations are pending. See OMB status for progress.",
+    databaseWaitingAgents: "Agents are running or about to run. They can keep working; OMB will upgrade the database when the host is idle.",
+    databaseWaitingHost: "OMB could not verify that all Agents were idle, so it has not started the upgrade.",
+    databaseUpgradeRetrying: "The database is temporarily busy. OMB will retry while the host is idle.",
+    databaseUpgradeRunning: "OMB is upgrading the database in the background. Memory service will resume after verification.",
+    databaseUpgradeFailed: "OMB could not complete the automatic upgrade. See OMB status for the reason.",
+    databaseUpgradeNotConfigured: "This host has no separate migration connection, so OMB cannot upgrade this database automatically.",
+    databasePermissionsMissing: "The database schema is ready, but the runtime role lacks required access.",
     databasePendingFiles: "Pending migrations",
     databaseConflict: "The database schema or migration history does not match this version. Ask an administrator to verify the database, permissions, and OMB version.",
     databaseUnavailable: "The host could not check the database schema. Check the database settings, connection, and permissions.",
@@ -257,7 +271,7 @@
   }
 
   // packages/v7/src/version.ts
-  var OMB_VERSION = "7.10.2";
+  var OMB_VERSION = "7.10.3";
 
   // plugin/v7/client/database-status.ts
   async function readDatabaseStatus(signal, fetcher = fetch) {
@@ -275,11 +289,18 @@
       }
       const body = await response.json();
       if (typeof body !== "object" || body === null || Array.isArray(body)) return { kind: "unknown" };
-      const { ok, version, state, pending } = body;
+      const { ok, version, state, pending, upgrade, permissions } = body;
       if (ok !== true || typeof version !== "string") return { kind: "unknown" };
       if (version !== OMB_VERSION) return { kind: "version-mismatch" };
       if (state !== "ready" && state !== "pending" && state !== "conflict" && state !== "unavailable" || !Array.isArray(pending) || !pending.every((name) => typeof name === "string" && /^\d{3,}_[a-z0-9_]+\.sql$/u.test(name)) || state === "ready" && pending.length !== 0 || state === "pending" && pending.length === 0) return { kind: "unknown" };
-      return { kind: "verified", state, pending };
+      const knownUpgrade = upgrade === "waiting-agents" || upgrade === "waiting-host" || upgrade === "retrying" || upgrade === "running" || upgrade === "failed" || upgrade === "not-configured" ? upgrade : void 0;
+      return {
+        kind: "verified",
+        state,
+        pending,
+        ...knownUpgrade === void 0 ? {} : { upgrade: knownUpgrade },
+        ...permissions === "missing" ? { missingPermissions: true } : {}
+      };
     } catch {
       return { kind: "unknown" };
     }
@@ -330,9 +351,18 @@
     if (check.kind === "version-mismatch") return { label: "databaseVersionMismatch", tone: "wait" };
     switch (check.state) {
       case "ready":
-        return { label: "databaseReady", tone: "good" };
-      case "pending":
-        return { label: "databasePending", tone: "wait" };
+        return check.missingPermissions ? { label: "databasePermissionsMissing", tone: "error" } : { label: "databaseReady", tone: "good" };
+      case "pending": {
+        const labels = {
+          "waiting-agents": "databaseWaitingAgents",
+          "waiting-host": "databaseWaitingHost",
+          retrying: "databaseUpgradeRetrying",
+          running: "databaseUpgradeRunning",
+          failed: "databaseUpgradeFailed",
+          "not-configured": "databaseUpgradeNotConfigured"
+        };
+        return { label: check.upgrade === void 0 ? "databasePending" : labels[check.upgrade], tone: "wait" };
+      }
       case "conflict":
         return { label: "databaseConflict", tone: "error" };
       case "unavailable":
