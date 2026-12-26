@@ -195,6 +195,7 @@ async function main() {
   copyIfExists(join(ROOT, 'docs'), join(TARGET, 'docs'))
   copyIfExists(join(ROOT, 'scripts', 'v7-db-security-check.mjs'), join(TARGET, 'scripts', 'v7-db-security-check.mjs'))
   copyIfExists(join(ROOT, 'scripts', 'v7-db-setup.mjs'), join(TARGET, 'scripts', 'v7-db-setup.mjs'))
+  copyIfExists(join(ROOT, 'scripts', 'v7-schema.mjs'), join(TARGET, 'scripts', 'v7-schema.mjs'))
   copyIfExists(join(ROOT, 'scripts', 'v7-install.mjs'), join(TARGET, 'scripts', 'v7-install.mjs'))
   copyIfExists(join(ROOT, 'LICENSE'), join(TARGET, 'LICENSE'))
   copyIfExists(join(ROOT, 'COPYRIGHT'), join(TARGET, 'COPYRIGHT'))
