@@ -33,7 +33,7 @@ $env:OMB_DATABASE_URL = "postgres://omb_runtime:<password>@db.example.com:5432/o
 3. `listen_addresses` 只绑 loopback 或具体网卡，不要绑 `*` 后只依赖 `pg_hba.conf`。
 4. `pg_hba.conf` 按主机、数据库、角色收紧认证；远程连接强制 TLS，并校验证书（`sslmode=verify-full`）。
 5. `managePostgres` 只指向专用 `postgresDataDir`；`adoptExisting` 只接管带本插件 `omb-managed.marker` 的实例，外部共享实例在插件关闭时不会被停掉。`autoMigrate` 默认关闭，只有明确信任的开发库才开启。
-6. 首次初始化不要依赖启动时自动迁移；`autoMigrate` 默认关闭。用迁移角色执行一次安装器（DSH/插件市场安装时由 `postinstall` 自动调用）：
+6. 市场安装、更新及启用不是数据库操作授权。首次初始化用迁移角色显式执行安装器，不依赖安装脚本或插件启动：
 
 ```powershell
 $env:OMB_INSTALL_DATABASE_URL = "postgres://omb_migrator:<password>@db.example.com:5432/omb"
@@ -42,7 +42,7 @@ $env:OMB_RUNTIME_ROLE = "omb_runtime"
 node node_modules/oh-my-bigbluefish/scripts/v7-install.mjs
 ```
 
-`v7:db:setup` / `v7-install.mjs` 不内置 `postgres` 超管默认，也不会打印含口令的连接串；缺管理连接时只报明确错误。运行态再单独把 `databaseUrl` 指向 `omb_runtime`。
+`v7:db:setup` / `v7-install.mjs` 不内置 `postgres` 超管默认，也不会打印含口令的连接串。首次初始化和后续迁移由 `OMB_INSTALL_DATABASE_URL` 指定的角色执行；只有建库或安装扩展时才需要独立的 `OMB_ADMIN_DATABASE_URL`。`OMB_RUNTIME_ROLE` 在显式初始化或迁移时授予 `omb` schema 的必要使用、表 DML 和序列/函数权限，并为该迁移角色未来创建的对象设置默认权限。运行态把 `databaseUrl` 指向 `omb_runtime`，不得让它拥有迁移权限。
 7. 定期做只读检查（源码仓库或包内脚本）：
 
 ```powershell
@@ -51,7 +51,9 @@ node node_modules/oh-my-bigbluefish/scripts/v7-db-security-check.mjs --url-env O
 
 `--url-env` 从环境变量读取，避免口令进入 shell 历史和进程参数；脚本默认拒绝非 loopback 目标，远程检查要显式 `--allow-remote`。
 
-升级既有库时，先备份；用有权读取迁移账本的角色执行 `node scripts/v7-db-setup.mjs --check`。返回 `0` 表示迁移已就绪，`2` 表示仍有待处理项，其他退出码表示检测错误。再由迁移角色不带 `--check` 执行，脚本校验已发布迁移并在一个事务内应用缺失项。若迁移与运行角色独立，通过 `OMB_RUNTIME_ROLE` 补齐新增对象的读写权限。没有显式迁移连接时安装器不执行升级；运行阶段发现缺少至 `031` 的必要对象会提示升级，不使用运行连接自动执行 DDL。
+升级前先备份并安排维护窗口。插件详情的「数据库结构」和 `omb_status` 用实际运行连接读取迁移账本与关键对象；市场的包更新回执不是数据库就绪回执。`node scripts/v7-db-setup.mjs --check` 只读，`0` 表示结构就绪，`2` 表示确认有待应用迁移，`1` 表示连接、权限、配置或结构/历史冲突。实际连接至少要能读 `omb.schema_migrations`。禁止通过改账本或关闭校验把冲突变成就绪。显式升级时以迁移角色不带 `--check` 执行，事务内核验和应用，必要时用 `OMB_RUNTIME_ROLE` 补权限。
+
+希望后续市场启用或热更新自动迁移时，可在维护窗口为 DSH 宿主提供 `OMB_INSTALL_DATABASE_URL`，并将插件配置设为 `autoUpgrade: true`，或设置 `OMB_AUTO_UPGRADE=1`。这是一项带 DDL 权限的明确授权，默认关闭；不要把凭据填到网页或写进仓库。需要已有 OMB 库、已发布的完整迁移前缀、独立迁移角色、运行角色默认权限已配置，以及对两个连接确为同库的服务端验证。该模式不建库、不补扩展、不授予权限、每次加载最多尝试一次；失败后诊断只读，不回退到运行连接。市场回装旧包不会回滚已经提交的数据库迁移。关闭授权和移除迁移凭据后，结构检查及常规运行不受影响。
 
 `030`、`031` 只为真实投递窗口、关系历史及当前检索顺序建索引，不修改旧数据。建索引会阻塞相关表写入，升级需安排维护窗口并预留磁盘。检索按现有 SELECT 权限读取 `pg_stats`，不需额外统计授权。每个存储实例最多暂存 512 个高频词的散列和频率提示、有效期 30 秒，不存查询与命中；散列不视作敏感词的匿名化，不记录日志。统计缺失时使用通用查询。
 

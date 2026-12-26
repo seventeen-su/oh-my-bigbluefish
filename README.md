@@ -78,19 +78,13 @@ T1 从合格候选中选至多三条互补证据，减少同一内容的多种�
 
 宿主版本范围由 `engines.dsh` 声明为 `>=0.2.2-rc.2 <=0.3.1`；适配目标为 DSH `0.3.0-rc.5`。
 
-1. 打开 DSH 的插件管理。
-2. 粘贴仓库地址 `https://github.com/seventeen-su/oh-my-bigbluefish`。
-3. 安装并启用插件；安装时允许执行安装脚本，安装器会自动初始化数据库，完成后重启 DSH。
+1. 在 DSH「插件」的市场找到 OMB，也可安装仓库 `https://github.com/seventeen-su/oh-my-bigbluefish`。
+2. 首次安装按[数据库连接](docs/SECURITY.md#数据库连接)用迁移角色初始化数据库，并配置运行连接 `databaseUrl` 或 `OMB_DATABASE_URL`；已有就绪数据库不需要初始化。
+3. 启用 OMB，打开插件详情查看「数据库结构」。市场显示的安装或更新成功只代表插件包操作完成；数据库就绪才可使用记忆功能。没有 Web 的宿主用 `omb_status` 检查。
 
-安装包包含运行产物、数据库迁移和嵌入模型，不需要构建步骤、下载脚本或手动复制文件。**没有内置数据库连接**：运行态必须显式设置 `databaseUrl` 或 `OMB_DATABASE_URL`，否则插件会明确报配置错误而不是静默连接 `omb:omb`。首次安装由安装器调用 `scripts/v7-install.mjs` 做一次性初始化，使用三组显式变量：
+安装包自带构建产物、数据库迁移和嵌入模型。OMB 不用安装钩子迁移数据库，不要求为 OMB 授权安装脚本；依赖的构建审批仍由 DSH 管理。**没有内置数据库连接**，缺失或无效配置会被明确拒绝。已有库按下方[维护](#维护)升级，可显式授权同库自动迁移；整个流程不使用运行连接执行迁移 DDL。
 
-- `OMB_INSTALL_DATABASE_URL`：迁移角色连接，负责建 schema 和迁移；安装器只认这个变量，不会拿运行态 `OMB_DATABASE_URL` 自动执行 DDL。
-- `OMB_ADMIN_DATABASE_URL`：目标库不存在或缺少 `vector`/`pg_trgm` 时使用的独立管理连接。
-- `OMB_RUNTIME_ROLE`：可选；设置后安装器为该运行角色补齐 `omb` 表的 DML/序列权限。
-
-如果宿主禁止执行安装脚本，或环境里没有管理连接，安装仍会完成，但不会建库/迁移；此时按 [docs/SECURITY.md](docs/SECURITY.md#数据库连接) 用迁移角色执行一次 `scripts/v7-db-setup.mjs`。`autoMigrate` 默认关闭，只有明确信任的开发库才设 `autoMigrate: true`。
-
-数据库要求：PostgreSQL 17（测试基线）以及 `vector`、`pg_trgm` 扩展。`pgvector >= 0.8` 时向量通道使用 `hnsw.iterative_scan`；0.6/0.7 会退化为 exact scan（结果完整但更慢），`omb_status` 会显示 `vectorMode=exact` 与原因；未安装时显示 `pgvector=missing` 并禁用向量通道。
+数据库要求 PostgreSQL 17 或更新版本，并安装 `vector`、`pg_trgm` 扩展。`pgvector >= 0.8` 时向量通道使用 `hnsw.iterative_scan`；0.6/0.7 退化为 exact scan，`omb_status` 会显示 `vectorMode=exact` 与原因。
 
 ## 配置
 
@@ -109,7 +103,8 @@ postgres://omb_runtime:<password>@127.0.0.1:5432/omb
 
 常用配置：
 
-- `autoMigrate`：启动时自动升级数据库结构，默认关闭；只对明确信任的开发库开启。
+- `autoUpgrade`：显式授权宿主用 `OMB_INSTALL_DATABASE_URL` 升级已存在的同一个 OMB 库，默认关闭；也可在 DSH 启动环境设 `OMB_AUTO_UPGRADE=1`。插件配置优先于环境变量。该路径不建库、不装扩展、不授予权限。
+- `autoMigrate`：旧的开发库初始化选项，默认关闭，只用于信任的开发库；启用 `autoUpgrade` 时不会回退到此选项。
 - `legacyPreferenceBoard`：继续维护 `preference_board` 兼容读模型，默认关闭；只有旧兼容读取器需要时开启。默认关闭可避免每次偏好写入的额外投影写放大。
 - `managePostgres`：让插件管理专用便携 PostgreSQL；只对专用 `postgresDataDir` 开启，不要指向共享/生产实例。`adoptExisting` 只接管带本插件 marker 的实例，外部实例关闭时不会被停掉。
 - `jobs`：启用后台巩固任务与空闲迁移分配。
@@ -153,7 +148,8 @@ DSH 会加载 4 篇技能说明：`omb-memory`、`omb-recall`、`omb-state`、`o
 - `checkpointForced=<reason> handled=<n> expired=<n>`：压缩、任务完成、子代理结算分别统计。
 - `checkpointTrend=24h ...`：当前窗口与前一窗口的总体转化率。
 - `pgvector=<版本>`、`vectorMode=<iterative|exact|disabled>`：向量能力与降级状态。
-- `migrationWaiting`、`migrationHostActivity`：等待实体计数与宿主活动状态。
+- `databaseSchema`、`databasePendingMigrations`、`autoUpgrade`：实际运行库的已就绪、待迁移、冲突或不可读取状态，以及显式自动迁移的结果。
+- `migrationWaiting`、`migrationHostActivity`：等待分配的实体计数与宿主活动状态，与数据库结构迁移无关。
 
 数据库备份（含记忆正文，按机密数据保存；`.dump` 已在 `.gitignore` 中）：
 
@@ -171,7 +167,9 @@ node node_modules/oh-my-bigbluefish/scripts/v7-db-security-check.mjs --url-env O
 
 `--url-env` 从环境变量读取口令，避免进入 shell 历史和进程参数；源码仓库里也可用 `node scripts/v7-db-security-check.mjs --url-env OMB_DATABASE_URL`。脚本只查系统目录，默认拒绝非 loopback 目标；远程检查需显式 `--allow-remote`，`--help` 可看检查项与退出码。
 
-升级前按 [数据库连接](docs/SECURITY.md#数据库连接) 备份并准备迁移角色；用 `v7-db-setup.mjs --check` 只读检测缺失的迁移，再运行不带 `--check` 的命令应用升级。安装器获得明确的 `OMB_INSTALL_DATABASE_URL` 时会自动执行同一套升级。迁移 `028` 新增等待区；`029` 新增目录关系视图和长文片段索引，不重写旧实体；`030` 和 `031` 只增建索引。首次启动在后台分批续建，`omb_status` 的 `fragmentPending` 是可见待处理条数；未续建时仍能按原索引查阅。升级不会重新激活旧归档。数据库运行角色默认不执行 DDL；升级完成后以运行角色启动 DSH。
+市场更新前按[数据库连接](docs/SECURITY.md#数据库连接)备份并安排维护窗口。数据库已就绪时不用做额外操作；有待应用迁移时，可由迁移角色显式运行 `v7-db-setup.mjs --check` 核对并执行升级，或预先为宿主授权 `autoUpgrade`。更新后刷新插件详情的「数据库结构」，或调用 `omb_status`；外部完成迁移后，下一次实际调用会重新检查并恢复服务，一般不必重启。冲突与连接错误需先核对，不能按普通待迁移处理。
+
+迁移 `028` 增加等待区；`029` 增加目录关系视图和长文片段索引，不重写旧实体；`030` 和 `031` 只增建索引。启动后在后台分批续建，`omb_status` 的 `fragmentPending` 显示可见待处理条数；未续建时仍能按原索引查阅。升级不会重新激活旧归档。
 
 ## 文档
 

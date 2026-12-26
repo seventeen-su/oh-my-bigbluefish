@@ -1,5 +1,5 @@
 /**
- * 插件页“导出/导入”的宿主路由。
+ * 插件页的只读数据库结构检查与导出/导入路由。
  *
  * 为什么用同源 HTTP 而不是 Remote 命名空间：导入/导出是显式的用户动作，需要浏览器
  * 下载文件、上传文件与本地备份路径；DSH 的 webServer 已负责认证/同源/CSRF 边界。
@@ -25,9 +25,12 @@ import {
 import { assertLegacySelection, previewLegacyPage, queueLegacySelection, upgradedFromLegacy } from '../../packages/v7/src/transfer/legacy-review.js'
 import { listWaitingProjects, setWaitingDestination } from '../../packages/v7/src/transfer/waiting.js'
 import { MAX_PORTABLE_SNAPSHOT_BYTES, type ImportOptions, type PortableSnapshot, type TargetProject } from '../../packages/v7/src/transfer/types.js'
+import { OMB_VERSION } from '../../packages/v7/src/version.js'
+import type { DatabaseStatus } from './database-state.js'
 import { transferRouteDenial } from './web-transfer.js'
 
 const PREFIX = '/omb/transfer'
+const DATABASE_PATH = `${PREFIX}/database`
 const EXPORT_PATH = `${PREFIX}/export`
 const IMPORT_PATH = `${PREFIX}/import`
 const WAITING_PATH = `${PREFIX}/waiting`
@@ -169,6 +172,7 @@ export function createTransferRoutes(
     db: PostgresDb
     logger: Logger
     ready?: () => Promise<boolean>
+    databaseStatus?: () => Promise<DatabaseStatus>
     targets?: () => Promise<readonly TargetProject[]>
     targetsSignature?: () => string
     requestAssignment?: () => void
@@ -182,32 +186,46 @@ export function createTransferRoutes(
 
   let closed = false
   const pending = new Set<Promise<void>>()
+  const statusPending = new Set<Promise<void>>()
   const unregister = (): void => {
     closed = true
     for (const dispose of disposers.splice(0)) {
       try { dispose() } catch { /* 单条路由注销失败不能妨碍其他路由释放。 */ }
     }
   }
-  const guard = (handler: (req: RouteRequest, res: RouteResponse) => Promise<void>) => async (req: RouteRequest, res: RouteResponse, peer?: unknown): Promise<void> => {
+  const guard = (
+    handler: (req: RouteRequest, res: RouteResponse) => Promise<void>,
+    kind: 'transfer' | 'database-status' = 'transfer',
+  ) => async (req: RouteRequest, res: RouteResponse, peer?: unknown): Promise<void> => {
     const denial = transferRouteDenial(ctx, raw, req, peer)
     if (denial !== undefined) {
       fail(res, denial.status, denial.code, denial.message)
       return
     }
-    // 一次只接收一份快照，避免多个浏览器同时分配快照、预览和全库备份。
-    if (closed || pending.size > 0) {
+    // 状态探测与快照操作各自限流，打开详情页不会占用导出/导入的配额。
+    const operations = kind === 'database-status' ? statusPending : pending
+    if (closed || operations.size > 0) {
       req.resume?.()
-      return fail(res, closed ? 503 : 429, 'transfer-busy', '迁移服务忙，请稍后再试')
+      return kind === 'database-status'
+        ? fail(res, closed ? 503 : 429, 'database-status-unavailable', '暂无法检查数据库结构')
+        : fail(res, closed ? 503 : 429, 'transfer-busy', '迁移服务忙，请稍后再试')
     }
     const operation = Promise.resolve().then(async () => {
       try {
-        if (options.ready !== undefined && !await options.ready()) {
+        if (kind === 'transfer' && options.ready !== undefined && !await options.ready()) {
           fail(res, 503, 'database-not-ready', 'OMB 数据库尚未就绪；请查看 omb_status')
           return
         }
         if (closed) return fail(res, 503, 'closing', '迁移服务正在关闭')
         await handler(req, res)
       } catch (error) {
+        if (kind === 'database-status') {
+          // Unexpected errors can include connection metadata; neither the client nor the log receives it.
+          options.logger.warn('数据库结构检查失败')
+          if (!res.headersSent) fail(res, 503, 'database-status-unavailable', '无法检查数据库结构')
+          else res.destroy?.()
+          return
+        }
         const code = error instanceof TransferError ? error.code : 'internal'
         const message = error instanceof Error ? error.message : String(error)
         options.logger.warn('导出/导入失败', { code, message })
@@ -218,12 +236,28 @@ export function createTransferRoutes(
         }
       }
     })
-    pending.add(operation)
-    try { await operation } finally { pending.delete(operation) }
+    operations.add(operation)
+    try { await operation } finally { operations.delete(operation) }
   }
 
   const disposers: Array<() => void> = []
   try {
+    const databaseStatus = options.databaseStatus
+    if (databaseStatus !== undefined) {
+      disposers.push(server.register({
+        kind: 'exact', path: DATABASE_PATH, auth: 'required',
+        handler: guard(async (req, res) => {
+          if (req.method !== 'GET') {
+            res.setHeader('allow', 'GET')
+            req.resume?.()
+            return fail(res, 405, 'method-not-allowed', '数据库结构检查只接受 GET')
+          }
+          const { state, pending, reason } = await databaseStatus()
+          if (closed) return fail(res, 503, 'closing', '数据库结构检查正在关闭')
+          sendJson(res, 200, { ok: true, version: OMB_VERSION, state, pending, ...(reason === undefined ? {} : { reason }) })
+        }, 'database-status'),
+      }))
+    }
     disposers.push(server.register({
       kind: 'exact',
       path: EXPORT_PATH,
@@ -380,6 +414,6 @@ export function createTransferRoutes(
   return {
     available: true,
     dispose: unregister,
-    drain: async () => { await Promise.allSettled(pending) },
+    drain: async () => { await Promise.allSettled([...pending, ...statusPending]) },
   }
 }

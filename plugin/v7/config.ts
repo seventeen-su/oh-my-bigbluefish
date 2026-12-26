@@ -25,6 +25,10 @@ export interface V7Config {
   readonly recallCooldownTurns: number
   readonly jobs: boolean
   readonly autoMigrate: boolean
+  /** 只升级已存在的 OMB 库，不建库，也不使用运行角色执行迁移。 */
+  readonly autoUpgrade?: boolean
+  /** 只从宿主环境读取，不作为浏览器或工具配置项。 */
+  readonly installDatabaseUrl?: string
   /**
    * 是否继续维护 `preference_board` 兼容读模型。生产默认 false：
    * 画像/偏好由 store 直读，继续投影只会产生写放大；只有旧兼容读取器才需要打开。
@@ -47,6 +51,8 @@ export interface V7Config {
 export interface ParsedV7Config {
   readonly config: V7Config
   readonly problems: readonly string[]
+  /** 无可用的运行连接时，宿主拒绝加载而不是构造默认连接池。 */
+  readonly databaseProblem?: string
 }
 
 /**
@@ -67,13 +73,19 @@ function databaseUrlProblem(connectionString: string): string | undefined {
   if (parsed.pathname.replace(/^\//, '').trim().length === 0) {
     return 'databaseUrl 缺少数据库名'
   }
-  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  const loopback = host === '127.0.0.1' || host === '::1' || host === 'localhost'
-  if (!loopback && parsed.username === 'omb' && parsed.password === 'omb') {
-    return '非 loopback 数据库禁止使用公开的 omb:omb 默认凭据'
-  }
-  if (!loopback && parsed.password.length === 0) {
-    return '非 loopback 数据库必须显式配置口令'
+  try {
+    const params = Object.fromEntries(parsed.searchParams)
+    const host = (params['host'] || decodeURIComponent(parsed.hostname)).replace(/^\[|\]$/g, '').toLowerCase()
+    const user = params['user'] || decodeURIComponent(parsed.username)
+    const password = params['password'] || decodeURIComponent(parsed.password)
+    if (host.trim().length === 0) return 'databaseUrl 缺少数据库地址'
+    decodeURI(parsed.pathname)
+    const local = host === '127.0.0.1' || host === '::1' || host === 'localhost' || host.startsWith('/')
+    if (!local && user === 'omb' && password === 'omb') {
+      return '非 loopback 数据库禁止使用公开的 omb:omb 默认凭据'
+    }
+  } catch {
+    return 'databaseUrl 含非法 URL 编码'
   }
   return undefined
 }
@@ -153,14 +165,17 @@ export function parseConfig(raw: unknown): ParsedV7Config {
     }
     return value
   }
-  const databaseUrl = stringValue('databaseUrl') ?? process.env.OMB_DATABASE_URL ?? ''
+  // 提供了显式设置但填错时，不悄悄切到环境变量中的另一个库。
+  const databaseUrl = (Object.hasOwn(record, 'databaseUrl')
+    ? stringValue('databaseUrl') ?? '' : process.env.OMB_DATABASE_URL ?? '').trim()
   const adminDatabaseUrl = stringValue('adminDatabaseUrl') ?? process.env.OMB_ADMIN_DATABASE_URL
-  if (databaseUrl.trim().length === 0) {
-    problems.push('databaseUrl 未配置：请设置 databaseUrl 或 OMB_DATABASE_URL；不再提供 omb:omb 默认连接')
-  } else {
-    const problem = databaseUrlProblem(databaseUrl)
-    if (problem !== undefined) problems.push(problem)
-  }
+  const databaseProblem = databaseUrl.length === 0
+    ? 'databaseUrl 未配置：请设置 databaseUrl 或 OMB_DATABASE_URL；不再提供默认连接'
+    : databaseUrlProblem(databaseUrl)
+  if (databaseProblem !== undefined) problems.push(databaseProblem)
+  const autoUpgrade = Object.hasOwn(record, 'autoUpgrade')
+    ? boolValue('autoUpgrade', false) : boolEnv('OMB_AUTO_UPGRADE', false)
+  const installDatabaseUrl = autoUpgrade ? process.env.OMB_INSTALL_DATABASE_URL?.trim() || undefined : undefined
   const embeddingModelDir = stringValue('embeddingModelDir') ?? process.env.OMB_EMBEDDING_MODEL
   const managePostgres = boolValue('managePostgres', false)
   const postgresBinDir = stringValue('postgresBinDir') ?? process.env.OMB_PG_BIN_DIR
@@ -180,6 +195,7 @@ export function parseConfig(raw: unknown): ParsedV7Config {
     config: {
       databaseUrl,
       ...(adminDatabaseUrl !== undefined ? { adminDatabaseUrl } : {}),
+      ...(installDatabaseUrl !== undefined ? { installDatabaseUrl } : {}),
       ...(embeddingModelDir !== undefined ? { embeddingModelDir } : {}),
       ...(postgresBinDir !== undefined ? { postgresBinDir } : {}),
       ...(postgresDataDir !== undefined ? { postgresDataDir } : {}),
@@ -195,6 +211,7 @@ export function parseConfig(raw: unknown): ParsedV7Config {
       // 公开安装默认不自动执行 DDL：先由管理角色跑 v7:db:setup，或在明确信任的
       // 开发库显式设 autoMigrate=true。误连到其它库时不会静默建 schema/表。
       autoMigrate: boolValue('autoMigrate', false),
+      autoUpgrade,
       legacyPreferenceBoard: boolValue(
         'legacyPreferenceBoard',
         boolEnv('OMB_LEGACY_PREFERENCE_BOARD', false),
@@ -208,5 +225,6 @@ export function parseConfig(raw: unknown): ParsedV7Config {
       urlMaxBytes: numberValue('urlMaxBytes', 256 * 1024, 1024, 4 * 1024 * 1024),
     },
     problems,
+    ...(databaseProblem === undefined ? {} : { databaseProblem }),
   }
 }

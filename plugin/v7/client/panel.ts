@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 
 import { translator, type Key, type Translate } from './copy.js'
+import { createDatabaseCheck, databaseCheckLabel } from './database-status.js'
 import { STYLE } from './styles.js'
 import { canConfirm, createTransferSession, destinationOf, isReviewed, type TransferSession } from './transfer-model.js'
 import type { Counts, Download, Mapping, Workspace } from './transport.js'
@@ -36,6 +37,33 @@ const COUNTS = [
 
 export function createPanel(React: ReactLike, fallback?: Translate) {
   const h = React.createElement
+
+  function DatabaseSection({ t }: { readonly t: Translate }): unknown {
+    const id = React.useId()
+    const [database] = React.useState(createDatabaseCheck)
+    const check = React.useSyncExternalStore(database.subscribe, database.getSnapshot)
+    React.useEffect(() => {
+      let mounted = true
+      // A same-turn cleanup (for example React's development effect replay) cancels the first read.
+      queueMicrotask(() => { if (mounted) void database.refresh() })
+      return () => { mounted = false; database.dispose() }
+    }, [database])
+
+    const { label, tone } = databaseCheckLabel(check)
+    const checking = check.kind === 'checking'
+    const names = check.kind === 'verified' && check.state === 'pending' ? check.pending : []
+    return h('section', { className: 'omb-card', 'aria-labelledby': id },
+      h('div', { className: 'omb-row' },
+        h('div', { className: 'omb-row__copy' }, h('h4', { id, className: 'omb-title' }, t('databaseTitle')),
+          h('p', { className: 'omb-note' }, t('databaseHint'))),
+        h('button', {
+          type: 'button', className: 'omb-btn omb-btn--sm', 'aria-disabled': checking || undefined, 'aria-busy': checking || undefined,
+          onClick: () => { if (database.getSnapshot().kind !== 'checking') void database.refresh() },
+        }, t('refreshDatabase'))),
+      h('p', { className: 'omb-feedback', role: 'status', 'aria-atomic': true, 'data-tone': tone }, t(label)),
+      names.length === 0 ? null : h('details', { className: 'omb-disclosure' }, h('summary', null, t('databasePendingFiles')),
+        h('ul', { className: 'omb-note' }, ...names.map(name => h('li', { key: name }, h('code', null, name))))))
+  }
 
   function Page(props: PanelProps): unknown {
     const t = translator(props.t ?? fallback)
@@ -314,6 +342,7 @@ export function createPanel(React: ReactLike, fallback?: Translate) {
     const recoveryWorkspace = recovery ? draft?.preview.targetProjects.find(target => target.workspaceId === recoveryId) : undefined
     return h('div', { ref: root, 'data-omb-ui': 'settings', 'data-omb-settings': '1' },
       h('style', null, STYLE),
+      h(DatabaseSection, { t }),
       h('section', { className: 'omb-card', 'aria-labelledby': `${id}-title` },
         h('h4', { id: `${id}-title`, className: 'omb-title' }, t('title')), h('p', { className: 'omb-note' }, t('scope')),
         operation('exportTitle', 'exportHint', button('downloadButton', () => { void session.download(saveDownload) }, { phase: 'download' })),

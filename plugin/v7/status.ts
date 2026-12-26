@@ -1,9 +1,8 @@
 /**
  * `omb_status` 的实现：每个读数都来自一次真实探测，不读缓存、不伪报健康。
  *
- * 先做一次真实连接探测（`select 1`），数据库恢复时立刻反映出来并触发被跳过的初始化；
- * 各段（投影/事件运行时/巩固/LISTEN/宿主面/任务健康）独立失败隔离，
- * 一处查询失败只把该段标 unknown + 原因。
+ * 先用运行角色只读核验迁移账本和必要对象，结构未就绪时不读业务表；
+ * 数据库恢复时触发被跳过的初始化。投影、LISTEN、宿主面与任务健康分别报告。
  */
 import type { PgBossQueue } from '../../packages/v7/src/adapters/pg-boss/index.js'
 import type { PostgresStore } from '../../packages/v7/src/adapters/postgres/store.js'
@@ -20,6 +19,8 @@ import { messageOf } from './messages.js'
 import { runtimeUnknownLines } from './event-runtime.js'
 import type { CheckpointStats } from '../../packages/v7/src/ports/checkpoints.js'
 import { waitingCount } from '../../packages/v7/src/transfer/waiting.js'
+import { databaseReadinessMessage, type DatabaseStatus } from './database-state.js'
+import type { UpgradeStatus } from './boot.js'
 
 export interface StatusDeps {
   readonly config: V7Config
@@ -28,6 +29,8 @@ export interface StatusDeps {
   readonly embedder: OnnxEmbedder
   readonly queue: PgBossQueue
   readonly startup: LazyInitializer
+  readonly databaseStatus: () => Promise<DatabaseStatus>
+  readonly upgradeStatus: () => UpgradeStatus
   readonly migrationStatus?: () => 'idle' | 'busy' | 'unavailable' | 'disabled'
   /** 受管 PostgreSQL 句柄；undefined = 配置未启用 managePostgres。 */
   readonly managedDb?: { status(): Promise<ManagedPostgresStatus> } | undefined
@@ -168,8 +171,45 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
         'prompt=degraded',
         ...(prompt.reasons.length === 0 ? [] : [`promptReason=${prompt.reasons.join('; ')}`]),
       ]
-  // 持久最终失败与连接探测分开：数据库不可达时也要如实报“查不到”，
-  // 不能因为 db=down 就把跨进程的失败显示成 0。
+  const hostLines = [...surfaceLines, ...managedLines, ...teardownLines, ...promptLines]
+  let schema = await deps.databaseStatus()
+  const initialized = schema.state !== 'unavailable' && deps.upgradeStatus().state !== 'running'
+    && await startup.ensureReady({ force: true })
+  const upgrade = deps.upgradeStatus()
+  if (schema.state !== 'ready' && (initialized || upgrade.state === 'applied')) {
+    schema = await deps.databaseStatus()
+  }
+  const schemaLines = [
+    `databaseSchema=${schema.state}`,
+    ...(schema.pending.length === 0 ? [] : [`databasePendingMigrations=${schema.pending.join(',')}`]),
+    ...(schema.reason === undefined ? [] : [`databaseSchemaReason=${oneLine(schema.reason)}`]),
+    `autoUpgrade=${upgrade.state}`,
+    ...(upgrade.reason === undefined ? [] : [`autoUpgradeReason=${oneLine(upgrade.reason)}`]),
+  ]
+  if (schema.state !== 'ready') {
+    const dbReason = schema.state === 'unavailable' ? 'db-down' : `database-schema-${schema.state}`
+    return ok([
+      `db=${schema.state === 'unavailable' ? 'down' : 'ok'}`,
+      ...schemaLines,
+      'startup=degraded',
+      `reason=${databaseReadinessMessage(schema)}`,
+      'projection=unknown',
+      `projectionReason=${dbReason}`,
+      'checkpoint=unknown',
+      `checkpointReason=${dbReason}`,
+      'pgvector=unknown',
+      `vectorReason=${dbReason}`,
+      ...runtimeUnknownLines(config.jobs, dbReason),
+      ...deps.listenStatusLines(),
+      ...describeJobHealth({
+        enabled: config.jobs,
+        initialized: false,
+        failures: queue.handlerFailures(),
+        ...(config.jobs ? { finalFailureError: dbReason } : {}),
+      }),
+      ...hostLines,
+    ].join('\n'))
+  }
   let finalFailureHealth: {
     finalFailures?: JobFinalFailureSummary
     finalFailureError?: string
@@ -181,38 +221,6 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
       finalFailureHealth = { finalFailureError: messageOf(error) }
     }
   }
-  // 先做一次真实连接探测，而不是相信启动时的旧错误。数据库已经恢复时
-  // 这里必须立刻反映出来，并触发一次被跳过的初始化。
-  try {
-    await store.db.query('select 1')
-  } catch (error) {
-    // 数据库不可达时任务同样跑不了；已有的 handler 失败仍要报出来，不能因为
-    // db=down 就把队列侧的错误吞掉。
-    return ok([
-      'db=down',
-      `reason=${messageOf(error)}`,
-      'projection=unknown',
-      'projectionReason=db-down',
-      'checkpoint=unknown',
-      'checkpointReason=db-down',
-      'pgvector=unknown',
-      'vectorReason=db-down',
-      ...runtimeUnknownLines(config.jobs, 'db-down'),
-      // 数据库不可达时 LISTEN 也必然断开/在退避：连接读数正是这时候最该如实报出来。
-      ...deps.listenStatusLines(),
-      ...describeJobHealth({
-        enabled: config.jobs,
-        initialized: false,
-        failures: queue.handlerFailures(),
-        ...finalFailureHealth,
-      }),
-      ...surfaceLines,
-      ...managedLines,
-      ...teardownLines,
-      ...promptLines,
-    ].join('\n'))
-  }
-  const initialized = await startup.ensureReady({ force: true })
   try {
     const counts = await store.db.query<{ kind: string; count: string }>(
       `select kind, count(*)::text as count from omb.entity where archived_at is null group by kind order by kind`,
@@ -226,7 +234,8 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
     const migration = deps.migrationStatus?.()
     const countsWaiting = migration === undefined ? undefined : await waitingCount(store.db).catch(() => undefined)
     const lines = [
-      `db=ok`,
+      'db=ok',
+      ...schemaLines,
       ...(migration === undefined ? [] : [`migrationWaiting=${countsWaiting ?? 'unknown'}`, `migrationHostActivity=${migration}`]),
       `entities=${counts.rows.map(row => `${row.kind}:${row.count}`).join(', ') || 'none'}`,
       `archived=${archived.rows[0]?.count ?? '0'}`,
@@ -245,10 +254,7 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
       ...(await deps.runtimeStatusLines()),
       // LISTEN 断连不再静默：connected/reconnects 是运维判断“要不要重启”的第一手读数。
       ...deps.listenStatusLines(),
-      ...surfaceLines,
-      ...managedLines,
-      ...teardownLines,
-      ...promptLines,
+      ...hostLines,
     ]
     if (!initialized && startup.error !== undefined) {
       lines.push(`startup=degraded`, `reason=${startup.error}`)
@@ -257,6 +263,7 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
   } catch (error) {
     return ok([
       'db=error',
+      ...schemaLines,
       `reason=${messageOf(error)}`,
       'projection=unknown',
       'projectionReason=status-query-failed',
@@ -268,10 +275,7 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
         failures: queue.handlerFailures(),
         ...finalFailureHealth,
       }),
-      ...surfaceLines,
-      ...managedLines,
-      ...teardownLines,
-      ...promptLines,
+      ...hostLines,
     ].join('\n'))
   }
 }

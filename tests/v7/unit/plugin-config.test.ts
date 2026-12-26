@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { isValidTimeZone } from '../../../packages/v7/src/retrieval/timezone.js'
 import hostPlugin, { apply, parseConfig } from '../../../plugin/v7/index.js'
 
@@ -43,6 +43,34 @@ describe('v7 plugin config', () => {
     expect(parsed.problems.some(problem => problem.includes('databaseUrl 未配置'))).toBe(true)
     // 时区永远落到一个显式 IANA 名称上（配置 > 宿主 > UTC），检索模块不需要自己猜。
     expect(isValidTimeZone(parsed.config.timeZone)).toBe(true)
+  })
+
+  it('无效显式运行连接不会回落到环境变量或在宿主注册工具', () => {
+    vi.stubEnv('OMB_DATABASE_URL', 'postgres://omb_runtime:example@127.0.0.1:5432/omb_test')
+    const get = vi.fn()
+    try {
+      expect(parseConfig({}).databaseProblem).toBeUndefined()
+      for (const databaseUrl of ['', 42, 'postgres://127.0.0.1', 'postgres://omb:%XX@127.0.0.1/omb',
+        'postgres://omb:omb@127.0.0.1/omb?host=db.example.com']) {
+        expect(parseConfig({ databaseUrl }).databaseProblem).toBeDefined()
+        expect(() => apply({ get }, { databaseUrl })).toThrow('OMB 数据库连接配置无效')
+      }
+      expect(get).not.toHaveBeenCalled()
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('环境的迁移连接只有显式授权才进入启动配置，不接收面板传入的迁移凭据', () => {
+    const installUrl = 'postgres://omb_migrator:example@127.0.0.1:5432/omb_test'
+    vi.stubEnv('OMB_INSTALL_DATABASE_URL', installUrl)
+    vi.stubEnv('OMB_AUTO_UPGRADE', '0')
+    try {
+      expect(parseConfig({ installDatabaseUrl: 'not-an-environment-variable' }).config.installDatabaseUrl).toBeUndefined()
+      expect(parseConfig({ autoUpgrade: true, installDatabaseUrl: 'not-an-environment-variable' }).config.installDatabaseUrl).toBe(installUrl)
+      vi.stubEnv('OMB_AUTO_UPGRADE', '1')
+      expect(parseConfig({}).config.autoUpgrade).toBe(true)
+      expect(parseConfig({ autoUpgrade: false }).config.installDatabaseUrl).toBeUndefined()
+      expect(parseConfig({ autoUpgrade: 'true' }).config.installDatabaseUrl).toBeUndefined()
+    } finally { vi.unstubAllEnvs() }
   })
 
   it('给定非 loopback 仍用公开 omb:omb 当解析配置则报错，不允许静默连生产', () => {

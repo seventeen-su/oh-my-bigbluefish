@@ -35,6 +35,7 @@ import { registerSkills } from './skills.js'
 import { registerMemoryProtocol } from './memory-protocol.js'
 import { parseConfig } from './config.js'
 import { createBoot } from './boot.js'
+import { createDatabaseProbe } from './database-state.js'
 import { createConsolidationRuntime } from './consolidation.js'
 import { createEventRuntime, type EventRuntime } from './event-runtime.js'
 import { createProjectionRuntime } from './projection.js'
@@ -60,8 +61,8 @@ export const apply = (ctx: HostContextLike, rawConfig?: unknown): (() => Promise
   const parsed = parseConfig(rawConfig)
   // 配置缺失是部署错误，不是数据库暂时不可用：不要带着空 DSN 构造 pg.Pool
   // （空连接串会被 node-postgres 当作本机默认连接）。让宿主明确显示插件失败。
-  if (parsed.config.databaseUrl.trim().length === 0) {
-    throw new Error('OMB 数据库未配置：请在插件配置设置 databaseUrl，或设置 OMB_DATABASE_URL 后重启 DSH')
+  if (parsed.databaseProblem !== undefined) {
+    throw new Error(`OMB 数据库连接配置无效：${parsed.databaseProblem}`)
   }
   const runtime = acquireOmbRuntime(ctx as object, parsed.config, () => applyRuntime(ctx, parsed))
   return runtime.dispose
@@ -87,6 +88,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
   const store = new PostgresStore(config.databaseUrl, {
     legacyPreferenceBoard: config.legacyPreferenceBoard,
   })
+  const databaseStatus = createDatabaseProbe(store.db)
   const embedder = new OnnxEmbedder({ ...(config.embeddingModelDir !== undefined ? { modelDir: config.embeddingModelDir } : {}) })
   const queue = new PgBossQueue({
     connectionString: config.databaseUrl,
@@ -221,6 +223,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     clock,
     lifecycle: managedDb,
     store,
+    databaseStatus,
     embedder,
     queue,
     maintenance,
@@ -245,6 +248,8 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     embedder,
     queue,
     startup: boot.startup,
+    databaseStatus,
+    upgradeStatus: boot.upgradeStatus,
     migrationStatus: migration.status,
     managedDb,
     projectionStatusLines: () => projection.statusLines(),
@@ -331,7 +336,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     if (routesDisposed) return
     retireRoutes()
     routeHandle = createTransferRoutes(scope, {
-      db: store.db, logger, ready: () => boot.startup.ensureReady(), targets: migration.targets,
+      db: store.db, logger, ready: () => boot.startup.ensureReady(), databaseStatus, targets: migration.targets,
       targetsSignature: migration.targetsSignature, requestAssignment: migration.request, activity: migration.status,
     })
     if (routesDisposed) retireRoutes()

@@ -1,0 +1,90 @@
+/// <reference lib="dom" />
+
+import { OMB_VERSION } from '../../../packages/v7/src/version.js'
+import type { DatabaseStatus } from '../database-state.js'
+import type { Key } from './copy.js'
+
+type CheckResult =
+  | { readonly kind: 'verified'; readonly state: DatabaseStatus['state']; readonly pending: readonly string[] }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'version-mismatch' }
+
+export type DatabaseCheck = CheckResult | { readonly kind: 'checking' }
+
+/** Only a matching version's typed, successful response may establish schema readiness. */
+export async function readDatabaseStatus(signal: AbortSignal, fetcher: typeof fetch = fetch): Promise<CheckResult> {
+  try {
+    const response = await fetcher('/omb/transfer/database', {
+      method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      headers: { accept: 'application/json' }, signal,
+    })
+    if (!response.ok || response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+      return { kind: 'unknown' }
+    }
+    const body: unknown = await response.json()
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) return { kind: 'unknown' }
+    const { ok, version, state, pending } = body as Record<string, unknown>
+    if (ok !== true || typeof version !== 'string') return { kind: 'unknown' }
+    if (version !== OMB_VERSION) return { kind: 'version-mismatch' }
+    if ((state !== 'ready' && state !== 'pending' && state !== 'conflict' && state !== 'unavailable')
+      || !Array.isArray(pending) || !pending.every((name: unknown): name is string => typeof name === 'string' && /^\d{3,}_[a-z0-9_]+\.sql$/u.test(name))
+      || (state === 'ready' && pending.length !== 0) || (state === 'pending' && pending.length === 0)) return { kind: 'unknown' }
+    // User-facing reasons come from localized state copy, not arbitrary response text.
+    return { kind: 'verified', state, pending }
+  } catch {
+    return { kind: 'unknown' }
+  }
+}
+
+const INITIAL: DatabaseCheck = { kind: 'checking' }
+
+/** One request per page open or explicit refresh. An older request cannot update the current view. */
+export function createDatabaseCheck(read: (signal: AbortSignal) => Promise<CheckResult> = readDatabaseStatus) {
+  let snapshot: DatabaseCheck = INITIAL
+  let current: AbortController | undefined
+  const listeners = new Set<() => void>()
+  const update = (value: DatabaseCheck): void => {
+    if (value === snapshot) return
+    snapshot = value
+    for (const listener of listeners) listener()
+  }
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    async refresh(): Promise<void> {
+      current?.abort()
+      const controller = new AbortController()
+      current = controller
+      update(INITIAL)
+      let result: CheckResult
+      try {
+        result = await read(controller.signal)
+      } catch {
+        result = { kind: 'unknown' }
+      }
+      if (current !== controller) return
+      current = undefined
+      update(result)
+    },
+    dispose(): void {
+      current?.abort()
+      current = undefined
+      snapshot = INITIAL
+    },
+  }
+}
+
+export function databaseCheckLabel(check: DatabaseCheck): { label: Key; tone?: 'good' | 'wait' | 'error' } {
+  if (check.kind === 'checking') return { label: 'databaseChecking' }
+  if (check.kind === 'unknown') return { label: 'databaseStatusUnknown', tone: 'wait' }
+  if (check.kind === 'version-mismatch') return { label: 'databaseVersionMismatch', tone: 'wait' }
+  switch (check.state) {
+    case 'ready': return { label: 'databaseReady', tone: 'good' }
+    case 'pending': return { label: 'databasePending', tone: 'wait' }
+    case 'conflict': return { label: 'databaseConflict', tone: 'error' }
+    case 'unavailable': return { label: 'databaseUnavailable', tone: 'wait' }
+  }
+}

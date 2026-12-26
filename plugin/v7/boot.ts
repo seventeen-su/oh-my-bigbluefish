@@ -10,7 +10,7 @@
  * - 失败只记录“上一次错误”，下一次真实调用仍会重试；
  * - 分步幂等：迁移成功后不再重跑；队列注册/启动失败后只补未完成的部分。
  */
-import { assertTransferSchema, migrateDatabase } from '../../packages/v7/src/adapters/postgres/migrate.js'
+import { migrateDatabase } from '../../packages/v7/src/adapters/postgres/migrate.js'
 import type { PostgresStore } from '../../packages/v7/src/adapters/postgres/store.js'
 import type { ManagedPostgresHandle } from '../../packages/v7/src/adapters/postgres/managed.js'
 import type { PostgresMaintenance } from '../../packages/v7/src/adapters/postgres/maintenance.js'
@@ -28,6 +28,13 @@ import type { V7Config } from './config.js'
 import type { ConsolidationRuntime } from './consolidation.js'
 import type { EventRuntime } from './event-runtime.js'
 import type { ProjectionRuntime } from './projection.js'
+import { databaseErrorCode, databaseReadinessMessage, type DatabaseStatus } from './database-state.js'
+import { UpgradeRefused, upgradeExistingSchema } from './schema-upgrade.js'
+
+export interface UpgradeStatus {
+  readonly state: 'disabled' | 'armed' | 'not-configured' | 'running' | 'applied' | 'failed'
+  readonly reason?: string
+}
 
 export interface BootDeps {
   readonly config: V7Config
@@ -35,6 +42,7 @@ export interface BootDeps {
   readonly clock: Clock
   readonly lifecycle: ManagedPostgresHandle | undefined
   readonly store: PostgresStore
+  readonly databaseStatus: () => Promise<DatabaseStatus>
   readonly embedder: OnnxEmbedder
   readonly queue: PgBossQueue
   readonly maintenance: PostgresMaintenance
@@ -48,6 +56,7 @@ export interface BootDeps {
 
 export interface BootHandle {
   readonly startup: LazyInitializer
+  upgradeStatus(): UpgradeStatus
   /** 工具调用前的就绪检查：未就绪返回可重试的 `db-unavailable`，而不是把错误抛给宿主。 */
   requireReady(): Promise<Result<never> | undefined>
   /**
@@ -64,24 +73,55 @@ export function createBoot(deps: BootDeps): BootHandle {
   let embedJobRegistered = false
   let consolidationJobsRegistered = false
   let queueStarted = false
-  let closing = false
+  const stopping = new AbortController()
+  let upgrade: UpgradeStatus = config.autoUpgrade !== true ? { state: 'disabled' }
+    : config.installDatabaseUrl === undefined
+      ? { state: 'not-configured', reason: '宿主未配置独立的 OMB_INSTALL_DATABASE_URL；未执行自动升级' }
+      : { state: 'armed' }
 
   /** 每一步之前/之后都检查关闭信号：dispose 之后不再迁移、不再注册、不再启动。 */
-  const assertOpen = (): void => {
-    if (closing) throw new Error('v7 启动已被 dispose 取消')
+  const assertOpen = (): void => { stopping.signal.throwIfAborted() }
+
+  async function verifySchema(): Promise<void> {
+    let schema = await deps.databaseStatus()
+    assertOpen()
+    const url = config.installDatabaseUrl
+    if (schema.state === 'pending' && upgrade.state === 'armed' && url !== undefined) {
+      // 每个宿主实例最多一次写入尝试。后续工具/状态重试只做读检查，不反复获取 DDL 锁。
+      upgrade = { state: 'running' }
+      try {
+        const report = await upgradeExistingSchema(store.db, url, stopping.signal)
+        logger.info(`OMB 同库升级完成，应用 ${report.applied.length} 项迁移`)
+        upgrade = { state: 'applied' }
+      } catch (error) {
+        assertOpen()
+        const reason = error instanceof UpgradeRefused ? error.message
+          : `自动升级未完成${databaseErrorCode(error)}；请用迁移角色核对结构、权限或锁占用`
+        upgrade = { state: 'failed', reason }
+        logger.warn(reason)
+      }
+      assertOpen()
+      // 必须仍以运行角色复核。迁移角色能访问新表不代表运行角色已经具备权限。
+      schema = await deps.databaseStatus()
+      assertOpen()
+    }
+    if (schema.state !== 'ready') throw new Error(databaseReadinessMessage(schema))
   }
 
   const startup = new LazyInitializer({
     cooldownMs: 1_000,
-    onError: error => logger.error(`v7 启动失败（下次调用会重试）：${messageOf(error)}`),
+    onError: error => {
+      if (!stopping.signal.aborted) logger.error(`v7 启动失败（下次调用会重试）：${messageOf(error)}`)
+    },
     initialize: async () => {
       // 分步幂等：迁移成功后不再重跑；队列注册/启动失败后只补未完成的部分。
       // 这样数据库在插件启动后才恢复时，不需要重启 DSH。
       assertOpen()
       await deps.lifecycle?.ensureStarted()
       assertOpen()
-      if (config.autoMigrate && !migrated) {
+      if (config.autoMigrate && config.autoUpgrade !== true && !migrated) {
         const report = await migrateDatabase(config.databaseUrl, config.adminDatabaseUrl)
+        assertOpen()
         if (report.applied.includes('028_transfer_waiting.sql') && report.applied.length < report.total) {
           logger.warn('检测到旧迁移库：曾用默认工作区接收导入时，可在等待迁移中核对旧记录；未自动移动记忆。')
         }
@@ -100,7 +140,7 @@ export function createBoot(deps: BootDeps): BootHandle {
       }
       assertOpen()
       if (!schemaVerified) {
-        await assertTransferSchema(store.db)
+        await verifySchema()
         schemaVerified = true
       }
       assertOpen()
@@ -159,11 +199,12 @@ export function createBoot(deps: BootDeps): BootHandle {
   let disposal: Promise<void> | undefined
   return {
     startup,
+    upgradeStatus: () => upgrade,
     requireReady,
     dispose() {
       if (disposal !== undefined) return disposal
-      closing = true
       startup.close()
+      stopping.abort(new Error('v7 启动已被 dispose 取消'))
       // close 是同步闸门；whenIdle 等已在跑的初始化走完自己的 assertOpen 清理。
       disposal = startup.whenIdle()
       return disposal

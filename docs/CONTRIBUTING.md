@@ -45,9 +45,9 @@ $env:OMB_TEST_DATABASE_URL = "postgres://omb_migrator:<migrator-password>@127.0.
 
 片段、状态与目录变更需复测 `tests/v7/integration/recall-fabric.test.ts` 的旧库升级、分批续建和业务行一致性，以及 `tests/v7/unit/evidence-pack.test.ts` 的窗口、预算和压缩回放。标准基准主要衡量普通短写路径，不代替长文、密集图谱或真实会话的负载测试。报告首轮和复用的实际值，不调整预算掩盖超限。
 
-### 安装器自动初始化
+### 市场安装与迁移验收
 
-插件包的 `postinstall` 会调用 `scripts/v7-install.mjs`。DSH/插件市场安装时允许执行安装脚本，并在启动 DSH 前设置 `OMB_INSTALL_DATABASE_URL`、`OMB_ADMIN_DATABASE_URL`（必要时）和 `OMB_RUNTIME_ROLE`，即可由安装器完成建库/扩展/迁移/授权，不需要手敲 `node` 命令。没有这些变量时安装器会跳过初始化，插件启动时会明确报告缺少 `databaseUrl`；也可以用 `OMB_INSTALL_SETUP=0` 显式关闭，`OMB_INSTALL_STRICT=1` 让初始化失败中止安装。
+包管理只负责落盘与加载，OMB 不注册 `postinstall`。宿主详情页提供只读结构检查。`v7:db:setup --check` 通过实际连接读取同一快照下的账本与必要对象，不依赖包安装输出，也不隐式写入。`v7:install` 保留作显式运维入口：只有 `OMB_INSTALL_DATABASE_URL` 可授权它执行迁移，仅有 `OMB_DATABASE_URL` 时只检查。自动化脚本中设置 `OMB_INSTALL_STRICT=1`，使未验证返回非零；`OMB_INSTALL_SETUP=0` 是明确跳过，不证明数据库就绪。
 
 ## 分支与 PR
 
@@ -79,7 +79,7 @@ pnpm v7:build
 
 PR 应同时包含失败复现和修复后的回归测试。没有跑过的检查不要写成已验证。
 
-宿主生命周期变更先构建，再将 `OMB_DSH_TEST_INSTALL_DIRS` 指向可解析 DSH 依赖的安装目录（多目录用平台路径分隔符），用隔离测试库运行 `tests/v7/integration/plugin-lifecycle.test.ts`。它在独立 Loader 中装配实际发布物，核对禁用、连接回收、重新启用及技能正文，不启动或修改用户 profile。
+宿主生命周期变更先构建，再将 `OMB_DSH_TEST_INSTALL_DIRS` 指向可解析 DSH 依赖的安装目录（多目录用平台路径分隔符），用隔离测试库运行 `tests/v7/integration/plugin-lifecycle.test.ts`。它在独立 Loader 中装配实际发布物，核对禁用、连接回收、重新启用及技能正文，不启动或修改用户 profile。升级改变时同时覆盖 `tests/v7/integration/schema-readiness.test.ts` 与 `tests/v7/integration/market-upgrade.test.ts`，在独立角色和旧账本上核对只读检查、异库拒绝、取消及原行保留。
 
 召回改动用脱敏的固定候选回放同时检查漏报和误报，再用隔离 PostgreSQL 验证宿主投递。固定候选的命中率不代表线上检出率。旧导入恢复同时覆盖新建库、旧库跨迁移边界、过期确认、事务回滚和二次提交。
 

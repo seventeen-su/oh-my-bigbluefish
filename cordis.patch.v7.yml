@@ -1,4 +1,4 @@
-# OMB v7 挂载补丁：单行插件；Web 宿主另带 client bundle，提供插件页导出/导入。
+# OMB v7 挂载补丁：单行插件；Web 插件详情支持只读数据库检查和快照导入/导出。
 # 工具、技能与系统提示注册在 apply 期执行，等待宿主的对应服务就绪。
 # webServer、connection 与 workspaceRegistry 是可选能力，不阻断无 Web 的组合。
 - insert:

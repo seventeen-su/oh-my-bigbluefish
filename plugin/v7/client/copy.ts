@@ -1,4 +1,15 @@
 const zh = {
+  databaseTitle: '数据库结构',
+  databaseHint: '安装或更新 OMB 不代表数据库已就绪。此检查只读，不会执行升级。',
+  refreshDatabase: '刷新数据库状态',
+  databaseChecking: '正在检查数据库结构…',
+  databaseReady: '上次检查：数据库结构已就绪。',
+  databasePending: '有待应用的数据库迁移。请按 OMB 安装说明备份数据库，由管理员完成迁移，再刷新状态。',
+  databasePendingFiles: '待应用的迁移',
+  databaseConflict: '数据库结构或迁移记录与此版本不一致。请联系管理员核对目标数据库、权限和 OMB 版本。',
+  databaseUnavailable: '宿主无法检查数据库结构。请检查数据库配置、连接和权限。',
+  databaseStatusUnknown: '无法取得宿主的数据库状态。请确认 OMB 已启用、宿主可访问，再刷新状态。',
+  databaseVersionMismatch: '此页面的 OMB 版本与宿主不一致。请重新加载页面后再检查。',
   title: '长期记忆迁移',
   scope: '快照包含记忆、属性、链、链接、证据、向量和项目身份；不包含会话、审计、看板或后台任务。',
   exportTitle: '导出快照',
@@ -115,6 +126,17 @@ export type Key = keyof typeof zh
 export type Translate = (key: Key, params?: Record<string, string | number>) => string
 
 const en: Record<Key, string> = {
+  databaseTitle: 'Database schema',
+  databaseHint: 'Installing or updating OMB does not confirm database readiness. This check is read-only and does not run migrations.',
+  refreshDatabase: 'Refresh database status',
+  databaseChecking: 'Checking database schema…',
+  databaseReady: 'Last check: the database schema was ready.',
+  databasePending: 'Database migrations are pending. Follow the OMB installation instructions to back up the database and have an administrator apply the migrations, then refresh.',
+  databasePendingFiles: 'Pending migrations',
+  databaseConflict: 'The database schema or migration history does not match this version. Ask an administrator to verify the database, permissions, and OMB version.',
+  databaseUnavailable: 'The host could not check the database schema. Check the database settings, connection, and permissions.',
+  databaseStatusUnknown: 'Could not verify the database status from the host. Make sure OMB is enabled and the host is reachable, then refresh.',
+  databaseVersionMismatch: 'The OMB version on this page does not match the host. Reload the page before checking again.',
   title: 'Portable memory transfer',
   scope: 'Snapshots contain memories, attributes, chains, links, evidence, embeddings and project identities. They exclude sessions, audit history, boards and background jobs.',
   exportTitle: 'Export a snapshot',

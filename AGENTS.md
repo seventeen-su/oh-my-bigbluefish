@@ -15,7 +15,7 @@ pnpm v7:bench
 pnpm v7:deploy        # 默认 dry-run；--apply 才写 DSH profile
 ```
 
-`OMB_DATABASE_URL` / `OMB_TEST_DATABASE_URL` 由环境提供；插件没有内置数据库连接。测试库名必须含 `test`，禁止指向生产库；生产迁移用独立 `OMB_ADMIN_DATABASE_URL`，运行角色只授 DML。
+`OMB_DATABASE_URL` / `OMB_TEST_DATABASE_URL` 由环境提供；插件没有内置数据库连接。测试库名必须含 `test`，禁止指向生产库；生产迁移用独立 `OMB_INSTALL_DATABASE_URL`，`OMB_ADMIN_DATABASE_URL` 仅用于建库或装扩展，运行角色只授必要 DML。
 
 ## 分层
 
@@ -57,6 +57,7 @@ domain <- ports <- app/retrieval/recall/jobs <- adapters <- plugin/v7
 24. `029` 的片段与目录均为派生索引。召回必须走可见视图复核；一个实体多个窗口不重复投票，严格门不能跨窗口凑切面。目录只沿 `contains`，状态历史只沿 `revision`。变更写路径要覆盖回滚、导入、旧库回填与中断续建。
 25. 兼容 billion-context 时不代理模型请求，不接管上下文压缩。已知压缩工具、解压回放与摘要不得作为用户要求、采用或外部验证。新增工具或协议必须量化默认提示开销。
 26. 共现以真实 T1/T2 展示、每会话至多一次为统计单位；保留对照机会与完整比较族。版本化推断链接不创建动态依赖、不传递，撤销后不自动重建。候选剪枝须在同一快照验证过滤条件；检索优先级不改写原始门控分。能力卡与检查点共用 800 字符，只有完整展示才计 shown。
+27. 市场包安装与数据库就绪分开，不使用 `postinstall` 执行 DDL。Web 结构检查仅同源 owner 可读，不触发启动或迁移。自动升级默认关闭；获显式授权后也只允许独立迁移角色升级经过同库证明、账本为已发布前缀的既有数据库，在一个事务内串行复核和写入，卸载时取消未提交的操作。
 
 ## 文档与提交
 

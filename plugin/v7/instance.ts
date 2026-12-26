@@ -37,6 +37,8 @@ function keyOf(config: V7Config): string {
     embeddingModelDir: config.embeddingModelDir,
     jobs: config.jobs,
     autoMigrate: config.autoMigrate,
+    autoUpgrade: config.autoUpgrade,
+    installDatabaseUrl: config.installDatabaseUrl,
     managePostgres: config.managePostgres,
     postgresBinDir: config.postgresBinDir,
     postgresDataDir: config.postgresDataDir,
