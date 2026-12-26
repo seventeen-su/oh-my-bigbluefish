@@ -122,6 +122,8 @@ export type RecallToolArgs = z.infer<typeof recallSchema>
 export type AdminToolArgs = z.infer<typeof adminSchema>
 
 export interface ToolRuntime {
+  /** 先闯过就绪闸门，再解析会登记工作区身份的上下文。 */
+  requireReady?(): Promise<Result<never> | undefined>
   context(exec: unknown): Promise<ToolContext | undefined>
   remember(input: WriteEntityInput, context: ToolContext): Promise<Result<string>>
   recall(input: RecallToolArgs, context: ToolContext): Promise<Result<string>>
@@ -358,6 +360,12 @@ function buildRemember(input: z.infer<typeof rememberSchema>, context: ToolConte
 
 export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[] {
   const definitions: HostToolDefinition[] = []
+  async function executionContext(exec: unknown): Promise<{ context: ToolContext } | { failure: ReturnType<typeof resultOf> }> {
+    const unavailable = await runtime.requireReady?.()
+    if (unavailable !== undefined) return { failure: resultOf(unavailable) }
+    const context = await runtime.context(exec)
+    return context === undefined ? { failure: { ok: false, text: 'missing-session: 无法确定会话/项目' } } : { context }
+  }
 
   const add = (
     name: string,
@@ -387,8 +395,9 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(rememberSchema, rawArgs, REMEMBER_ARRAY_LIMITS)
       if (!parsed.ok) return { ok: false, text: parsed.text }
-      const context = await runtime.context(exec)
-      if (context === undefined) return { ok: false, text: 'missing-session: 无法确定会话/项目' }
+      const captured = await executionContext(exec)
+      if ('failure' in captured) return captured.failure
+      const { context } = captured
       const built = buildRemember(parsed.data, context)
       if (built.input === undefined) {
         return { ok: false, text: built.error ?? 'invalid-input: 缺少该 kind 的必填字段或项目作用域' }
@@ -404,8 +413,9 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(recallSchema, rawArgs, RECALL_ARRAY_LIMITS)
       if (!parsed.ok) return { ok: false, text: parsed.text }
-      const context = await runtime.context(exec)
-      if (context === undefined) return { ok: false, text: 'missing-session: 无法确定会话/项目' }
+      const captured = await executionContext(exec)
+      if ('failure' in captured) return captured.failure
+      const { context } = captured
       return resultOf(await runtime.recall(parsed.data, context))
     },
   )
@@ -421,8 +431,9 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
         return { ok: false, text: 'invalid-input: 追加用 appendGroup，整体替换用 group，不能同时传' }
       }
       if (reservedBinding(parsed.data.attrs)) return { ok: false, text: 'invalid-input: 不能修改宿主画像绑定' }
-      const context = await runtime.context(exec)
-      if (context === undefined) return { ok: false, text: 'missing-session: 无法确定会话/项目' }
+      const captured = await executionContext(exec)
+      if ('failure' in captured) return captured.failure
+      const { context } = captured
       const rawAttrs = parsed.data.attrs as Record<string, RawAttributeValue | null> | undefined
       const patch: UpdateInput = {
         id: parsed.data.id,
@@ -448,8 +459,9 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(linkSchema, rawArgs)
       if (!parsed.ok) return { ok: false, text: parsed.text }
-      const context = await runtime.context(exec)
-      if (context === undefined) return { ok: false, text: 'missing-session: 无法确定会话/项目' }
+      const captured = await executionContext(exec)
+      if ('failure' in captured) return captured.failure
+      const { context } = captured
       if (parsed.data.unlinkId !== undefined) return resultOf(await runtime.unlink(parsed.data.unlinkId, context))
       if (parsed.data.relation === 'supersedes') {
         return resultOf(await runtime.supersede({
@@ -478,8 +490,9 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(historySchema, rawArgs)
       if (!parsed.ok) return { ok: false, text: parsed.text }
-      const context = await runtime.context(exec)
-      if (context === undefined) return { ok: false, text: 'missing-session: 无法确定会话/项目' }
+      const captured = await executionContext(exec)
+      if ('failure' in captured) return captured.failure
+      const { context } = captured
       return resultOf(await runtime.history(parsed.data.id, parsed.data.limit ?? 20, context))
     },
   )
@@ -498,8 +511,9 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(adminSchema, rawArgs)
       if (!parsed.ok) return { ok: false, text: parsed.text }
-      const context = await runtime.context(exec)
-      if (context === undefined) return { ok: false, text: 'missing-session: 无法确定会话/项目' }
+      const captured = await executionContext(exec)
+      if ('failure' in captured) return captured.failure
+      const { context } = captured
       return resultOf(await runtime.admin(parsed.data, context))
     },
   )

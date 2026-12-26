@@ -334,6 +334,7 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
   }
 
   return {
+    requireReady,
     context: deps.resolveContext,
     async remember(input: WriteEntityInput, context: ToolContext): Promise<Result<string>> {
       const unavailable = await requireReady()

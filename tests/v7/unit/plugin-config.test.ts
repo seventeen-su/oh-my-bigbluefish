@@ -59,17 +59,40 @@ describe('v7 plugin config', () => {
     } finally { vi.unstubAllEnvs() }
   })
 
-  it('环境的迁移连接只有显式授权才进入启动配置，不接收面板传入的迁移凭据', () => {
-    const installUrl = 'postgres://omb_migrator:example@127.0.0.1:5432/omb_test'
+  const installUrl = 'postgres://omb_migrator:example@127.0.0.1:5432/omb_test'
+
+  it('默认启用旧库升级，只接收宿主环境的独立迁移连接，不回退到管理或运行连接', () => {
+    vi.stubEnv('OMB_AUTO_UPGRADE', undefined)
+    vi.stubEnv('OMB_INSTALL_DATABASE_URL', undefined)
+    vi.stubEnv('OMB_ADMIN_DATABASE_URL', 'postgres://omb_admin:example@127.0.0.1:5432/omb_test')
+    const config = { databaseUrl: 'postgres://omb_runtime:example@127.0.0.1:5432/omb_test', installDatabaseUrl: 'ignored' }
+    try {
+      expect(parseConfig(config).config.autoUpgrade).toBe(true)
+      expect(parseConfig(config).config.installDatabaseUrl).toBeUndefined()
+      vi.stubEnv('OMB_INSTALL_DATABASE_URL', ` ${installUrl} `)
+      expect(parseConfig(config).config.installDatabaseUrl).toBe(installUrl)
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('显式关闭及非法设置不传入迁移连接，保留配置优先于环境变量', () => {
     vi.stubEnv('OMB_INSTALL_DATABASE_URL', installUrl)
     vi.stubEnv('OMB_AUTO_UPGRADE', '0')
     try {
-      expect(parseConfig({ installDatabaseUrl: 'not-an-environment-variable' }).config.installDatabaseUrl).toBeUndefined()
-      expect(parseConfig({ autoUpgrade: true, installDatabaseUrl: 'not-an-environment-variable' }).config.installDatabaseUrl).toBe(installUrl)
+      expect(parseConfig({}).config.installDatabaseUrl).toBeUndefined()
+      expect(parseConfig({ autoUpgrade: true }).config.installDatabaseUrl).toBe(installUrl)
       vi.stubEnv('OMB_AUTO_UPGRADE', '1')
-      expect(parseConfig({}).config.autoUpgrade).toBe(true)
+      expect(parseConfig({}).config.installDatabaseUrl).toBe(installUrl)
       expect(parseConfig({ autoUpgrade: false }).config.installDatabaseUrl).toBeUndefined()
-      expect(parseConfig({ autoUpgrade: 'true' }).config.installDatabaseUrl).toBeUndefined()
+      const invalidConfig = parseConfig({ autoUpgrade: 'true' })
+      expect(invalidConfig.config.installDatabaseUrl).toBeUndefined()
+      expect(invalidConfig.problems).toContain('autoUpgrade 必须是 boolean')
+      vi.stubEnv('OMB_AUTO_UPGRADE', 'invalid')
+      const invalidEnv = parseConfig({})
+      expect(invalidEnv.config.autoUpgrade).toBe(false)
+      expect(invalidEnv.config.installDatabaseUrl).toBeUndefined()
+      expect(invalidEnv.problems).toContain('OMB_AUTO_UPGRADE 必须是 0/1、true/false')
+      vi.stubEnv('OMB_AUTO_UPGRADE', ' ')
+      expect(parseConfig({}).config.autoUpgrade).toBe(false)
     } finally { vi.unstubAllEnvs() }
   })
 
@@ -82,7 +105,7 @@ describe('v7 plugin config', () => {
     const parsed = parseConfig({ databaseUrl: 'postgres://omb_runtime:secret@127.0.0.1:5432/omb' })
     expect(parsed.config.databaseUrl).toBe('postgres://omb_runtime:secret@127.0.0.1:5432/omb')
     expect(parsed.problems.some(problem => problem.includes('databaseUrl'))).toBe(false)
-    // 公开安装默认不自动执行 DDL。
+    // 公开安装默认不初始化数据库。
     expect(parsed.config.autoMigrate).toBe(false)
     // 生产默认不再维护 preference_board 兼容投影，避免偏好写入的额外写放大。
     expect(parsed.config.legacyPreferenceBoard).toBe(false)

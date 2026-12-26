@@ -49,6 +49,8 @@ export interface MigrateDatabaseOptions {
   /** 同一迁移事务、写入及迁移锁之前，核对实际连接的目标及角色。 */
   readonly beforeWrite?: (client: pg.Client) => Promise<void>
   readonly signal?: AbortSignal
+  /** 市场升级在同库证明之外，还须持续满足宿主空闲与已发布账本下限。 */
+  readonly marketUpgrade?: { readonly assertIdle: () => void }
 }
 
 export async function ensureDatabase(connectionString: string, adminConnectionString?: string): Promise<void> {
@@ -62,8 +64,8 @@ export async function inspectDatabaseSchema(db: PostgresDb): Promise<DatabaseSch
   client.on('error', consumeError)
   let discard = false
   try {
-    const { state, pending, latest, reason } = await inspectSchema(client, migrations)
-    return { state, pending, latest, ...(reason === undefined ? {} : { reason }) }
+    const { state, pending, latest, initialized, orderedPrefix, reason } = await inspectSchema(client, migrations)
+    return { state, pending, latest, initialized, orderedPrefix, ...(reason === undefined ? {} : { reason }) }
   } catch (error) {
     discard = true
     throw error
@@ -73,13 +75,63 @@ export async function inspectDatabaseSchema(db: PostgresDb): Promise<DatabaseSch
   }
 }
 
+// 按现有运行路径列出表级权限。核心写事务、派生索引、迁移新增表和序列分别核对；
+// 不把兼容遗留表、审计删除或更改结构权限设为就绪前提。
+const RUNTIME_SCHEMA_ACCESS = JSON.stringify([
+  { kind: 'v', privileges: ['SELECT'], names: ['available_entity_view', 'recall_arc'] },
+  { kind: 'r', privileges: ['SELECT'], names: ['meta', 'schema_migrations'] },
+  { kind: 'r', privileges: ['INSERT'], names: ['recall_channel_error'] },
+  { kind: 'r', privileges: ['SELECT', 'INSERT'], names: [
+    'adoption_exposure', 'checkpoint_event', 'conflict_suppression', 'evidence', 'resident_trace',
+  ] },
+  { kind: 'r', privileges: ['SELECT', 'INSERT', 'UPDATE'], names: [
+    'adoption_metric', 'adoption_receipt', 'adoption_receipt_hit', 'artifact', 'audit_log', 'entity', 'entity_view', 'link',
+    'outbox', 'project_identity', 'projection_task', 'projection_watermark', 'recall_event', 'timer', 'transfer_binding',
+    'transfer_group', 'usage_opportunity', 'workflow_run', 'workflow_step',
+  ] },
+  { kind: 'r', privileges: ['SELECT', 'INSERT', 'DELETE'], names: [
+    'dynamic_dependency', 'fragment_pending', 'recall_fragment', 'reference',
+  ] },
+  { kind: 'r', privileges: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'], names: [
+    'attr_registry', 'attribute', 'chain_member', 'checkpoint_session', 'dynamic_stale', 'embedding',
+    'preference_board', 'recall_cooldown', 'state_board', 'trigger_key',
+  ] },
+  // nextval 接受 USAGE 或 UPDATE；只有这里使用 PostgreSQL 的逗号分隔「或」。
+  { kind: 'S', privileges: ['USAGE,UPDATE'], names: [
+    'audit_log_id_seq', 'checkpoint_event_id_seq', 'outbox_id_seq', 'recall_channel_error_id_seq',
+    'recall_event_id_seq', 'resident_trace_id_seq', 'timer_id_seq',
+  ] },
+].flatMap(({ kind, names, privileges }) => names.map(name => ({ name, kind, privileges }))))
+
+/** 市场升级提交后用实际运行连接核对必要 ACL。只读系统目录，不读取记忆、不补权限。 */
+export async function runtimeSchemaPermissionsReady(db: PostgresDb): Promise<boolean> {
+  return db.transactionWithin(2_000, async client => {
+    await client.query('set transaction read only; set local search_path = pg_catalog, pg_temp')
+    const { rows: [result] } = await client.query<{ ready: boolean }>(`
+      select exists (
+        select 1 from pg_catalog.pg_namespace n
+        where n.nspname = 'omb' and pg_catalog.has_schema_privilege(n.oid, 'USAGE') and not exists (
+          select 1 from pg_catalog.jsonb_to_recordset($1::jsonb) as expected(name name, kind text, privileges text[])
+          left join pg_catalog.pg_class c on c.relnamespace = n.oid and c.relname = expected.name
+          cross join lateral pg_catalog.unnest(expected.privileges) as access(privilege)
+          where case
+            when c.relkind::text <> expected.kind or c.oid is null then false
+            when expected.kind = 'S' then pg_catalog.has_sequence_privilege(c.oid, access.privilege)
+            else pg_catalog.has_table_privilege(c.oid, access.privilege)
+          end is not true
+        )
+      ) as ready`, [RUNTIME_SCHEMA_ACCESS])
+    return result?.ready === true
+  })
+}
+
 export async function migrateDatabase(
   connectionString: string,
   adminConnectionString?: string,
   options: MigrateDatabaseOptions = {},
 ): Promise<MigrationReport> {
-  if (options.existingOnly !== true && (options.beforeWrite !== undefined || options.signal !== undefined)) {
-    throw new Error('beforeWrite 和 signal 仅适用于 existingOnly 迁移')
+  if (options.existingOnly !== true && (options.beforeWrite !== undefined || options.signal !== undefined || options.marketUpgrade !== undefined)) {
+    throw new Error('beforeWrite、signal 和 marketUpgrade 仅适用于 existingOnly 迁移')
   }
   options.signal?.throwIfAborted()
   const migrations = loadMigrations()

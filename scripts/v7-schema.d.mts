@@ -11,11 +11,11 @@ export interface DatabaseSchemaState {
   readonly pending: readonly string[]
   readonly reason?: string
   readonly latest: string
+  readonly initialized: boolean
+  readonly orderedPrefix: boolean
 }
 
 interface SchemaInspection extends DatabaseSchemaState {
-  readonly initialized: boolean
-  readonly orderedPrefix: boolean
   readonly missingExtensions: readonly string[]
   readonly vectorVersion?: string
 }
@@ -25,6 +25,7 @@ interface MigrationOptions {
   readonly beforeWrite?: (client: Client) => Promise<void>
   readonly grant?: (client: Client) => Promise<void>
   readonly signal?: AbortSignal
+  readonly marketUpgrade?: { readonly assertIdle: () => void }
 }
 
 interface SchemaMigrationReport {
@@ -33,6 +34,10 @@ interface SchemaMigrationReport {
   readonly upgrading: boolean
   readonly vectorVersion?: string
 }
+
+export const AUTO_UPGRADE_MINIMUM: '011_contract_legacy_columns.sql'
+export const AUTO_UPGRADE_MINIMUM_REASON: string
+export class SchemaAutoUpgradeRefused extends Error {}
 
 export function findPackageMigrations(root: string): string
 export function loadMigrationFiles(directory: string): readonly MigrationFile[]

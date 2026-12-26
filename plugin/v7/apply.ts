@@ -35,6 +35,7 @@ import { registerSkills } from './skills.js'
 import { registerMemoryProtocol } from './memory-protocol.js'
 import { parseConfig } from './config.js'
 import { createBoot } from './boot.js'
+import { createUpgradeActivity } from './upgrade-activity.js'
 import { createDatabaseProbe } from './database-state.js'
 import { createConsolidationRuntime } from './consolidation.js'
 import { createEventRuntime, type EventRuntime } from './event-runtime.js'
@@ -140,12 +141,16 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     config: retrievalConfig,
   })
 
-  // 检查点状态与转化事件共用 store 的同一事务；恢复/保存失败由账本记录并降级，
-  // 不阻塞宿主（第一次真实写入会重试）。
+  // 未完成启动时连会话关闭带来的检查点清理也不访问旧库；已就绪的实例在卸载时仍可排空。
+  const startupRef: { current?: LazyInitializer } = {}
   const checkpointJournal: CheckpointJournal = {
-    load: sessionId => store.loadCheckpointSession(sessionId),
-    save: (sessionId, state, events) => store.saveCheckpointSession(sessionId, state, events),
-    clear: sessionId => store.clearCheckpointSession(sessionId),
+    load: async sessionId => startupRef.current?.isReady ? store.loadCheckpointSession(sessionId) : undefined,
+    save: async (sessionId, state, events) => {
+      if (startupRef.current?.isReady) await store.saveCheckpointSession(sessionId, state, events)
+    },
+    clear: async sessionId => {
+      if (startupRef.current?.isReady) await store.clearCheckpointSession(sessionId)
+    },
   }
   const session = createT1Session({ store, logger, checkpointJournal })
   const recallService = new RecallService(
@@ -164,8 +169,6 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
   const timerStore = new PostgresTimerStore(store.db)
 
   // 运行时未启动时 status 的 reason：读 `startup.error`，不缓存第二份错误。
-  // 用 holder 让「投影/事件运行时先构造、boot 后构造」的顺序不产生可变绑定。
-  const startupRef: { current?: LazyInitializer } = {}
   const startupError = (): string | undefined => startupRef.current?.error
 
   // 巩固调度必须先于事件运行时构造：timer handler 要注入 TimerWorker 的 handlers。
@@ -215,7 +218,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
   // 加载期只发起、不等待初始化；失败由下一次真实调用重试。
   const migration = createMigrationRuntime(ctx, {
     db: store.db, logger, enabled: config.jobs,
-    ready: async () => await startupRef.current?.ensureReady() === true,
+    ready: async () => startupRef.current?.isReady === true && !startupRef.current.isClosed,
   })
   const boot = createBoot({
     config,
@@ -224,6 +227,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     lifecycle: managedDb,
     store,
     databaseStatus,
+    upgradeActivity: createUpgradeActivity(ctx),
     embedder,
     queue,
     maintenance,
@@ -250,6 +254,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     startup: boot.startup,
     databaseStatus,
     upgradeStatus: boot.upgradeStatus,
+    runtimePermissions: boot.runtimePermissions,
     migrationStatus: migration.status,
     managedDb,
     projectionStatusLines: () => projection.statusLines(),
@@ -310,6 +315,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     promptSink,
     checkpointSink,
     session,
+    memoryReady: boot.memoryReady,
     boards: () => projection.residentBoardsOptions(),
     resolveContext: identities.resolveContext,
     resolveIdentity: identities.resolveIdentity,
@@ -336,7 +342,8 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     if (routesDisposed) return
     retireRoutes()
     routeHandle = createTransferRoutes(scope, {
-      db: store.db, logger, ready: () => boot.startup.ensureReady(), databaseStatus, targets: migration.targets,
+      db: store.db, logger, ready: async () => await boot.requireReady() === undefined, databaseStatus,
+      upgradeStatus: boot.upgradeStatus, runtimePermissions: boot.runtimePermissions, targets: migration.targets,
       targetsSignature: migration.targetsSignature, requestAssignment: migration.request, activity: migration.status,
     })
     if (routesDisposed) retireRoutes()

@@ -4,6 +4,9 @@ import { inspectDatabaseSchema } from '../../packages/v7/src/adapters/postgres/m
 export interface DatabaseStatus {
   readonly state: 'ready' | 'pending' | 'conflict' | 'unavailable'
   readonly pending: readonly string[]
+  /** 仅宿主调度使用；Web 不用它作为授权。 */
+  readonly initialized?: boolean
+  readonly orderedPrefix?: boolean
   readonly reason?: string
 }
 

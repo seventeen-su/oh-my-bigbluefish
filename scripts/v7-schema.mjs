@@ -12,6 +12,10 @@ const EXTENSIONS = ['pg_trgm', 'vector']
 const LEDGER = 'schema_migrations'
 const MIGRATION_FILE = /^\d{3,}_[a-z0-9_]+\.sql$/u
 
+// 011 收缩并删除旧列；后台仅在该已发布契约完成后执行后续迁移。
+export const AUTO_UPGRADE_MINIMUM = '011_contract_legacy_columns.sql'
+export const AUTO_UPGRADE_MINIMUM_REASON = `自动升级要求账本已应用 ${AUTO_UPGRADE_MINIMUM}；更早的旧库须由维护者显式核对后迁移`
+
 // 持久对象哨兵与引入它的账本记录配对。不是全量 schema 审计，也不查询业务行。
 // 错误只引用随包内置的对象/迁移名；不回显账本中未知的值。
 const SENTINELS = {
@@ -43,7 +47,7 @@ const SENTINELS = {
   '030_association_window.sql': { i: ['adoption_receipt_association_window', 'link_co_recalled_history'] },
   '031_recall_frontier.sql': { i: ['entity_view_recall_frontier'] },
 }
-const REQUIRED_SHIPPED_FILES = [...Object.keys(SENTINELS), '009_contract.sql', '011_contract_legacy_columns.sql', '026_chain_dependency_edges.sql']
+const REQUIRED_SHIPPED_FILES = [...Object.keys(SENTINELS), '009_contract.sql', AUTO_UPGRADE_MINIMUM, '026_chain_dependency_edges.sql']
 const WATCHED_RELATIONS = [LEDGER, ...Object.values(SENTINELS).flatMap(kinds => Object.values(kinds).flat())]
 
 export function findPackageMigrations(root) {
@@ -70,6 +74,9 @@ export function loadMigrationFiles(directory) {
 }
 
 class SchemaError extends Error {}
+
+/** 市场升级的结构前提不成立；说明仅来自包内已知迁移名或固定文本。 */
+export class SchemaAutoUpgradeRefused extends SchemaError {}
 
 function schemaError(message) { return new SchemaError(message) }
 
@@ -325,26 +332,45 @@ async function checkClientDisconnects(client) {
 
 /** 同一会话、同一事务：目标证明 → 有界串行锁 → 再验账本/对象 → DDL 和账本同提交。 */
 export async function runSchemaMigrations(client, migrations, options = {}) {
-  const { signal, existingOnly, beforeWrite, grant } = options
-  const active = () => signal?.throwIfAborted()
+  const { signal, existingOnly, beforeWrite, grant, marketUpgrade } = options
+  if (marketUpgrade !== undefined && (existingOnly !== true || beforeWrite === undefined || grant !== undefined)) {
+    throw new TypeError('marketUpgrade 要求既有库、同库证明且不重新授予权限')
+  }
+  const active = () => {
+    signal?.throwIfAborted()
+    marketUpgrade?.assertIdle()
+    signal?.throwIfAborted()
+  }
   active()
   try {
     await client.query(`begin isolation level read committed read write;
       set local lock_timeout = '${LOCK_TIMEOUT_MS}ms'; set local row_security = off`
-      + (existingOnly ? `; set local statement_timeout = '${UPGRADE_STATEMENT_MS}ms'` : ''))
+      + (existingOnly ? `; set local statement_timeout = '${UPGRADE_STATEMENT_MS}ms'` : '')
+      + (marketUpgrade !== undefined ? '; set local search_path = pg_catalog, pg_temp' : ''))
     active()
     if (existingOnly && signal !== undefined) await checkClientDisconnects(client)
     active()
     if (beforeWrite !== undefined) await beforeWrite(client)
     active()
     await client.query('select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1))', ['omb-v7-migrations'])
+    active()
     const before = await readSchema(client, migrations)
+    active()
+    if (marketUpgrade !== undefined) {
+      if (before.state === 'conflict') throw new SchemaAutoUpgradeRefused(before.reason ?? '数据库结构冲突；未执行 DDL')
+      if (!before.initialized) throw new SchemaAutoUpgradeRefused('目标没有受支持的 OMB 迁移账本；未执行 DDL')
+      if (!before.orderedPrefix) throw new SchemaAutoUpgradeRefused('迁移账本不是已发布迁移的有序前缀；未执行 DDL')
+      if (!migrations.some(file => file.name === AUTO_UPGRADE_MINIMUM) || before.pending.includes(AUTO_UPGRADE_MINIMUM)) {
+        throw new SchemaAutoUpgradeRefused(AUTO_UPGRADE_MINIMUM_REASON)
+      }
+    }
     validateBeforeMigration(before, existingOnly === true)
     if (before.missingExtensions.length > 0) throw schemaError(before.reason)
     const applied = []
     if (before.pending.length > 0 && !before.initialized) {
       active()
       await client.query('create schema if not exists omb')
+      active()
       await client.query(`create table if not exists omb.schema_migrations (
         name text primary key, checksum text not null, applied_at timestamptz not null default now()
       )`)

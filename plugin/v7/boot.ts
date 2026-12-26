@@ -10,7 +10,7 @@
  * - 失败只记录“上一次错误”，下一次真实调用仍会重试；
  * - 分步幂等：迁移成功后不再重跑；队列注册/启动失败后只补未完成的部分。
  */
-import { migrateDatabase } from '../../packages/v7/src/adapters/postgres/migrate.js'
+import { migrateDatabase, runtimeSchemaPermissionsReady } from '../../packages/v7/src/adapters/postgres/migrate.js'
 import type { PostgresStore } from '../../packages/v7/src/adapters/postgres/store.js'
 import type { ManagedPostgresHandle } from '../../packages/v7/src/adapters/postgres/managed.js'
 import type { PostgresMaintenance } from '../../packages/v7/src/adapters/postgres/maintenance.js'
@@ -23,18 +23,15 @@ import { err, type Result } from '../../packages/v7/src/domain/errors.js'
 import type { Clock } from '../../packages/v7/src/ports/clock.js'
 import type { Logger } from '../../packages/v7/src/ports/jobs.js'
 import { LazyInitializer } from './startup.js'
-import { messageOf } from './messages.js'
+import { messageOf, withTimeout } from './messages.js'
 import type { V7Config } from './config.js'
 import type { ConsolidationRuntime } from './consolidation.js'
 import type { EventRuntime } from './event-runtime.js'
 import type { ProjectionRuntime } from './projection.js'
-import { databaseErrorCode, databaseReadinessMessage, type DatabaseStatus } from './database-state.js'
-import { UpgradeRefused, upgradeExistingSchema } from './schema-upgrade.js'
-
-export interface UpgradeStatus {
-  readonly state: 'disabled' | 'armed' | 'not-configured' | 'running' | 'applied' | 'failed'
-  readonly reason?: string
-}
+import { databaseReadinessMessage, type DatabaseStatus } from './database-state.js'
+import { upgradeExistingSchema } from './schema-upgrade.js'
+import type { UpgradeActivity } from './upgrade-activity.js'
+import { createUpgradeRuntime, type UpgradeStatus } from './upgrade-runtime.js'
 
 export interface BootDeps {
   readonly config: V7Config
@@ -43,6 +40,7 @@ export interface BootDeps {
   readonly lifecycle: ManagedPostgresHandle | undefined
   readonly store: PostgresStore
   readonly databaseStatus: () => Promise<DatabaseStatus>
+  readonly upgradeActivity: UpgradeActivity
   readonly embedder: OnnxEmbedder
   readonly queue: PgBossQueue
   readonly maintenance: PostgresMaintenance
@@ -57,6 +55,9 @@ export interface BootDeps {
 export interface BootHandle {
   readonly startup: LazyInitializer
   upgradeStatus(): UpgradeStatus
+  runtimePermissions(): 'unknown' | 'ready' | 'missing'
+  /** Agent 通路不等待迁移。初始化早期仅短等只读核验，已知不兼容立即略过。 */
+  memoryReady(): boolean | Promise<boolean>
   /** 工具调用前的就绪检查：未就绪返回可重试的 `db-unavailable`，而不是把错误抛给宿主。 */
   requireReady(): Promise<Result<never> | undefined>
   /**
@@ -74,44 +75,46 @@ export function createBoot(deps: BootDeps): BootHandle {
   let consolidationJobsRegistered = false
   let queueStarted = false
   const stopping = new AbortController()
-  let upgrade: UpgradeStatus = config.autoUpgrade !== true ? { state: 'disabled' }
-    : config.installDatabaseUrl === undefined
-      ? { state: 'not-configured', reason: '宿主未配置独立的 OMB_INSTALL_DATABASE_URL；未执行自动升级' }
-      : { state: 'armed' }
+  let lastSchema: DatabaseStatus | undefined
+  let permissions: ReturnType<BootHandle['runtimePermissions']> = 'unknown'
+  const url = config.installDatabaseUrl
+  const upgrade = createUpgradeRuntime({
+    enabled: config.autoUpgrade !== false,
+    activity: deps.upgradeActivity,
+    logger,
+    ...(url === undefined ? {} : { migrate: (signal, assertIdle) => upgradeExistingSchema(store.db, url, signal, assertIdle) }),
+    onSettled() {
+      // 不复用已经看到旧账本的那次核验；提交后由运行角色独立检查再恢复读写。
+      void startup.whenIdle().then(() => startup.ensureReady({ force: true }))
+    },
+  })
 
   /** 每一步之前/之后都检查关闭信号：dispose 之后不再迁移、不再注册、不再启动。 */
   const assertOpen = (): void => { stopping.signal.throwIfAborted() }
 
+  function readinessMessage(schema: DatabaseStatus): string {
+    const status = upgrade.status()
+    return schema.state === 'pending' && status.reason !== undefined ? status.reason : databaseReadinessMessage(schema)
+  }
+
   async function verifySchema(): Promise<void> {
-    let schema = await deps.databaseStatus()
+    const schema = await deps.databaseStatus()
     assertOpen()
-    const url = config.installDatabaseUrl
-    if (schema.state === 'pending' && upgrade.state === 'armed' && url !== undefined) {
-      // 每个宿主实例最多一次写入尝试。后续工具/状态重试只做读检查，不反复获取 DDL 锁。
-      upgrade = { state: 'running' }
-      try {
-        const report = await upgradeExistingSchema(store.db, url, stopping.signal)
-        logger.info(`OMB 同库升级完成，应用 ${report.applied.length} 项迁移`)
-        upgrade = { state: 'applied' }
-      } catch (error) {
-        assertOpen()
-        const reason = error instanceof UpgradeRefused ? error.message
-          : `自动升级未完成${databaseErrorCode(error)}；请用迁移角色核对结构、权限或锁占用`
-        upgrade = { state: 'failed', reason }
-        logger.warn(reason)
-      }
-      assertOpen()
-      // 必须仍以运行角色复核。迁移角色能访问新表不代表运行角色已经具备权限。
-      schema = await deps.databaseStatus()
-      assertOpen()
-    }
-    if (schema.state !== 'ready') throw new Error(databaseReadinessMessage(schema))
+    lastSchema = schema
+    upgrade.observe(schema)
+    if (schema.state !== 'ready') throw new Error(readinessMessage(schema))
+    const allowed = await runtimeSchemaPermissionsReady(store.db)
+    assertOpen()
+    permissions = allowed ? 'ready' : 'missing'
+    if (!allowed) throw new Error('OMB 迁移账本已就绪，但运行角色缺少必要的读写权限')
   }
 
   const startup = new LazyInitializer({
     cooldownMs: 1_000,
     onError: error => {
-      if (!stopping.signal.aborted) logger.error(`v7 启动失败（下次调用会重试）：${messageOf(error)}`)
+      if (stopping.signal.aborted) return
+      if (upgrade.inProgress()) logger.debug('OMB 正等待后台数据库升级')
+      else logger.error(`v7 启动失败（下次调用会重试）：${messageOf(error)}`)
     },
     initialize: async () => {
       // 分步幂等：迁移成功后不再重跑；队列注册/启动失败后只补未完成的部分。
@@ -119,7 +122,7 @@ export function createBoot(deps: BootDeps): BootHandle {
       assertOpen()
       await deps.lifecycle?.ensureStarted()
       assertOpen()
-      if (config.autoMigrate && config.autoUpgrade !== true && !migrated) {
+      if (config.autoMigrate && config.autoUpgrade === false && !migrated) {
         const report = await migrateDatabase(config.databaseUrl, config.adminDatabaseUrl)
         assertOpen()
         if (report.applied.includes('028_transfer_waiting.sql') && report.applied.length < report.total) {
@@ -185,10 +188,18 @@ export function createBoot(deps: BootDeps): BootHandle {
   })
 
   async function requireReady(): Promise<Result<never> | undefined> {
-    if (await startup.ensureReady()) return undefined
+    if (!startup.isClosed) {
+      if (startup.isReady) return undefined
+      if (!upgrade.inProgress()) {
+        if (await startup.ensureReady()) return undefined
+      } else if (upgrade.status().state !== 'running') {
+        // 外部也可能在等待期完成迁移；真实调用只触发一次有冷却的后台核验。
+        void startup.ensureReady()
+      }
+    }
     return err({
       code: 'db-unavailable',
-      message: startup.error ?? '数据库尚未就绪',
+      message: lastSchema?.state === 'pending' ? readinessMessage(lastSchema) : startup.error ?? '数据库尚未就绪',
       retryable: true,
     })
   }
@@ -199,14 +210,21 @@ export function createBoot(deps: BootDeps): BootHandle {
   let disposal: Promise<void> | undefined
   return {
     startup,
-    upgradeStatus: () => upgrade,
+    upgradeStatus: upgrade.status,
+    runtimePermissions: () => permissions,
+    memoryReady() {
+      if (startup.isClosed) return false
+      if (startup.isReady) return true
+      if (startup.error !== undefined || upgrade.inProgress() || lastSchema?.state === 'pending') return false
+      return withTimeout(startup.ensureReady(), 250).then(ready => ready === true && !startup.isClosed)
+    },
     requireReady,
     dispose() {
       if (disposal !== undefined) return disposal
       startup.close()
       stopping.abort(new Error('v7 启动已被 dispose 取消'))
-      // close 是同步闸门；whenIdle 等已在跑的初始化走完自己的 assertOpen 清理。
-      disposal = startup.whenIdle()
+      // 先取消迁移，再等只读核验和迁移连接各自收尾；后续资源不会重新启动。
+      disposal = Promise.all([upgrade.dispose(), startup.whenIdle()]).then(() => undefined)
       return disposal
     },
   }

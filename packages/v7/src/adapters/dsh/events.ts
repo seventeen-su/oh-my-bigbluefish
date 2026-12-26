@@ -58,6 +58,8 @@ export function createEventCapture(options: {
   ctx: HostContextLike | undefined
   store: Store
   logger?: Logger
+  /** 等待结构升级期间跳过 OMB 落库；宿主事件自身照常投递和持久化。 */
+  ready?: () => boolean | Promise<boolean>
   /** 原始事件观察者：采用证据 / T1 触发用；不改变 artifact 捕获语义。 */
   onEvent?: (sessionId: string, type: string, data: unknown) => void | Promise<void>
   /**
@@ -89,7 +91,7 @@ export function createEventCapture(options: {
   const resolveIdentity = options.resolveIdentity
     ?? ((cwd: string, sessionId: string) => fallbackIdentity?.resolve(cwd, sessionId) ?? Promise.resolve(undefined))
 
-  const listener = (session: unknown, event: unknown): void | Promise<void> => {
+  const observe = (session: unknown, event: unknown): void | Promise<void> => {
     if (disposed) return
     events += 1
     const sessionId = sessionIdOf(session)
@@ -168,6 +170,15 @@ export function createEventCapture(options: {
       options.logger?.warn('事件原文落盘失败', error instanceof Error ? error.message : String(error))
     }))
     return observed
+  }
+
+  const listener = (session: unknown, event: unknown): void | Promise<void> => {
+    if (disposed) return
+    const ready = options.ready?.() ?? true
+    if (ready === true) return observe(session, event)
+    if (ready === false || pending.size >= 64) return
+    // 初次验证只在后台留一个短窗口和有界事件，不扣住宿主的分发。
+    void track(ready.then(allowed => allowed ? observe(session, event) : undefined).catch(() => {}))
   }
 
   try {

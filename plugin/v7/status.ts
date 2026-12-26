@@ -20,7 +20,8 @@ import { runtimeUnknownLines } from './event-runtime.js'
 import type { CheckpointStats } from '../../packages/v7/src/ports/checkpoints.js'
 import { waitingCount } from '../../packages/v7/src/transfer/waiting.js'
 import { databaseReadinessMessage, type DatabaseStatus } from './database-state.js'
-import type { UpgradeStatus } from './boot.js'
+import type { BootHandle } from './boot.js'
+import type { UpgradeStatus } from './upgrade-runtime.js'
 
 export interface StatusDeps {
   readonly config: V7Config
@@ -31,6 +32,7 @@ export interface StatusDeps {
   readonly startup: LazyInitializer
   readonly databaseStatus: () => Promise<DatabaseStatus>
   readonly upgradeStatus: () => UpgradeStatus
+  readonly runtimePermissions: BootHandle['runtimePermissions']
   readonly migrationStatus?: () => 'idle' | 'busy' | 'unavailable' | 'disabled'
   /** 受管 PostgreSQL 句柄；undefined = 配置未启用 managePostgres。 */
   readonly managedDb?: { status(): Promise<ManagedPostgresStatus> } | undefined
@@ -179,20 +181,24 @@ export async function createStatusTool(deps: StatusDeps): Promise<Result<string>
   if (schema.state !== 'ready' && (initialized || upgrade.state === 'applied')) {
     schema = await deps.databaseStatus()
   }
+  const runtimePermissions = deps.runtimePermissions()
   const schemaLines = [
     `databaseSchema=${schema.state}`,
+    `databaseRuntimePermissions=${runtimePermissions}`,
     ...(schema.pending.length === 0 ? [] : [`databasePendingMigrations=${schema.pending.join(',')}`]),
     ...(schema.reason === undefined ? [] : [`databaseSchemaReason=${oneLine(schema.reason)}`]),
     `autoUpgrade=${upgrade.state}`,
     ...(upgrade.reason === undefined ? [] : [`autoUpgradeReason=${oneLine(upgrade.reason)}`]),
   ]
-  if (schema.state !== 'ready') {
-    const dbReason = schema.state === 'unavailable' ? 'db-down' : `database-schema-${schema.state}`
+  if (schema.state !== 'ready' || runtimePermissions !== 'ready') {
+    const dbReason = schema.state === 'unavailable' ? 'db-down' : schema.state === 'ready' ? 'database-runtime-permissions' : `database-schema-${schema.state}`
+    const reason = schema.state === 'ready' ? startup.error ?? '正在复核运行角色权限'
+      : schema.state === 'pending' ? upgrade.reason ?? databaseReadinessMessage(schema) : databaseReadinessMessage(schema)
     return ok([
       `db=${schema.state === 'unavailable' ? 'down' : 'ok'}`,
       ...schemaLines,
       'startup=degraded',
-      `reason=${databaseReadinessMessage(schema)}`,
+      `reason=${reason}`,
       'projection=unknown',
       `projectionReason=${dbReason}`,
       'checkpoint=unknown',

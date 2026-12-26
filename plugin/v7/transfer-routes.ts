@@ -27,6 +27,8 @@ import { listWaitingProjects, setWaitingDestination } from '../../packages/v7/sr
 import { MAX_PORTABLE_SNAPSHOT_BYTES, type ImportOptions, type PortableSnapshot, type TargetProject } from '../../packages/v7/src/transfer/types.js'
 import { OMB_VERSION } from '../../packages/v7/src/version.js'
 import type { DatabaseStatus } from './database-state.js'
+import type { BootHandle } from './boot.js'
+import type { UpgradeStatus } from './upgrade-runtime.js'
 import { transferRouteDenial } from './web-transfer.js'
 
 const PREFIX = '/omb/transfer'
@@ -173,6 +175,8 @@ export function createTransferRoutes(
     logger: Logger
     ready?: () => Promise<boolean>
     databaseStatus?: () => Promise<DatabaseStatus>
+    upgradeStatus?: () => UpgradeStatus
+    runtimePermissions?: BootHandle['runtimePermissions']
     targets?: () => Promise<readonly TargetProject[]>
     targetsSignature?: () => string
     requestAssignment?: () => void
@@ -254,7 +258,12 @@ export function createTransferRoutes(
           }
           const { state, pending, reason } = await databaseStatus()
           if (closed) return fail(res, 503, 'closing', '数据库结构检查正在关闭')
-          sendJson(res, 200, { ok: true, version: OMB_VERSION, state, pending, ...(reason === undefined ? {} : { reason }) })
+          const upgrade = options.upgradeStatus?.().state
+          const permissions = options.runtimePermissions?.()
+          sendJson(res, 200, { ok: true, version: OMB_VERSION, state, pending,
+            ...(upgrade === undefined ? {} : { upgrade }), ...(permissions === undefined ? {} : { permissions }),
+            ...(reason === undefined ? {} : { reason }),
+          })
         }, 'database-status'),
       }))
     }

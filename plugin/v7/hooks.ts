@@ -206,6 +206,8 @@ export interface HostHooksDeps {
   /** 主动记忆检查点通道；与 T0 分开，避免被“仅数据”头压成数据。 */
   readonly checkpointSink: PromptSink
   readonly session: T1Session
+  /** 已知不兼容时跳过 OMB 钩子，不改变宿主决定。 */
+  readonly memoryReady: () => boolean | Promise<boolean>
   /** T0 优先读投影看板；投影未启动时返回 undefined（回退写模型路径）。 */
   readonly boards: () => ResidentBoardsOptions | undefined
   /** 工具/pre-step 上下文解析（与事件捕获共用同一份身份缓存）。 */
@@ -364,6 +366,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     store,
     logger,
     onEvent: observeEvent,
+    ready: deps.memoryReady,
     resolveIdentity: deps.resolveIdentity,
     ...(deps.queue !== undefined ? { queue: deps.queue } : {}),
   })
@@ -416,7 +419,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
 
   const preExecuteTool = async (exec: unknown, next?: () => unknown): Promise<unknown> => {
     const decision = typeof next === 'function' ? await next() : { kind: 'allow' }
-    if (asRecord(decision)?.['kind'] === 'allow') prefetchToolRecall(exec, sessionFromExec(exec)?.sessionId)
+    if (asRecord(decision)?.['kind'] === 'allow' && deps.memoryReady() === true) prefetchToolRecall(exec, sessionFromExec(exec)?.sessionId)
     return decision
   }
 
@@ -428,6 +431,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
    */
   const postExecuteTool = async (exec: unknown, result: unknown, next?: () => unknown): Promise<unknown> => {
     const decision = typeof next === 'function' ? await next() : { kind: 'accept' }
+    if (!await deps.memoryReady()) return decision
     const decisionRecord = asRecord(decision)
     if (decisionRecord === undefined) return decision
     try {
@@ -746,7 +750,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
   const preStep = async (payload: unknown, next: () => unknown): Promise<unknown> => {
     let prepared: PreparedT1Injection | undefined
     try {
-      prepared = await prepareT1Injection(payload)
+      if (await deps.memoryReady()) prepared = await prepareT1Injection(payload)
     } catch (error) {
       logger.warn('pre-step 注入失败', messageOf(error))
     }

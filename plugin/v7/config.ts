@@ -25,7 +25,7 @@ export interface V7Config {
   readonly recallCooldownTurns: number
   readonly jobs: boolean
   readonly autoMigrate: boolean
-  /** 只升级已存在的 OMB 库，不建库，也不使用运行角色执行迁移。 */
+  /** 默认自主升级可验证的旧库；显式关闭仍生效。不建库，也不使用运行角色执行迁移。 */
   readonly autoUpgrade?: boolean
   /** 只从宿主环境读取，不作为浏览器或工具配置项。 */
   readonly installDatabaseUrl?: string
@@ -173,8 +173,9 @@ export function parseConfig(raw: unknown): ParsedV7Config {
     ? 'databaseUrl 未配置：请设置 databaseUrl 或 OMB_DATABASE_URL；不再提供默认连接'
     : databaseUrlProblem(databaseUrl)
   if (databaseProblem !== undefined) problems.push(databaseProblem)
-  const autoUpgrade = Object.hasOwn(record, 'autoUpgrade')
-    ? boolValue('autoUpgrade', false) : boolEnv('OMB_AUTO_UPGRADE', false)
+  // 缺省启用；保留显式关闭。已提供但无效的选项不应用新的缺省值。
+  const autoUpgrade = Object.hasOwn(record, 'autoUpgrade') ? boolValue('autoUpgrade', false)
+    : process.env.OMB_AUTO_UPGRADE === undefined || boolEnv('OMB_AUTO_UPGRADE', false)
   const installDatabaseUrl = autoUpgrade ? process.env.OMB_INSTALL_DATABASE_URL?.trim() || undefined : undefined
   const embeddingModelDir = stringValue('embeddingModelDir') ?? process.env.OMB_EMBEDDING_MODEL
   const managePostgres = boolValue('managePostgres', false)
@@ -208,8 +209,8 @@ export function parseConfig(raw: unknown): ParsedV7Config {
         20,
       ),
       jobs: boolValue('jobs', true),
-      // 公开安装默认不自动执行 DDL：先由管理角色跑 v7:db:setup，或在明确信任的
-      // 开发库显式设 autoMigrate=true。误连到其它库时不会静默建 schema/表。
+      // 公开安装默认不初始化数据库；首次安装由维护者执行 v7:db:setup，或在明确信任的
+      // 开发库显式设 autoMigrate=true。
       autoMigrate: boolValue('autoMigrate', false),
       autoUpgrade,
       legacyPreferenceBoard: boolValue(
