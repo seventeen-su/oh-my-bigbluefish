@@ -13,7 +13,7 @@ import { OmbFailure, forbidden, internal, notFound } from '../../domain/errors.j
 import type { AuditEntry, AuditRecord } from '../../ports/observability.js'
 import type { CommandMeta, DomainEvent, DomainEventType } from '../../app/commands/index.js'
 import { iso } from './db.js'
-import { notifyOutbox } from './outbox-notify.js'
+import { OUTBOX_NOTIFY_CHANNEL } from './outbox-notify.js'
 import { canonicalJson } from './writer-support.js'
 
 /**
@@ -208,16 +208,14 @@ export async function insertEvent(client: PoolClient, input: EventInput): Promis
     ...(input.inverse !== undefined ? { inverse: input.inverse } : {}),
   }
   // outbox.event_id 唯一：事务内一次事件只入队一次，reconciliation 重复扫描不会产生第二行。
-  const outbox = await client.query<{ id: string }>(
-    `insert into omb.outbox (event_id, topic, payload)
-     values ($1,$2,$3::jsonb)
-     on conflict (event_id) do nothing
-     returning id`,
-    [id, input.eventType, JSON.stringify(event)],
+  // 仅从 RETURNING 的新行发送，回滚或重复入队不会唤醒 relay。
+  await client.query(
+    `with queued as (
+       insert into omb.outbox (event_id, topic, payload) values ($1,$2,$3::jsonb)
+       on conflict (event_id) do nothing returning event_id
+     ) select pg_notify($4, event_id::text) from queued`,
+    [id, input.eventType, JSON.stringify(event), OUTBOX_NOTIFY_CHANNEL],
   )
-  // 只有真正插入 outbox 行时才通知：NOTIFY 与 outbox 行在同一事务里，PG 在提交时才投递、
-  // 回滚则提示一起消失；同一 event_id 的重复入队（对账/重放）不会重复唤醒 relay。
-  if (outbox.rows[0] !== undefined) await notifyOutbox(client, id)
   return event
 }
 
@@ -336,9 +334,11 @@ export async function readEntityScopes(
   const unique = [...new Set(ids.filter(id => id.length > 0))]
   if (unique.length === 0) return new Map()
   const result = await db.query<{ entity_id: string; scope: string; project_key: string }>(
-    `select entity_id, scope, project_key
-       from omb.available_entity_view
-      where entity_id = any($1::text[])`,
+    `select v.entity_id, v.scope, v.project_key
+       from omb.available_entity_view v
+       join omb.entity e on e.id = v.entity_id
+       left join omb.available_entity_view parent on parent.entity_id = e.version_of
+      where v.entity_id = any($1::text[]) and (e.version_of is null or parent.entity_id is not null)`,
     [unique],
   )
   const scopes = new Map<string, Scope>()

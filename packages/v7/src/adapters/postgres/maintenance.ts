@@ -7,9 +7,10 @@ import type {
   BrokenReference,
   CoRecallPair,
   EntityEvidence,
-  Forgettable,
+  RediscoveryCandidate,
   MaintenanceQueries,
-  MergeTarget,
+  OverlapBasis,
+  OverlapTarget,
   RecentEntity,
   RecentFilter,
 } from '../../ports/maintenance.js'
@@ -50,8 +51,8 @@ export class PostgresMaintenance implements MaintenanceQueries {
     this.writer = new AttributeWriter(db)
   }
 
-  mergeMemories(canonical: MergeTarget, duplicate: MergeTarget): Promise<boolean> {
-    return this.writer.mergeMemories(canonical, duplicate)
+  linkOverlap(a: OverlapTarget, b: OverlapTarget, basis: OverlapBasis): Promise<boolean> {
+    return this.writer.linkOverlap(a, b, basis)
   }
 
   async staleDynamic(limit: number): Promise<string[]> {
@@ -153,7 +154,7 @@ export class PostgresMaintenance implements MaintenanceQueries {
     return rows.rows.map(row => ({ a: row.a, b: row.b, count: Number(row.count) }))
   }
 
-  async forgettable(limit: number, threshold: number): Promise<Forgettable[]> {
+  async rediscoveryCandidates(limit: number, threshold: number, period: number): Promise<RediscoveryCandidate[]> {
     const rows = await this.db.query<{
       entity_id: string
       salience: number
@@ -162,16 +163,8 @@ export class PostgresMaintenance implements MaintenanceQueries {
       updated_at: Date | string
       revision: string
     }>(
-      // 采用证据改造后的长期遗忘口径：
-      // - 只有机会级的 Reference/Utilization/Validation 进入 utility_confidence，
-      //   Validation 最强；Exposure/accessCount 只做观测，不参与显著度；
-      // - 无使用机会时 0.10 中性项（既不因旧 adoption_count 虚高留下，也不因
-      //   “从没被验证”额外惩罚）；
-      // - refutation 是负向证据：0.10 * (1 + utility - refutationRate)，最低 0。
-      // - 因此 access_count 单独变化不会提高显著度或降低遗忘概率；只有证据会。
-      // - 只遗忘当前有效的条目：superseded/retracted 是历史证据，不能因为“久未使用”被删掉。
-      // - 画像链成员是身份/环境事实，不能按普通事实衰减；递归排除整条画像链闭包
-      //   （含嵌套链，深度 8），避免画像事实两三个月后被静默归档。
+      // 低活跃度只选择检查窗口。机会级采用信号来自真实回执，访问次数不算证据。
+      // 按期轮换，未找到相关记忆的条目不会永久占据窗口。保留画像链闭包与偏好豁免。
       `with recursive profile_member(member_id, depth) as (
          select cm.member_id, 0
            from omb.chain_member cm
@@ -223,13 +216,16 @@ export class PostgresMaintenance implements MaintenanceQueries {
                  + 0.10 * (case category when 'fact' then 0.9 when 'clue' then 0.6 else 0.3 end)
                  + 0.10 * (case kind when 'state' then 0.8 else 0.5 end)) as salience
            from evidence
+       ), candidates as (
+         select *, row_number() over (order by salience, entity_id) - 1 as position,
+                count(*) over () as total
+           from scored where salience < $1
        )
        select entity_id, salience, category, pinned, updated_at, revision
-         from scored
-        where salience < $1
-        order by salience asc
+         from candidates
+        order by (position + total - ($3::bigint * $2::bigint) % total) % total
         limit $2`,
-      [threshold, Math.max(1, Math.min(200, limit))],
+      [threshold, Math.max(1, Math.min(200, limit)), period],
     )
     return rows.rows.map(row => ({
       id: row.entity_id,

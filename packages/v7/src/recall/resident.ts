@@ -1,3 +1,4 @@
+import { evidencePack } from './evidence-pack.js'
 import { newId } from '../domain/ids.js'
 import type { StateStatus } from '../domain/entity.js'
 import { estimateTokens } from '../domain/text.js'
@@ -11,6 +12,7 @@ import type { RecallEngine } from '../retrieval/engine.js'
 import type { RecallHit, RecallQueryFocus, RecallResult, RecallScenario } from '../retrieval/types.js'
 import type { RuntimeContext } from '../ports/context.js'
 import { keptEntityIds, withEntityReceipts } from './receipts.js'
+import { selectResidentIndexes, type IndexReason, type IndexState } from './profile-selection.js'
 import type {
   EntitySummary,
 } from '../ports/search.js'
@@ -32,15 +34,6 @@ export const DEFAULT_RESIDENT_BUDGET = 600
 const RESIDENT_PROFILE_MAX = 2
 const RESIDENT_PREFERENCE_MAX = 6
 const RESIDENT_STATE_MAX = 12
-/**
- * 每段最多占 T0 预算的比例。画像需要稳定；偏好占 20%，状态占 43%，
- * 其余 3% 留给 header/分隔符，避免某一段把其它段整段挤掉。
- */
-const RESIDENT_SECTION_SHARES = Object.freeze({
-  profile: 0.34,
-  preferences: 0.20,
-  states: 0.43,
-})
 /** 读模型等待预算：超时立即回退写模型，不把整个 T0 预算耗在读模型上。 */
 const DEFAULT_RESIDENT_BOARDS_TIMEOUT_MS = 250
 /**
@@ -120,6 +113,8 @@ export interface ResidentBoardsQuery {
  * - `preferenceLimit` / `stateLimit`：显式条数（仍受 token 预算与硬上限约束）。
  */
 export interface ResidentBuildOptions {
+  /** 当轮用户意图只做本地索引软排序；无意图仍按绑定和角色选取，不写入 trace。 */
+  readonly intent?: string
   readonly taskId?: string
   readonly profileLimit?: number
   readonly preferenceLimit?: number
@@ -194,6 +189,8 @@ type ResidentSectionSource = 'read-model' | 'write-model'
 
 /** persisted 在 `resident_trace.sections`（JSONB）里的来源/回退证据。 */
 interface ResidentTraceSectionDetail extends ResidentTraceSection {
+  readonly owner?: 'user' | 'workspace'
+  readonly selection?: readonly IndexReason[]
   readonly source?: ResidentSectionSource
   /** 已尝试读模型但回退时的原因；读模型命中或未注入读取器时缺省。 */
   readonly fallbackReason?: string
@@ -218,12 +215,14 @@ export interface ResidentBuild {
   readonly profileHits: readonly ResidentHit[]
   /** 真正进入文本的偏好命中；用于 recall_event + 采用判定（可带标题）。 */
   readonly preferenceHits: readonly ResidentHit[]
-  /** boards 路径真正进入文本的状态命中；回退路径为空（engine 已自行写 recall_event）。 */
+  /** boards 路径真正进入文本的状态命中；回退路径兼容通知与采用均从 receipt 派生。 */
   readonly stateHits: readonly ResidentHit[]
 }
 
 interface ResidentCandidate {
   readonly name: string
+  readonly owner?: 'user' | 'workspace'
+  readonly selection?: readonly IndexReason[]
   readonly text: string
   /** 本段里实际被展示的实体；逐实体 receipt 与采用判定都从这里派生。 */
   readonly entities: readonly ResidentHit[]
@@ -260,6 +259,7 @@ const promptAssembler = createPromptAssembler()
 
 /** 候选段 → 块 id。偏好/状态/工具提示唯一；索引段可能多条，用序号区分。 */
 function residentBlockId(candidate: ResidentCandidate, occurrence: number): string {
+  if (candidate.owner) return `resident:profile:${candidate.owner}`
   return candidate.name === 'index'
     ? `resident:index:${occurrence}`
     : `resident:${candidate.name}`
@@ -313,29 +313,16 @@ function compactHitText(input: string): string {
 }
 
 function compactHit(hit: RecallHit): string {
-  const label = [hit.category, hit.status].filter(value => value !== undefined).join('/')
+  const progress = hit.previousStatus && hit.status && hit.previousStatus !== hit.status
+    ? `${hit.previousStatus}→${hit.status}` : hit.status
+  const label = [hit.category, progress, hit.childCount ? `${hit.childCount}项` : undefined].filter(value => value !== undefined).join('/')
   const title = (hit.title ?? '').trim()
-  const head = compactHitText(title.length > 0 ? title : hit.snippet)
+  const head = compactHitText(hit.passageOffset !== undefined || !title ? hit.snippet : title)
   // 标题与摘要都为空时这条没有可辨识内容；输出空壳只会浪费预算。
   if (head.length === 0) return ''
   const chain = hit.chainMemberships?.[0]
   const membership = chain === undefined ? '' : `｜属链：${compactHitText(chain.title ?? chain.id)}`
   return `${label.length > 0 ? `[${label}] ` : ''}${head}（${hit.entityId}${membership}）`
-}
-
-/** 一个会被展示的实体（id + 可辨识标题/更新时间）；逐实体 receipt 的最小来源。 */
-function residentEntity(id: string, title?: string, updatedAt?: string): ResidentHit {
-  const trimmed = title?.trim()
-  return {
-    id,
-    ...(trimmed !== undefined && trimmed.length > 0 ? { title: trimmed } : {}),
-    ...(updatedAt === undefined ? {} : { updatedAt }),
-  }
-}
-
-/** 一段候选最多占用的估算 token：直接按预算份额分配，低预算不叠加固定下限。 */
-function sectionTokenBudget(budgetTokens: number, share: number): number {
-  return Math.max(1, Math.floor(Math.max(1, budgetTokens) * share))
 }
 
 /** 按 token 预算推导每段条数上限（约 60 token/条），再夹到 [3, 硬上限]。 */
@@ -344,7 +331,8 @@ function budgetDerivedLimit(budgetTokens: number, max: number): number {
 }
 
 interface FocusableItem {
-  readonly id: string
+  readonly entityId: string
+  readonly title?: string
   readonly status?: StateStatus
   readonly updatedAt?: string
   readonly eventTime?: string
@@ -358,7 +346,7 @@ function itemTimeMs(item: FocusableItem): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function isActiveState(status: StateStatus | undefined): boolean {
+function isActiveState(status: string | undefined): boolean {
   return status === 'in_progress' || status === 'blocked' || status === 'waiting'
 }
 
@@ -398,17 +386,16 @@ function taskKeyMatches(host: string, stored: string): boolean {
  * 同任务的行不受窗口限制（长任务可能几天不更新）；无任务键的行只在窗口内保留。
  * 排序：进行中 > 阻塞 > 等待 > 其它，再按事件时间倒序、id 升序，保证确定性。
  */
-function selectCurrentTaskItems<T extends FocusableItem>(
-  items: readonly T[],
+function selectCurrentTaskItems(
+  items: readonly FocusableItem[],
   explicitTaskId: string | undefined,
-  max: number,
-): T[] {
-  const active = items.filter(item => isActiveState(item.status))
+): IndexState[] {
+  const active = items.filter(item => isActiveState(item.status) && item.title?.trim())
   if (active.length === 0) return []
   const newestMs = active.reduce((best, item) => Math.max(best, itemTimeMs(item)), 0)
   const newest = active.find(item => itemTimeMs(item) === newestMs)
-  const focusTask = explicitTaskId?.trim() || newest?.taskId?.trim()
-  const recent = (item: T): boolean => {
+  const focusTask = explicitTaskId?.trim() || newest?.taskId?.trim() || undefined
+  const recent = (item: FocusableItem): boolean => {
     const at = itemTimeMs(item)
     if (newestMs <= 0 || at <= 0) return true
     return newestMs - at <= RESIDENT_RECENT_STATE_WINDOW_MS
@@ -416,7 +403,7 @@ function selectCurrentTaskItems<T extends FocusableItem>(
   const selected = active.filter(item => {
     const taskId = item.taskId?.trim()
     // 有任务键的行：同任务永远保留，其它任务直接排除（“排除其他任务旧状态”）。
-    if (focusTask !== undefined && taskId !== undefined) return taskKeyMatches(focusTask, taskId)
+    if (focusTask && taskId) return taskKeyMatches(focusTask, taskId)
     return recent(item)
   })
   selected.sort((left, right) => {
@@ -425,223 +412,16 @@ function selectCurrentTaskItems<T extends FocusableItem>(
     if (leftPriority !== rightPriority) return leftPriority - rightPriority
     const timeDelta = itemTimeMs(right) - itemTimeMs(left)
     if (timeDelta !== 0) return timeDelta
-    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+    return left.entityId < right.entityId ? -1 : left.entityId > right.entityId ? 1 : 0
   })
-  return selected.slice(0, Math.max(1, max))
-}
-
-/**
- * 画像链摘要：只展示“链标题 + 摘要 + 直接成员索引”，不把成员正文全量搬进 T0。
- *
- * 会话开始时没有工程关键词，语义相关性不可靠；这里按显式 binding（用户/当前工作区）
- * 与链结构选择内容，成员详情留给 omb_recall/expand。空链（无摘要/无成员/无 Sheet）不产生段。
- */
-function compactProfiles(
-  snapshot: ResidentProfileSnapshot,
-  budgetTokens: number,
-  max: number,
-): ResidentCandidate | undefined {
-  const outlines = [snapshot.user, snapshot.workspace]
-    .filter((outline): outline is ProfileChainOutline => outline !== undefined)
-    .slice(0, Math.max(1, max))
-  if (outlines.length === 0) return undefined
-  const limit = sectionTokenBudget(budgetTokens, RESIDENT_SECTION_SHARES.profile)
-  const parts: string[] = []
-  const entities: ResidentHit[] = []
-  for (const outline of outlines) {
-    // 逐条装入索引和 Sheet；超长成员不能让整条画像消失，也不能拿到 kept 回执。
-    const fits = (candidate: string): boolean => estimateTokens(`画像：${[...parts, candidate].join('；')}`) <= limit
-    const label = outline.owner === 'user' ? '用户画像' : '工作区画像'
-    const summary = outline.summary?.trim()
-    const head = (summary || outline.title).replace(/\s+/g, ' ').trim()
-    const display = head === label || head.startsWith(`${label}：`) || head.startsWith(`${label}:`) ? head : `${label}：${head}`
-    let line = `${display}（${outline.id}）`
-    if (!fits(line)) continue
-    const visible: ResidentHit[] = []
-    for (const member of outline.members.slice(0, 6)) {
-      if (entities.some(hit => hit.id === member.id) || visible.some(hit => hit.id === member.id)) continue
-      const next = `${line}${visible.length === 0 ? '；索引：' : '、'}${member.title?.trim() || ''}（${member.id}）`
-      if (!fits(next)) continue
-      visible.push(residentEntity(member.id, member.title, member.updatedAt))
-      line = next
-    }
-    let hasSheet = false
-    for (const sheet of outline.sheets.slice(0, 2)) {
-      const next = `${line}；${hasSheet ? '' : 'Sheet：'}${sheet.name}=${sheet.preview}`
-      if (!fits(next)) continue
-      hasSheet = true
-      line = next
-    }
-    if (visible.length === 0 && !hasSheet && !summary) continue
-    parts.push(line)
-    entities.push(residentEntity(outline.id, outline.title, outline.updatedAt), ...visible)
-  }
-  if (parts.length === 0) return undefined
-  return {
-    name: 'profile',
-    text: `画像：${parts.join('；')}`,
-    entities,
-  }
-}
-
-/** 历史数据可能把一次发布记录也打上偏好标签。只排除明确的版本完成标题；
- * 不以正文中的版本、范围或普通工具名判断，置顶和明确偏好规则优先。 */
-function isReleaseReport(item: EntitySummary): boolean {
-  const title = item.title?.trim().slice(0, 180)
-  if (!title || item.pinned || /^(?:偏好|约定|用户边界|preference|policy)\s*[:：]/iu.test(title)) return false
-  return /(?:^|[^\d.])v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?\s*(?:已(?:完成|发布|部署|上线|验收)|发布完成|released|shipped)(?:$|[\s:：，,。；;（(])/iu.test(title)
-}
-
-function compactSummaries(
-  items: readonly EntitySummary[],
-  prefix: string,
-  max: number,
-  budgetTokens: number,
-  name: 'profile' | 'preferences',
-  share: number,
-): ResidentCandidate | undefined {
-  if (items.length === 0) return undefined
-  const limit = sectionTokenBudget(budgetTokens, share)
-  const kept: EntitySummary[] = []
-  const parts: string[] = []
-  let overflow: { item: EntitySummary; label: string } | undefined
-  for (const item of items) {
-    if (kept.length >= max) break
-    if (kept.some(hit => hit.id === item.id)) continue
-    const head = item.title?.trim() || item.snippet
-    const label = `${name === 'preferences' && !kept.length ? head.replace(/^偏好[:：]\s*/u, '') : head}（${item.id}）`
-    const next = kept.length === 0 ? `${prefix}${label}` : `${prefix}${[...parts, label].join('；')}`
-    if (estimateTokens(next) > limit) {
-      overflow ??= { item, label }
-      continue
-    }
-    kept.push(item)
-    parts.push(label)
-  }
-  // 都超出分段预算时仍让装配器裁决首项，保留全局预算丢弃的段级证据。
-  if (!kept.length && overflow) {
-    kept.push(overflow.item)
-    parts.push(overflow.label)
-  }
-  if (kept.length === 0) return undefined
-  return {
-    name,
-    text: `${prefix}${parts.join('；')}`,
-    entities: kept.map(item => residentEntity(item.id, item.title, item.updatedAt)),
-  }
-}
-
-function compactHits(
-  hits: readonly RecallHit[],
-  prefix: string,
-  max: number,
-  budgetTokens: number,
-  share: number,
-): ResidentCandidate | undefined {
-  if (hits.length === 0) return undefined
-  const limit = sectionTokenBudget(budgetTokens, share)
-  const kept: { readonly text: string; readonly hit: ResidentHit }[] = []
-  const seen = new Set<string>()
-  for (const hit of hits) {
-    if (seen.has(hit.entityId) || kept.length >= max) continue
-    const text = compactHit(hit)
-    if (text.length === 0) continue
-    const next = kept.length === 0 ? `${prefix}${text}` : `${prefix}${[...kept.map(item => item.text), text].join('；')}`
-    if (kept.length > 0 && estimateTokens(next) > limit) break
-    seen.add(hit.entityId)
-    kept.push({
-      text,
-      hit: residentEntity(hit.entityId, hit.title, hit.updatedAt),
-    })
-  }
-  if (kept.length === 0) return undefined
-  return {
-    name: 'states',
-    text: `${prefix}${kept.map(item => item.text).join('；')}`,
-    entities: kept.map(item => item.hit),
-  }
-}
-
-/** 看板偏好段：与旧 `compactSummaries` 同格式；行来自 `preference_board`，无 snippet 时用 summary。 */
-function compactBoardSummaries(
-  items: readonly ResidentBoardItem[],
-  prefix: string,
-  max: number,
-  budgetTokens: number,
-  name: 'profile' | 'preferences',
-  share: number,
-): ResidentCandidate | undefined {
-  const limit = sectionTokenBudget(budgetTokens, share)
-  const kept: ResidentHit[] = []
-  const parts: string[] = []
-  const seen = new Set<string>()
-  for (const item of items) {
-    if (seen.has(item.entityId) || kept.length >= max) continue
-    const label = (item.title ?? item.summary ?? '').replace(/\s+/g, ' ').trim()
-    // 标题/摘要都为空的行没有可辨识内容，注入只会浪费预算。
-    if (label.length === 0) continue
-    const line = `${label}（${item.entityId}）`
-    const next = kept.length === 0 ? `${prefix}${line}` : `${prefix}${[...parts, line].join('；')}`
-    if (kept.length > 0 && estimateTokens(next) > limit) break
-    seen.add(item.entityId)
-    const title = item.title?.trim()
-    kept.push({
-      id: item.entityId,
-      ...(title !== undefined && title.length > 0 ? { title } : {}),
-      ...(item.updatedAt !== undefined ? { updatedAt: item.updatedAt } : {}),
-    })
-    parts.push(line)
-  }
-  if (kept.length === 0) return undefined
-  return {
-    name,
-    text: `${prefix}${parts.join('；')}`,
-    entities: kept,
-  }
-}
-
-/** 看板状态段：只保留当前项目/当前任务的 in_progress/blocked/waiting（看板谓词由投影保证，这里再兜一层）。 */
-function compactBoardStates(
-  items: readonly ResidentBoardItem[],
-  prefix: string,
-  max: number,
-  budgetTokens: number,
-  share: number,
-  taskId?: string,
-): ResidentCandidate | undefined {
-  const focusable: FocusableItem[] = items.map(item => ({
+  // 先排除异任务，再由同一个预算选择器处理读模型与回退命中；无键不冒充同任务。
+  return selected.flatMap<IndexState>(item => !item.title || !item.status ? [] : [{
     id: item.entityId,
-    ...(item.status === undefined ? {} : { status: item.status }),
+    title: item.title,
+    status: item.status,
     ...(item.updatedAt === undefined ? {} : { updatedAt: item.updatedAt }),
-    ...(item.eventTime === undefined ? {} : { eventTime: item.eventTime }),
-    ...(item.taskId === undefined ? {} : { taskId: item.taskId }),
-  }))
-  const selected = selectCurrentTaskItems(focusable, taskId, max)
-  const byId = new Map(items.map(item => [item.entityId, item]))
-  const limit = sectionTokenBudget(budgetTokens, share)
-  const kept: { readonly text: string; readonly item: ResidentBoardItem }[] = []
-  const parts: string[] = []
-  for (const focus of selected) {
-    const item = byId.get(focus.id)
-    if (item === undefined) continue
-    const status = item.status
-    if (status === undefined) continue
-    const title = item.title?.trim()
-    // 看板行没有 snippet 兜底：没有标题就没有可注入内容。
-    const head = compactHitText(title ?? '')
-    if (head.length === 0) continue
-    const line = `[${status}] ${head}（${item.entityId}）`
-    const next = kept.length === 0 ? `${prefix}${line}` : `${prefix}${[...parts, line].join('；')}`
-    if (kept.length > 0 && estimateTokens(next) > limit) break
-    kept.push({ text: line, item })
-    parts.push(line)
-  }
-  if (kept.length === 0) return undefined
-  return {
-    name: 'states',
-    text: `${prefix}${parts.join('；')}`,
-    entities: kept.map(entry => residentEntity(entry.item.entityId, entry.item.title, entry.item.updatedAt)),
-  }
+    relation: focusTask && item.taskId?.trim() ? (explicitTaskId ? '同任务' : '推定') : '近期',
+  }])
 }
 
 /** 错误信息压成一行并限长：trace 要能定位回退原因，但不能塞进整段驱动错误。 */
@@ -678,8 +458,7 @@ async function readBoardsWithTimeout(
     if (result.kind === 'error') return { reason: 'error', message: errorText(result.error) }
     const { snapshot } = result
     if (
-      (snapshot.profile?.length ?? 0) === 0
-      && snapshot.preference.length === 0
+      snapshot.preference.length === 0
       && (snapshot.projectPreference?.length ?? 0) === 0
       && snapshot.state.length === 0
     ) return { reason: 'empty' }
@@ -747,18 +526,19 @@ function watermarkStaleReason(
 }
 
 /** 仅旧 fake/旧适配器使用；生产路径不再注入库索引与固定提示。 */
-function legacyIndexCandidates(index: StoreStats | undefined): ResidentCandidate[] {
+function legacyIndexCandidates(index: StoreStats | undefined, hidden: ReadonlySet<string>): ResidentCandidate[] {
   if (index === undefined) return []
   const candidates: ResidentCandidate[] = [{
     name: 'index',
     text: `库索引：memory ${index.memory}、state ${index.state}、chain ${index.chain}、archived ${index.archived}`,
     entities: [],
   }]
-  if (index.recentStates !== undefined && index.recentStates.length > 0) {
+  const recent = index.recentStates?.filter(item => !hidden.has(item.id) && isActiveState(item.status)) ?? []
+  if (recent.length) {
     candidates.push({
       name: 'index',
-      text: `最近状态：${index.recentStates.map(item => `${item.title ?? item.id}(${item.status})`).join('；')}`,
-      entities: index.recentStates.map(item => ({
+      text: `最近状态：${recent.map(item => `${item.title ?? ''}（${item.id}｜${item.status}）`).join('；')}`,
+      entities: recent.map(item => ({
         id: item.id,
         ...(item.title === undefined ? {} : { title: item.title }),
       })),
@@ -781,6 +561,8 @@ function toTraceSection(candidate: ResidentCandidate, kept: boolean, tokens: num
     kept,
     text: candidate.text,
     entityIds: candidateEntityIds(candidate),
+    ...(candidate.owner === undefined ? {} : { owner: candidate.owner }),
+    ...(candidate.selection === undefined ? {} : { selection: candidate.selection }),
     ...(candidate.source === undefined ? {} : { source: candidate.source }),
     ...(candidate.fallbackReason === undefined ? {} : { fallbackReason: candidate.fallbackReason }),
   }
@@ -863,6 +645,8 @@ export async function buildResident(
   )
   const taskId = options.taskId?.trim()
   const excluded = options.excludeEntityIds ?? new Set<string>()
+  // 任务过滤、冷却和多样性在库外裁决；不能先按展示条数截掉同任务候选。
+  const stateWindow = Math.min(24, stateLimit + 8 + excluded.size)
   const visible = <T extends { readonly entityId: string }>(items: readonly T[]): T[] =>
     excluded.size === 0 ? [...items] : items.filter(item => !excluded.has(item.entityId))
   const visibleSummaries = (items: readonly EntitySummary[]): EntitySummary[] =>
@@ -884,16 +668,17 @@ export async function buildResident(
       options.residentProfiles(query, directTimeoutMs),
       directTimeoutMs,
     )
-    if (snapshot === undefined || excluded.size === 0) return snapshot
-    const filter = (outline: ProfileChainOutline | undefined): ProfileChainOutline | undefined => {
-      if (outline === undefined || excluded.has(outline.id)) return undefined
+    if (snapshot === undefined) return undefined
+    const filter = (owner: ProfileChainOutline['owner'], key: string | undefined): ProfileChainOutline | undefined => {
+      const outline = snapshot[owner]
+      if (!key || outline?.owner !== owner || outline.key !== key || excluded.has(outline.id)) return undefined
       return {
         ...outline,
         members: outline.members.filter(member => !excluded.has(member.id)),
       }
     }
-    const user = filter(snapshot.user)
-    const workspace = filter(snapshot.workspace)
+    const user = filter('user', query.userId)
+    const workspace = filter('workspace', workspaceKey)
     return {
       ...(user === undefined ? {} : { user }),
       ...(workspace === undefined ? {} : { workspace }),
@@ -902,7 +687,7 @@ export async function buildResident(
   const loadPreferences = async (): Promise<readonly EntitySummary[] | undefined> => {
     if (options.residentPreferences !== undefined) {
       const items = await readDirectWithTimeout(
-        options.residentPreferences(Math.min(20, preferenceLimit + 6 + excluded.size), directTimeoutMs),
+        options.residentPreferences(20, directTimeoutMs),
         directTimeoutMs,
       )
       return items === undefined || excluded.size === 0
@@ -939,7 +724,7 @@ export async function buildResident(
           ...(taskId === undefined ? {} : { taskId }),
           profileLimit,
           preferenceLimit,
-          stateLimit,
+          stateLimit: stateWindow,
           // 生产路径画像链/偏好已由 store 直读，只查状态板；旧 fake 保留三块读取。
           stateOnly: !legacyMode,
         },
@@ -947,19 +732,10 @@ export async function buildResident(
       ),
     legacyMode ? loadMemories() : undefined,
   ])
-  const directProfileCandidate = directProfiles === undefined ? undefined : compactProfiles(directProfiles, budgetTokens, profileLimit)
-  // 只去除已经装入画像的成员，未装下的条目仍可竞争偏好预算；不修改记忆或标签。
-  const indexed = new Set(directProfileCandidate?.entities.map(item => item.id))
-  const selectedPreferences = directPreferences?.filter(item => {
-    if (indexed.has(item.id) || isReleaseReport(item)) return false
-    indexed.add(item.id)
-    return true
-  })
-  const fallbackPreferenceItems = selectedPreferences ?? (legacy === undefined ? undefined : visibleSummaries(legacy.preferences))
-  let candidates: ResidentCandidate[]
+  const fallbackPreferenceItems = directPreferences ?? (legacy === undefined ? undefined : visibleSummaries(legacy.preferences))
   let recalledStates: RecallResult | undefined
   let fallbackReason: string | undefined
-  let usedBoards = false
+  let legacyIndex: StoreStats | undefined
 
   // 读模型有行也可能已经落后：worker 停摆时水位不再前进。超龄且仍有未投影任务就回退写模型。
   const staleReason = boardOutcome?.snapshot === undefined
@@ -970,58 +746,10 @@ export async function buildResident(
         legacyMode,
       )
 
-  if (boardOutcome?.snapshot !== undefined && staleReason === undefined) {
-    usedBoards = true
-    const profileCandidate = directProfiles !== undefined
-      ? directProfileCandidate
-      : legacyMode
-        ? compactBoardSummaries(
-            visible(boardOutcome.snapshot.profile ?? []),
-            '画像：',
-            profileLimit,
-            budgetTokens,
-            'profile',
-            RESIDENT_SECTION_SHARES.profile,
-          )
-        : undefined
-    const preferenceCandidate = legacyMode
-      ? (boardOutcome.snapshot.preference.length > 0 || (boardOutcome.snapshot.projectPreference?.length ?? 0) > 0
-          ? compactBoardSummaries(
-              // 旧读模型兼容：不再按项目/适用性过滤，偏好索引一次取当前可见行。
-              visible([...(boardOutcome.snapshot.projectPreference ?? []), ...boardOutcome.snapshot.preference]),
-              '偏好：',
-              preferenceLimit,
-              budgetTokens,
-              'preferences',
-              RESIDENT_SECTION_SHARES.preferences,
-            )
-          : fallbackPreferenceItems === undefined
-            ? undefined
-            : compactSummaries(fallbackPreferenceItems, '偏好：', preferenceLimit, budgetTokens, 'preferences', RESIDENT_SECTION_SHARES.preferences))
-      : fallbackPreferenceItems !== undefined
-        ? compactSummaries(fallbackPreferenceItems, '偏好：', preferenceLimit, budgetTokens, 'preferences', RESIDENT_SECTION_SHARES.preferences)
-        : undefined
-    const stateCandidate = compactBoardStates(
-      visible(boardOutcome.snapshot.state),
-      '当前状态：',
-      stateLimit,
-      budgetTokens,
-      RESIDENT_SECTION_SHARES.states,
-      taskId,
-    )
-    // 读模型路径不查 stats：T0 的 SQL 预算就是看板查询本身。
-    const profileSource: ResidentSectionSource = directProfiles === undefined ? 'read-model' : 'write-model'
-    const preferenceSource: ResidentSectionSource = directPreferences === undefined ? 'read-model' : 'write-model'
-    candidates = [
-      ...(profileCandidate === undefined ? [] : [{ ...profileCandidate, source: profileSource }]),
-      ...(preferenceCandidate === undefined ? [] : [{ ...preferenceCandidate, source: preferenceSource }]),
-      ...(stateCandidate === undefined ? [] : [{ ...stateCandidate, source: 'read-model' as const }]),
-      ...(legacyMode ? [legacyToolHint] : []),
-    ]
-  } else {
+  const snapshot = staleReason === undefined ? boardOutcome?.snapshot : undefined
+  if (!snapshot) {
     if (boardOutcome !== undefined) fallbackReason = staleReason ?? fallbackReasonOf(boardOutcome)
-    const [memories, states, index] = await Promise.all([
-      legacy,
+    const [states, index] = await Promise.all([
       projectKey === undefined ? Promise.resolve(undefined) : engine.recall({
         query: '当前项目 进行中 阻塞中 等待中',
         scenario: 'session-start',
@@ -1029,7 +757,7 @@ export async function buildResident(
         projectKey,
         kind: 'state',
         status: ['in_progress', 'blocked', 'waiting'],
-        limit: stateLimit,
+        limit: stateWindow,
         // RET-11：状态看板只需要 state_board 一条通道；不能为几条状态跑完整六通道 +
         // 图扩展 + 重排富化。计划里的 providers.enabled 会记录这次限定，可审计。
         channels: ['state_board'],
@@ -1041,64 +769,48 @@ export async function buildResident(
       legacyMode && stats !== undefined ? stats().catch(() => undefined) : Promise.resolve(undefined),
     ])
     recalledStates = states
-    // 状态按当前任务/最近状态筛选：写模型路径同样要排除其它任务的旧状态。
-    const stateHits = visible((states?.hits ?? []).map(hit => ({ ...hit, entityId: hit.entityId })))
-    const stateById = new Map(stateHits.map(hit => [hit.entityId, hit]))
-    const selectedStates = selectCurrentTaskItems(
-      stateHits.map(hit => ({
-        id: hit.entityId,
-        ...(hit.status === undefined ? {} : { status: hit.status }),
-        ...(hit.updatedAt === undefined ? {} : { updatedAt: hit.updatedAt }),
-        ...(hit.eventTime === undefined ? {} : { eventTime: hit.eventTime }),
-        ...(hit.taskId === undefined ? {} : { taskId: hit.taskId }),
-      })),
-      taskId,
-      stateLimit,
-    ).flatMap(item => {
-      const hit = stateById.get(item.id)
-      return hit === undefined ? [] : [hit]
-    })
-    const profileCandidate = directProfiles !== undefined
-      ? directProfileCandidate
-      : legacyMode && memories !== undefined && memories.profile.length > 0
-        ? compactSummaries(memories.profile, '画像：', profileLimit, budgetTokens, 'profile', RESIDENT_SECTION_SHARES.profile)
-        : undefined
-    const lazyPreferences = legacyMode && fallbackPreferenceItems === undefined && preferences !== undefined
-      ? await preferences(preferenceLimit).catch(() => undefined)
-      : undefined
-    const fallbackPreferences = fallbackPreferenceItems
-      ?? lazyPreferences
-      ?? (memories === undefined ? undefined : visibleSummaries(memories.preferences))
-    const preferenceCandidate = fallbackPreferences === undefined
-      ? undefined
-      : compactSummaries(fallbackPreferences, '偏好：', preferenceLimit, budgetTokens, 'preferences', RESIDENT_SECTION_SHARES.preferences)
-    candidates = [
-      profileCandidate,
-      preferenceCandidate,
-      compactHits(selectedStates, '当前状态：', stateLimit, budgetTokens, RESIDENT_SECTION_SHARES.states),
-      ...(legacyMode ? legacyIndexCandidates(index) : []),
-      ...(legacyMode ? [legacyToolHint] : []),
-    ]
-      .filter((candidate): candidate is ResidentCandidate => candidate !== undefined)
-      // 回退路径的每一段都来自写模型；fallbackReason 只在真的尝试过读模型时出现。
-      .map(candidate => ({
-        ...candidate,
-        source: 'write-model' as const,
-        ...(fallbackReason === undefined ? {} : { fallbackReason }),
-      }))
+    legacyIndex = index
   }
 
-  // 空 T0 不注入 header：没有画像/偏好/状态内容时，连索引与工具提示一起不注入，
-  // 让宿主写空串清掉上一轮常驻文本（RUN-04）。
-  if (!candidates.some(candidate => (
-    candidate.name === 'profile' || candidate.name === 'preferences' || candidate.name === 'states'
-  ))) {
-    candidates = []
-  }
-
+  // 只有显式绑定链能生成画像；即使是兼容读取器也不能从 profile 板或标签补画像。
+  const fromBoard = legacyMode && snapshot ? visible([
+    ...(snapshot.projectPreference ?? []), ...snapshot.preference,
+  ]).filter(item => item.kind !== 'profile') : []
+  const lazyPreferences = !snapshot && legacyMode && fallbackPreferenceItems === undefined && preferences
+    ? await preferences(preferenceLimit).catch(() => undefined)
+    : undefined
+  const preferenceRows = fromBoard.length ? fromBoard.map(item => ({
+    id: item.entityId,
+    title: item.title ?? item.summary ?? '',
+    ...(item.updatedAt === undefined ? {} : { updatedAt: item.updatedAt }),
+  })) : visibleSummaries(fallbackPreferenceItems ?? lazyPreferences ?? [])
+    .filter(item => item.kind === 'memory' && item.isCurrent && !item.archived && item.lifecycle === 'active')
+  const stateRows = visible<FocusableItem>(snapshot
+    ? snapshot.state.filter(item => item.projectKey === undefined || item.projectKey === projectKey)
+    : (recalledStates?.hits ?? []).filter(hit => hit.kind === 'state' && hit.lifecycle === 'active'
+      && hit.scope.kind === 'project' && hit.scope.projectKey === projectKey))
   const traceId = newId('trace')
   const headerText = injectionHeader(RESIDENT_HEADER)
   const headerTokens = estimateTokens(headerText)
+  const indexes = selectResidentIndexes({
+    profiles: directProfiles ?? {},
+    preferences: preferenceRows,
+    states: selectCurrentTaskItems(stateRows, taskId),
+    stateIds: new Set(stateRows.map(item => item.entityId)),
+    profileLimit, preferenceLimit, stateLimit,
+    intent: options.intent ?? '',
+    budget: budgetTokens - headerTokens - 1,
+  })
+  const candidates: ResidentCandidate[] = indexes.map(candidate => ({
+    ...candidate,
+    source: (candidate.name === 'states' && snapshot) || (candidate.name === 'preferences' && fromBoard.length)
+      ? 'read-model' : 'write-model',
+    ...(fallbackReason === undefined ? {} : { fallbackReason }),
+  }))
+  if (legacyMode && candidates.some(item => estimateTokens(item.text) + headerTokens + 1 <= budgetTokens)) {
+    const hidden = new Set([...excluded, ...stateRows.map(row => row.entityId)])
+    candidates.push(...legacyIndexCandidates(legacyIndex, hidden), legacyToolHint)
+  }
   // 候选段先变成 ContextBlock：trust/risk 由 security/trust 分类，装配器只负责
   // 预算/去重/隔离/转义。常驻层是“整段要么进、要么不进”，所以 truncateBlocks=false。
   const blocks = candidates.map((candidate, index) => {
@@ -1110,7 +822,8 @@ export async function buildResident(
       origin: candidateOrigin(candidate),
       entityIds,
       refs: entityIds,
-      scope: { kind: 'global' },
+      scope: projectKey && (candidate.owner === 'workspace' || candidate.name === 'states')
+        ? { kind: 'project', projectKey } : { kind: 'global' },
     })
   })
   const assembled = promptAssembler.assemble(blocks, {
@@ -1133,15 +846,14 @@ export async function buildResident(
     headerTokens,
   )]
   const droppedSections: string[] = receipt.injected ? [] : ['header']
-  const keptBlockIds = new Set<string>()
   candidates.forEach((candidate, index) => {
     const block = blocks[index]
     const blockReceipt = block === undefined ? undefined : receiptById.get(block.id)
     const kept = blockReceipt?.kept === true
-    if (kept && block !== undefined) keptBlockIds.add(block.id)
     sections.push({
       ...toTraceSection(candidate, kept, blockReceipt?.tokens ?? 0),
-      ...(blockReceipt?.quarantined === true ? { quarantined: true } : {}),
+      ...(!kept || blockReceipt?.quarantined ? { entityIds: [], selection: [] } : {}),
+      ...(blockReceipt?.quarantined === true ? { quarantined: true, text: '[已隔离]' } : {}),
       ...(blockReceipt?.truncated === true ? { truncated: true } : {}),
     })
     if (!kept) droppedSections.push(candidate.name)
@@ -1158,36 +870,18 @@ export async function buildResident(
     entityIds: receiptEntityIds,
   })
 
-  const profileBlock = candidates.findIndex(candidate => candidate.name === 'profile')
-  const preferenceBlock = candidates.findIndex(candidate => candidate.name === 'preferences')
-  const stateBlock = candidates.findIndex(candidate => candidate.name === 'states')
-  const profileBlockId = profileBlock < 0 ? undefined : residentBlockId(candidates[profileBlock] as ResidentCandidate, profileBlock)
-  const preferenceBlockId = preferenceBlock < 0 ? undefined : residentBlockId(candidates[preferenceBlock] as ResidentCandidate, preferenceBlock)
-  const stateBlockId = stateBlock < 0 ? undefined : residentBlockId(candidates[stateBlock] as ResidentCandidate, stateBlock)
-  const blockVisible = (blockId: string | undefined): boolean => blockId !== undefined
-    && keptBlockIds.has(blockId)
-    && !receipt.quarantinedIds.includes(blockId)
-
-  // 兼容旧的写模型通知，也只允许逐实体 receipt 里可见的状态；生产路径由宿主在准入后提交。
-  if (recalledStates !== undefined && onRecall !== undefined && blockVisible(stateBlockId)) {
-    const ids = new Set(receipt.entities?.filter(item => item.section === 'states' && item.state === 'kept')
-      .map(item => item.entityId))
-    notifyHits(recalledStates.traceId, recalledStates.hits.filter(hit => ids.has(hit.entityId)), onRecall)
-  }
-
-  // 命中列表与逐实体 receipt 同源：段 kept 且未被隔离时，段里的实体都真的在文本里。
-  const profileCandidate = profileBlock < 0 ? undefined : candidates[profileBlock]
-  const preferenceCandidate = preferenceBlock < 0 ? undefined : candidates[preferenceBlock]
-  const stateCandidate = stateBlock < 0 ? undefined : candidates[stateBlock]
-  const profileHits = blockVisible(profileBlockId) && profileCandidate !== undefined
-    ? profileCandidate.entities
-    : []
-  const preferenceHits = blockVisible(preferenceBlockId) && preferenceCandidate !== undefined
-    ? preferenceCandidate.entities
-    : []
-  const stateHits = usedBoards && blockVisible(stateBlockId) && stateCandidate !== undefined
-    ? stateCandidate.entities
-    : []
+  // 画像按绑定独立隔离；所有出口只认装配后的同一份逐实体回执，不能只看首个同名段。
+  const hitsOf = (section: string): ResidentHit[] => (receipt.entities ?? []).flatMap(item =>
+    item.section !== section || item.state !== 'kept' ? [] : [{
+      id: item.entityId,
+      ...(item.title === undefined ? {} : { title: item.title }),
+      ...(item.updatedAt === undefined ? {} : { updatedAt: item.updatedAt }),
+    }])
+  const profileHits = hitsOf('profile')
+  const preferenceHits = hitsOf('preferences')
+  const states = hitsOf('states')
+  if (recalledStates && states.length) onRecall?.({ traceId: recalledStates.traceId, hits: states })
+  const stateHits = snapshot ? states : []
 
   return {
     text: assembled.text,
@@ -1275,7 +969,9 @@ export async function buildEventRecallText(
     injected: false,
   })
   if (result.hits.length === 0) return ''
-  const compacted = compact(result, EVENT_RECALL_MAX_HITS, excludeEntityIds)
+  const candidates = compact(result, 6, excludeEntityIds)
+  const overhead = estimateTokens(injectionHeader(EVENT_RECALL_HEADER) + EVENT_RECALL_PREFIX) + 2
+  const compacted = evidencePack(candidates, EVENT_RECALL_MAX_HITS, budgetTokens - overhead)
   if (compacted.length === 0) return ''
   const blocks = compacted.map(entry => dataBlock({
     id: entry.hit.entityId,
@@ -1343,7 +1039,7 @@ function eventRecallEntityReceipts(
       continue
     }
     if (!text.includes(entry.hit.entityId)) continue
-    const title = entry.hit.title?.trim()
+    const title = entry.hit.passageOffset === undefined ? entry.hit.title?.trim() : undefined
     items.push({
       traceId,
       entityId: entry.hit.entityId,

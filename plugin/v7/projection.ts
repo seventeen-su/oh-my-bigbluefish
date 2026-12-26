@@ -25,6 +25,7 @@ import type { Clock } from '../../packages/v7/src/ports/clock.js'
 import type { Logger } from '../../packages/v7/src/ports/jobs.js'
 import { RESOURCE_STOP_TIMEOUT_MS, settleWithin } from './supervisor.js'
 import { messageOf } from './messages.js'
+import { backfillFragments } from '../../packages/v7/src/adapters/postgres/fragments.js'
 
 export interface ProjectionRuntimeDeps {
   readonly databaseUrl: string
@@ -54,6 +55,21 @@ export interface ProjectionRuntime {
 export function createProjectionRuntime(deps: ProjectionRuntimeDeps): ProjectionRuntime {
   const { databaseUrl, store, clock, logger } = deps
   let projectionStarted = false
+  let indexing: Promise<void> | undefined
+  const resumeIndex = (): void => {
+    if (closing || indexing) return
+    indexing = (async () => {
+      let count = 0
+      while (!closing) {
+        const processed = await backfillFragments(store.db)
+        if (!processed) break
+        count += processed
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      if (count) logger.info('长正文片段已续建', { count })
+    })().catch(error => { logger.warn('片段续建中断，下次启动或重连继续', messageOf(error)) })
+      .finally(() => { indexing = undefined })
+  }
   /** 生命周期闸门：dispose 之后不再启动，也不把引用写回。 */
   let closing = false
   let stopped = false
@@ -115,9 +131,11 @@ export function createProjectionRuntime(deps: ProjectionRuntimeDeps): Projection
       // LISTEN 断线重连后做一次有界对账（扫一次 lag 并叫醒），不引入固定轮询。
       notifier.onReconnect(() => {
         logger.info('投影 LISTEN 已重连', notifier.status())
+        resumeIndex()
         deps.onReconnect()
       })
       projectionStarted = true
+      resumeIndex()
       logger.info('投影 worker 已启动', { projections: worker.projections(), recovered })
     } catch (error) {
       projectionWorker = undefined
@@ -152,6 +170,7 @@ export function createProjectionRuntime(deps: ProjectionRuntimeDeps): Projection
     projectionNotifier = undefined
     projectionStarted = false
     await Promise.all([
+      ...(indexing === undefined ? [] : [indexing]),
       ...(worker === undefined ? [] : [settleWithin(worker.stop(), RESOURCE_STOP_TIMEOUT_MS)]),
       ...(readApi === undefined ? [] : [settleWithin(readApi.close(), RESOURCE_STOP_TIMEOUT_MS)]),
       ...(notifier === undefined ? [] : [settleWithin(notifier.close(), RESOURCE_STOP_TIMEOUT_MS)]),
@@ -169,6 +188,9 @@ export function createProjectionRuntime(deps: ProjectionRuntimeDeps): Projection
     }
     try {
       const lag = await projectionReadApi.lag()
+      const pending = await store.db.queryWithin<{ n: string }>(500,
+        'select count(*) as n from omb.fragment_pending p join omb.available_entity_view v using (entity_id)')
+      if (Number(pending.rows[0]?.n) > 0) resumeIndex()
       // status 也是一次有界的“叫醒”机会：worker 停摆（NOTIFY 丢了/连接刚恢复）时
       // 不该等到下一次写入才恢复。这里只 wake，不 tick、不轮询。
       if (lag.some(item => item.due > 0)) projectionWorker?.wake()
@@ -176,6 +198,7 @@ export function createProjectionRuntime(deps: ProjectionRuntimeDeps): Projection
       const registered = new Set(REGISTERED_PROJECTIONS.map(item => item.projection))
       return [
         'projection=ok',
+        `fragmentPending=${pending.rows[0]?.n ?? 'unknown'}`,
         ...lag.map(item => [
           `projectionLag:${item.projection}`,
           `pending=${item.pending}`,

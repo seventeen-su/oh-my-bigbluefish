@@ -3,14 +3,11 @@ import type { JsonValue } from '../../domain/json.js'
 import type { WorkflowDefinition } from './definition.js'
 
 /**
- * 真实业务 workflow 定义：忘记任务（`omb.forget`）。
- *
- * 为什么是 workflow 而不是一条 pg-boss 任务：遗忘是「按显著度衰减逐条归档」的多步副作用，
- * 需要重放稳定的 commandId、崩溃后从 step checkpoint 继续、失败/死信可见。WorkflowRuntime
- * 提供这三样；pg-boss 只保证「执行一次/重试」，没有 step 级 checkpoint。
+ * 低活跃记忆再发现。保留 `omb.forget` / `forget` / `archive` 的编排标识，
+ * 让已有 timer、排队、崩溃恢复和死信重放也只建立内容重叠关系，不归档实体。
  *
  * 确定性：步骤内不读系统时间/随机数——时间只来自 `ctx.now`（注入的 Clock），幂等键只来自
- * `ctx.commandId`（`<runId>:<step>`，重试/租约过期/人工重放都相同）。实际归档逻辑与后台
+ * `ctx.commandId`（`<runId>:<step>`，重试/租约过期/人工重放都相同）。再发现逻辑与后台
  * 队列入口共用 `jobs/consolidate.ts` 的 `runForget`，所以两条入口行为一致。
  *
  * 节奏：本定义只负责「一期内的执行」。本期结束后由 `rearm` 把同一个 dedupeKey 的 timer
@@ -31,7 +28,10 @@ export interface ForgetStepRequest {
 }
 
 export interface ForgetStepResult {
-  readonly archived: number
+  readonly archived: 0
+  readonly scanned: number
+  readonly linked: number
+  readonly skipped: number
   /** 与请求同源的幂等键，写进 run state 便于审计。 */
   readonly commandId: string
   /** 本次执行的时钟读数（ISO），来自 `ctx.now`。 */
@@ -39,7 +39,7 @@ export interface ForgetStepResult {
 }
 
 export interface ForgetWorkflowDeps {
-  /** 与后台队列入口共用的同一个 handler（`runForget`），不得另写一份归档逻辑。 */
+  /** 与后台队列入口共用的同一个 handler（`runForget`），不归档或改写候选。 */
   forget(request: ForgetStepRequest): Promise<ForgetStepResult>
   /**
    * 本期真实执行结束后把 timer 续到下一期（同一个 dedupeKey 重排期）。
@@ -55,7 +55,7 @@ export interface ForgetWorkflowDeps {
  * 构造 forget workflow 定义。
  *
  * `initial` 只放工作流意图标记；start 时传入的额外 JSON 字段会原样带到步骤输出里，
- * 所以一次 run 的 state 同时记录了「输入上下文 + 本期归档结果 + 命令幂等键 + 时钟读数」。
+ * 所以一次 run 的 state 同时记录了「输入上下文 + 本期再发现结果 + 命令幂等键 + 时钟读数」。
  */
 export function createForgetWorkflow(deps: ForgetWorkflowDeps): WorkflowDefinition {
   return {
@@ -75,12 +75,15 @@ export function createForgetWorkflow(deps: ForgetWorkflowDeps): WorkflowDefiniti
             const nextState: JsonValue = {
               ...carriedState(state),
               archived: result.archived,
+              scanned: result.scanned,
+              linked: result.linked,
+              skipped: result.skipped,
               commandId: result.commandId,
               at: result.at,
             }
             return { state: nextState, next: null }
           } finally {
-            // 与队列入口「执行完再续期」同一语义：即使归档失败也续下一期（失败本身由
+            // 与队列入口「执行完再续期」同一语义：即使关联失败也续下一期（失败本身由
             // step 的重试/死信暴露）；续期抛错会覆盖 step 结果并触发重试。
             await deps.rearm()
           }

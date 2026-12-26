@@ -149,9 +149,12 @@ export async function assertTransferSchema(db: PostgresDb): Promise<void> {
   const result = await db.queryWithin<{ ready: boolean }>(2_000, `select
     to_regclass('omb.transfer_binding') is not null
     and to_regclass('omb.transfer_group') is not null
-    and to_regclass('omb.available_entity_view') is not null as ready`)
+    and to_regclass('omb.available_entity_view') is not null
+    and to_regclass('omb.recall_fragment') is not null
+    and to_regclass('omb.fragment_pending') is not null
+    and to_regclass('omb.recall_arc') is not null as ready`)
   if (result.rows[0]?.ready !== true) {
-    throw new Error('OMB 数据库需要升级到迁移 028；用迁移角色运行 scripts/v7-db-setup.mjs --check 检查，再执行升级')
+    throw new Error('OMB 数据库需要升级到迁移 029；用迁移角色运行 scripts/v7-db-setup.mjs --check 检查，再执行升级')
   }
 }
 
@@ -188,6 +191,8 @@ export async function truncateAll(connectionString: string): Promise<void> {
       'omb.chain_member',
       'omb.link',
       'omb.embedding',
+      'omb.fragment_pending',
+      'omb.recall_fragment',
       'omb.attribute',
       'omb.entity_view',
       'omb.evidence',

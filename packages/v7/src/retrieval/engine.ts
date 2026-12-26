@@ -28,7 +28,8 @@ import { gateCandidates } from './gate.js'
 import { filterManual, hasManualEvidence } from './manual.js'
 import { runExpansionProviders, type ExpansionRunResult } from './providers/index.js'
 import { rerankPrior, type PriorResult } from './rerank.js'
-import { assessAspects, facetLabel, type AspectAssessment } from './strict.js'
+import { locateEvidence } from './local-evidence.js'
+import { facetLabel, type AspectAssessment } from './strict.js'
 import type {
   EmptyReason,
   ExpansionStats,
@@ -186,7 +187,8 @@ function chainMembershipsOf(
     })
   }
   return result
-    .sort((left, right) => (left.title ?? left.id).localeCompare(right.title ?? right.id))
+    .sort((left, right) => (chains.get(left.id)?.depths?.get(hitId) ?? 1) - (chains.get(right.id)?.depths?.get(hitId) ?? 1)
+      || (left.title ?? left.id).localeCompare(right.title ?? right.id))
     .slice(0, 4)
 }
 
@@ -452,11 +454,13 @@ export class RecallEngine {
     }
 
     const summaryMap = new Map<string, EntitySummary>()
+    const offsets = new Map<string, number>()
+    const evidenceTerms = plan.terms.map(item => item.term)
     let summariesFailed = false
     const summaryIds = gate.passed.map(candidate => candidate.entityId)
     if (deadline.remainingMs() < MIN_POST_READ_MS) return deadlineEmpty('实体摘要读取')
     try {
-      const step = await runWithinDeadline(deadline, '实体摘要读取', timeoutMs => this.store.summaries(summaryIds, timeoutMs, plan.filters))
+      const step = await runWithinDeadline(deadline, '实体摘要读取', timeoutMs => this.store.summaries(summaryIds, timeoutMs, { ...plan.filters, evidenceTerms }))
       if (step.status === 'deadline') {
         warnings.push(step.message)
         return deadlineEmpty('实体摘要读取')
@@ -554,9 +558,11 @@ export class RecallEngine {
         )
         continue
       }
-      if (strict !== undefined) {
-        if (deadline.remainingMs() <= 0) return deadlineEmpty('严格切面判定')
-        const assessment = assessAspects(strict.facets, summary, strict.settings, strict.required, strict.alternatives)
+      if (deadline.remainingMs() <= 0) return deadlineEmpty('严格切面判定')
+      const located = locateEvidence(summary, strict, evidenceTerms)
+      if (located.offset !== undefined) offsets.set(summary.id, located.offset)
+      const assessment = located.assessment
+      if (assessment) {
         if (!assessment.passed) {
           aspectRejections.push(explainAspectRejection({
             entityId: candidate.entityId,
@@ -573,7 +579,7 @@ export class RecallEngine {
         }
         aspectEvidence.set(candidate.entityId, assessment)
       }
-      filtered.push({ candidate, summary })
+      filtered.push({ candidate, summary: located.summary })
     }
 
     const strictExplanation: StrictExplanation | undefined = strict === undefined || aspectRejections.length === 0
@@ -726,12 +732,17 @@ export class RecallEngine {
       if (aspects !== undefined && strict !== undefined) {
         why.push(`aspect:${aspects.matched.length}/${aspects.matched.length + aspects.missing.length} required=${aspects.required}`)
       }
+      const offset = offsets.get(candidate.entityId)
+      if (offset !== undefined) why.push(`body@${offset}`)
       const memberships = chainMembershipsOf(candidate.entityId, displayChains)
       return {
         entityId: candidate.entityId,
         kind: item.summary.kind,
         ...(item.summary.title === undefined ? {} : { title: item.summary.title }),
         snippet: item.summary.snippet,
+        ...(offset === undefined ? {} : { passageOffset: offset }),
+        ...(item.summary.previousStatus ? { previousStatus: item.summary.previousStatus } : {}),
+        ...(item.summary.childCount === undefined ? {} : { childCount: item.summary.childCount }),
         ...(item.summary.category === undefined ? {} : { category: item.summary.category }),
         ...(item.summary.status === undefined ? {} : { status: item.summary.status }),
         scope: item.summary.scope,

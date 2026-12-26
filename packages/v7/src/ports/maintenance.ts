@@ -27,13 +27,13 @@ export interface CoRecallPair {
   readonly count: number
 }
 
-export interface Forgettable {
+export interface RediscoveryCandidate {
   readonly id: string
   readonly salience: number
   readonly category?: Category
   readonly pinned: boolean
   readonly updatedAt: string
-  /** 选择时的 revision：归档必须用它做 CAS，不能把之后的新状态归档。 */
+  /** 候选只是只读快照；重读发现版本变化时跳过，避免关联过期内容。 */
   readonly revision: number
 }
 
@@ -68,21 +68,29 @@ export interface RecentFilter {
   readonly excludePinned?: boolean
 }
 
-export interface MergeTarget {
+export interface OverlapTarget {
   readonly id: string
   readonly revision: number
 }
 
+/** 仅记录匹配依据的统计值，不存原文，不计入采用或事实证据。 */
+export interface OverlapBasis {
+  readonly mode: 'dedupe' | 'rediscover'
+  readonly sharedTerms: number
+  readonly jaccard: number
+  readonly cosine?: number
+}
+
 export interface MaintenanceQueries {
-  /** 对候选两端做版本校验；补属性、双向关系和归档必须同成同败。 */
-  mergeMemories(canonical: MergeTarget, duplicate: MergeTarget): Promise<boolean>
+  /** 两端版本匹配时至多创建一个无向关系；不修改任何实体。 */
+  linkOverlap(a: OverlapTarget, b: OverlapTarget, basis: OverlapBasis): Promise<boolean>
   staleDynamic(limit: number): Promise<string[]>
   /** 某次写入（root）的依赖失效目标：直接依赖优先、陈旧优先、最近访问优先。 */
   dependencyTargets(rootEntityId: string, limit: number): Promise<readonly DependencyStaleTarget[]>
   missingEmbeddings(limit: number, model?: string): Promise<string[]>
   recent(limit: number, filter?: RecentFilter): Promise<RecentEntity[]>
   coRecallPairs(limit: number): Promise<CoRecallPair[]>
-  forgettable(limit: number, threshold: number): Promise<Forgettable[]>
+  rediscoveryCandidates(limit: number, threshold: number, period: number): Promise<RediscoveryCandidate[]>
   attrAliasCandidates(limit: number): Promise<AttrAliasCandidate[]>
   brokenReferences(limit: number): Promise<BrokenReference[]>
   /** 事件驱动的定向引用腐化：只查指向该实体属性的引用（target = 被改实体）。 */

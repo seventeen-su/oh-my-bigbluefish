@@ -13,7 +13,7 @@ import {
   handleEmbedSweep,
   handleExtract,
   handleExtractArtifact,
-  handleForget,
+  runForget,
   handleLinkSuggest,
   handleRefresh,
   handleReferenceRot,
@@ -122,7 +122,7 @@ export function createConsolidationJobRunners(deps: ConsolidationDeps): Consolid
       const result = options.entityId === undefined
         ? await handleDedupe(deps, options.limit)
         : await handleDedupeFor(deps, options.entityId)
-      return { merged: result.merged }
+      return { merged: result.merged, linked: result.linked }
     },
     'omb.conflict': async payload => {
       const options = consolidationJobPayloadOf(payload)
@@ -135,9 +135,10 @@ export function createConsolidationJobRunners(deps: ConsolidationDeps): Consolid
       const result = await handleLinkSuggest(deps)
       return { linked: result.linked, grouped: result.grouped }
     },
-    'omb.forget': async () => {
-      const result = await handleForget(deps)
-      return { archived: result.archived, skipped: result.skipped }
+    'omb.forget': async (payload, context) => {
+      const { limit } = consolidationJobPayloadOf(payload)
+      const { archived, scanned, linked, skipped } = await runForget(deps, { ...context, ...(limit === undefined ? {} : { limit }) })
+      return { archived, scanned, linked, skipped }
     },
     'omb.attr-alias': async () => {
       const result = await handleAttrAlias(deps)

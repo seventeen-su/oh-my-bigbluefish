@@ -7,7 +7,7 @@ import { OmbFailure, conflict, internal, invalid, notFound } from '../../domain/
 import { newId } from '../../domain/ids.js'
 import { isPlainObject, type JsonValue } from '../../domain/json.js'
 import type { EntityLifecycle, RetractResult, SupersedeResult } from '../../domain/lifecycle.js'
-import { deriveReferences, deriveSearchText, deriveTriggers, normalizeWrite, type NormalizedWrite } from '../../domain/validation.js'
+import { deriveReferences, deriveSearchText, deriveTriggers, type NormalizedWrite } from '../../domain/validation.js'
 import type { AuditEntry, RollbackResult } from '../../ports/observability.js'
 import {
   duplicateCommandFailure,
@@ -19,8 +19,8 @@ import {
   type DomainEvent,
   type PreparedCommand,
 } from '../../app/commands/index.js'
-import { missingMergeAttributes, preparePatchWrite } from '../../app/commands/patch.js'
-import type { MergeTarget } from '../../ports/maintenance.js'
+import { compatibleMemories } from '../../jobs/overlap.js'
+import type { OverlapBasis, OverlapTarget } from '../../ports/maintenance.js'
 import { embeddingBody } from '../../app/embedding.js'
 import type { ProjectionName } from '../../app/projections/types.js'
 import type { ProjectionTaskStore } from '../../app/projections/tasks.js'
@@ -62,7 +62,6 @@ import {
   replaceChainMembers,
   replaceReferences,
   selectAttributes,
-  upsertRegistry,
   upsertView,
 } from './writer-tables.js'
 
@@ -299,7 +298,7 @@ export class AttributeWriter implements CommandWriter {
       }
     }
     // 内容级幂等（第二层）：同 scope/category/关键属性/时间的内容复用原实体，新证据并入证据集。
-    // 并发同内容写入用事务级 advisory lock 串行化（只有 memory 参与；归档行不参与，遗忘后可重写）。
+    // 并发同内容写入用事务级 advisory lock 串行化（只有 memory 参与；归档行不参与，显式归档后可重写）。
     // 被取代/被证伪的历史条目也不参与：同一内容重新断言必须落成新的当前事实，不能把证据
     // 并入旧事实再把历史条目当作本次写入结果返回。
     const contentHash = contentHashOf(input)
@@ -373,15 +372,15 @@ export class AttributeWriter implements CommandWriter {
     )
     const entityRow = entityResult.rows[0]
     if (entityRow === undefined) throw new OmbFailure(internal('实体写入没有返回行'))
-    await insertAttributes(client, input.id, input.attributes)
+    const persisted = await insertAttributes(client, input.id, input.attributes, true)
     await insertEvidence(client, input.id, meta.evidence, contentHash)
-    await upsertRegistry(client, input.attributes)
-    // trigger_key/reference/entity_view 都从同一事务内读回的属性行派生（唯一真源）。
-    const persisted = await selectAttributes(asAttributeQuery(client), input.id)
     const references = deriveReferences(persisted)
     await lockTransferTargets(client, [...references.map(reference => reference.targetEntityId), ...(input.group ?? [])])
-    await replaceReferences(client, input.id, references)
-    await replaceReferenceDependencyEdges(client, input.id, input.kind, references)
+    // 新主键不可能有来自该实体的旧引用；patch/恢复仍必须清除旧边。
+    if (references.length > 0) {
+      await replaceReferences(client, input.id, references)
+      await replaceReferenceDependencyEdges(client, input.id, input.kind, references)
+    }
     await insertTriggers(client, input.id, deriveTriggers(persisted))
     if (input.kind === 'chain' && input.group !== undefined) {
       await assertChainMemberKinds(client, input.group)
@@ -414,42 +413,50 @@ export class AttributeWriter implements CommandWriter {
     }
   }
 
-  /** 同一合并使用一个事务与关联号，保留每条命令的独立审计和逆操作。 */
-  async mergeMemories(canonical: MergeTarget, duplicate: MergeTarget): Promise<boolean> {
-    if (canonical.id === duplicate.id) return false
+  /** 只提交一条可回滚的弱关联；稳定锁序同时保护两端版本、每端边数与反向并发。 */
+  async linkOverlap(a: OverlapTarget, b: OverlapTarget, basis: OverlapBasis): Promise<boolean> {
+    if (a.id === b.id) return false
+    const [from, to] = a.id < b.id ? [a, b] : [b, a]
+    const ids = [from.id, to.id]
+    const commandId = `job:overlap:${JSON.stringify(ids)}`
     try {
       return await this.db.transaction(async client => {
-        const ids = [canonical.id, duplicate.id]
         const locked = await client.query<EntityRow>(
           'select * from omb.entity where id = any($1::text[]) order by id for update', [ids],
         )
         if (locked.rowCount !== 2 || (await pendingTransferIds(client, ids)).size > 0) return false
         const entities = new Map<string, Entity>()
         for (const row of locked.rows) {
-          const expected = row.id === canonical.id ? canonical.revision : duplicate.revision
-          if (Number(row.revision) !== expected) throw new OmbFailure(conflict(`合并对象已更新：${row.id}`))
-          if (row.kind !== 'memory' || row.pinned || row.archived_at !== null || !row.is_current || row.lifecycle !== 'active') return false
+          if (Number(row.revision) !== (row.id === from.id ? from.revision : to.revision)) return false
           entities.set(row.id, mapEntity(row, await selectAttributes(asAttributeQuery(client), row.id)))
         }
-        const keep = entities.get(canonical.id)
-        const remove = entities.get(duplicate.id)
-        if (keep === undefined || remove === undefined) return false
-        const attrs = missingMergeAttributes(keep, remove)
-        if (attrs === undefined) return false
-        const archive = systemCommandMeta('job:dedupe')
-        const meta = () => systemCommandMeta('job:dedupe', 'job:dedupe', { correlationId: archive.correlationId })
-        if (Object.keys(attrs).length > 0) {
-          const patch = { id: keep.id, expectedRevision: keep.revision, attrs }
-          // 普通 patch 的 null 表示删除；复制属性时必须保留原始 JSON null。
-          const base = preparePatchWrite(keep, { id: keep.id, expectedRevision: keep.revision })
-          const input = normalizeWrite({ ...base, attrs: { ...base.attrs, ...attrs } })
-          if (!input.ok) return false
-          await this.patchEntity(client, input.value, patch, meta())
-        }
-        await createLinkCommand(client, { fromId: remove.id, toId: keep.id, relation: 'merged_into', source: 'job', origin: 'job' }, meta())
-        await createLinkCommand(client, { fromId: keep.id, toId: remove.id, relation: 'merged_from', source: 'job', origin: 'job' }, meta())
-        await this.archiveEntity(client, remove.id, 'merged', { ...archive, expectedRevision: remove.revision })
-        return true
+        const left = entities.get(from.id)
+        const right = entities.get(to.id)
+        if (left === undefined || right === undefined || !compatibleMemories(left, right)) return false
+        // 人工取消或回滚后，原审计键仍然存在。冲突、当前内容的反证也不能被相似度覆盖。
+        const blocked = await client.query(
+          `select 1 where exists (select 1 from omb.audit_log where command_id = $2)
+             or exists (select 1 from omb.entity e
+                        join omb.evidence ev on ev.entity_id = e.id and ev.content_hash = e.content_key
+                        where e.id = any($1::text[]) and ev.source_type = 'verification' and ev.verification_status = 'refuted')
+             or exists (select 1 from omb.adoption_metric where entity_id = any($1::text[]) and refuted_count > 0)
+             or exists (select 1 from omb.link where archived_at is null and relation = 'possible_conflict'
+                        and from_id = any($1::text[]) and to_id = any($1::text[]))
+             or exists (select 1 from unnest($1::text[]) endpoint(id)
+                        where (select count(*) from omb.link l where l.archived_at is null
+                               and l.relation = 'content_overlap' and l.source like 'job:overlap:%'
+                               and (l.from_id = endpoint.id or l.to_id = endpoint.id)) >= 2)`,
+          [ids, commandId],
+        )
+        if (blocked.rowCount !== 0) return false
+        const actor = basis.mode === 'rediscover' ? 'job:rediscover' : 'job:dedupe'
+        const outcome = await createLinkCommand(client, {
+          fromId: from.id, toId: to.id, relation: 'content_overlap', directed: false,
+          source: `job:overlap:${from.revision}:${to.revision}`, origin: 'job', strength: basis.jaccard,
+        }, systemCommandMeta(actor, actor, { commandId }), toJson({
+          ...basis, fromRevision: from.revision, toRevision: to.revision,
+        }))
+        return outcome.linkCreated === true
       })
     } catch (error) {
       throw mapPgError(error)

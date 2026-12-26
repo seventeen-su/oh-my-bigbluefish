@@ -2,6 +2,7 @@ import type { Attribute, Scope } from '../domain/entity.js'
 import { buildViewValues, mapAttribute, type AttributeRow } from '../adapters/postgres/rows.js'
 import { deriveReferences, deriveTriggers } from '../domain/validation.js'
 import { TransferError } from './errors.js'
+import { projectBody } from '../adapters/postgres/fragments.js'
 import type { Plan, PlannedEntity, TransferDb } from './import.js'
 import type { PortableAttribute } from './types.js'
 
@@ -240,6 +241,10 @@ export async function insertViewsAndTriggers(client: TransferDb, plan: Plan): Pr
     if (planned.reused) continue
     const row = viewRow(planned)
     await client.query(row.sql, row.values)
+    if (planned.source.kind === 'memory') {
+      const body = planned.attributes.find(attr => attr.name === 'body' && attr.valueKind === 'static')
+      await projectBody(client, planned.targetId, body?.value)
+    }
     const attributes = planned.attributes.map(toAttribute)
     for (const trigger of deriveTriggers(attributes)) {
       await client.query(

@@ -1,0 +1,77 @@
+import { normalizeText } from '../domain/text.js'
+import type { EntitySummary, EvidenceWindow } from '../ports/search.js'
+import type { PlanStrict } from './compiler.js'
+import { assessAspects, type AspectAssessment } from './strict.js'
+
+interface Located {
+  readonly summary: EntitySummary
+  readonly assessment?: AspectAssessment
+  readonly offset?: number
+}
+
+/** 最小覆盖窗：保留原件的连续引文，不从相距很远的段落拼接一句话。 */
+function excerpt(window: EvidenceWindow, needles: readonly string[]): { offset: number; snippet: string; gain: number } {
+  const chars = Array.from(window.text)
+  const tokens = [...new Set(needles.map(normalizeText).filter(term => term.length > 1))].slice(0, 48)
+  // 兼容字符可能展开成多个 UTF-16 单元，保留从匹配位置到原文码点的映射。
+  const positions: number[] = []
+  const text = chars.map((char, index) => {
+    const word = char.normalize('NFKC').toLowerCase()
+    for (let k = 0; k < word.length; k++) positions.push(index)
+    return word
+  }).join('')
+  const occurrences: { start: number; end: number; term: string }[] = []
+  for (const term of tokens) {
+    let count = 0
+    for (let i = text.indexOf(term); i >= 0 && count++ < 8; i = text.indexOf(term, i + term.length)) {
+      occurrences.push({ start: positions[i]!, end: positions[i + term.length - 1]! + 1, term })
+    }
+  }
+  occurrences.sort((a, b) => a.start - b.start || a.end - b.end)
+  let best = { start: 0, end: 0, gain: 0 }
+  // 在有限窗口上枚举左端点，奖励不同词覆盖、惩罚跨度；重复出现同一个词不涨分。
+  for (let i = 0; i < occurrences.length; i++) {
+    const start = occurrences[i]!.start
+    const seen = new Set<string>()
+    let weight = 0
+    let end = start
+    for (let j = i; j < occurrences.length; j++) {
+      const next = occurrences[j]!
+      if (next.start - start > 92) break
+      if (next.end - start > 92 || seen.has(next.term)) continue
+      seen.add(next.term)
+      end = Math.max(end, next.end)
+      weight += 1 + Math.min(1, next.term.length / 12)
+      const gain = weight / (1 + (end - start) / 360)
+      if (gain > best.gain) best = { start, end, gain }
+    }
+  }
+  const left = Math.max(0, Math.min(chars.length - 96, best.start - Math.floor((96 - best.end + best.start) / 3)))
+  const right = Math.min(left + 96, chars.length)
+  return { offset: window.offset + left, gain: best.gain,
+    snippet: `${left || window.offset ? '…' : ''}${chars.slice(left, right).join('').replace(/\s+/gu, ' ').trim()}${right < chars.length ? '…' : ''}` }
+}
+
+/** 局部匹配实行 MaxSim：一个窗口须独立满足同一意图的门槛，标题可作上下文，整篇词袋不能补票。 */
+export function locateEvidence(summary: EntitySummary, strict: PlanStrict | undefined, terms: readonly string[]): Located {
+  const evaluate = (row: EntitySummary): AspectAssessment | undefined => strict === undefined ? undefined
+    : assessAspects(strict.facets, row, strict.settings, strict.required, strict.alternatives)
+  const windows = summary.evidenceWindows
+  if (!windows?.length) {
+    const assessment = evaluate(summary)
+    return { summary, ...(assessment ? { assessment } : {}) }
+  }
+  let best: Located | undefined
+  let utility = -1
+  for (const window of windows) {
+    const { searchText: _whole, evidenceWindows: _windows, ...metadata } = summary
+    const assessment = evaluate({ ...metadata, snippet: window.text })
+    const needles = assessment ? assessment.matched.map(item => item.facet.text) : terms
+    const focus = excerpt(window, needles)
+    const score = (assessment?.passed === false ? 0 : 1000) + (assessment?.matched.length ?? 0) * 4 + focus.gain
+    if (score <= utility) continue
+    utility = score
+    best = { summary: { ...metadata, snippet: focus.snippet }, offset: focus.offset, ...(assessment ? { assessment } : {}) }
+  }
+  return best ?? { summary }
+}

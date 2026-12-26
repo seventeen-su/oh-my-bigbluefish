@@ -298,30 +298,40 @@ describe('background consolidation', () => {
     await db.close()
   })
 
-  it('相似记忆合并：保留 canonical、归档 duplicate、写 merged_from', async () => {
+  it('相似记忆只建立一条有依据的无向关系：保留内容、版本和证据，修改后不再沿用', async () => {
     const { db, deps: context } = await deps()
     const first = await write(db, {
       kind: 'memory', category: 'fact', scope: { kind: 'global' },
       attrs: { title: 'Postgres 配置', body: '连接串与迁移说明' },
     })
     // 内容幂等只合并“完全相同”的内容；这里用标点差异制造相似但不同的第二条，
-    // 由后台 dedupe 合并（文本相似度仍 ≥0.82）。
+    // 由后台 dedupe 建立重叠提示。
     const second = await write(db, {
       kind: 'memory', category: 'fact', scope: { kind: 'global' },
       attrs: { title: 'Postgres 配置', body: '连接串与迁移说明。' },
     })
     expect(second.entity.id).not.toBe(first.entity.id)
-    const result = await handleDedupe(context)
-    expect(result.merged).toBeGreaterThan(0)
-    const active = await db.db.query<{ entity_id: string }>('select entity_id from omb.entity_view where archived_at is null and kind = $1', ['memory'])
-    expect(active.rows).toHaveLength(1)
-    const links = await db.db.query<{ relation: string }>('select relation from omb.link')
-    expect(links.rows.map(row => row.relation)).toEqual(expect.arrayContaining(['merged_from', 'merged_into']))
-    expect([first.entity.id, second.entity.id]).toContain(active.rows[0]?.entity_id)
+    expect(await handleDedupe(context)).toEqual({ merged: 0, linked: 1 })
+    expect(await handleDedupe(context)).toEqual({ merged: 0, linked: 0 })
+    const a = first.entity.id
+    const b = second.entity.id
+    for (const id of [a, b]) expect(await db.get(id)).toMatchObject({ revision: 1, lifecycle: 'active' })
+    expect((await db.db.query('select relation, directed from omb.link')).rows).toEqual([{ relation: 'content_overlap', directed: false }])
+    expect((await db.db.query("select after from omb.audit_log where action = 'link'")).rows[0]).toMatchObject({
+      after: { overlap: { mode: 'dedupe', jaccard: 1, fromRevision: 1, toRevision: 1 } },
+    })
+    expect((await db.db.query('select * from omb.evidence')).rows).toEqual([])
+    const extra = await write(db, { kind: 'memory', category: 'fact', scope: { kind: 'global' }, attrs: { title: '另一条' } })
+    await db.link({ fromId: b, toId: extra.entity.id, relation: 'related_to', directed: false })
+    const expand = async (id: string) => (await db.expand([id], 2, { mode: 'links' })).map(item => item.entityId)
+    expect(await expand(a)).toEqual([b])
+    expect(await expand(extra.entity.id)).toEqual([b])
+    expect((await context.updateService.update({ id: b, expectedRevision: 1, attrs: { body: '不同的主题' } })).ok).toBe(true)
+    expect(await expand(a)).toEqual([])
     await db.close()
   })
 
-  it('相似记忆遇到置顶近邻、不同项目或分类时不合并', async () => {
+  it('相似记忆遇到置顶近邻、不同项目或分类时不关联', async () => {
     const { db, deps: context } = await deps()
     const scope = { kind: 'project', projectKey: PROJECT } as const
     const attrs = { title: 'Postgres 配置', body: '连接串与迁移说明' }
@@ -329,7 +339,7 @@ describe('background consolidation', () => {
     await write(db, { kind: 'memory', category: 'fact', scope, pinned: true, attrs: { ...attrs, body: `${attrs.body}。` } })
     await write(db, { kind: 'memory', category: 'clue', scope, attrs })
     await write(db, { kind: 'memory', category: 'fact', scope: { kind: 'global' }, attrs })
-    expect(await handleDedupeFor(context, base.entity.id)).toEqual({ merged: 0 })
+    expect(await handleDedupeFor(context, base.entity.id)).toEqual({ merged: 0, linked: 0 })
     await db.close()
   })
 
@@ -404,17 +414,17 @@ describe('background consolidation', () => {
     await db.close()
   })
 
-  it('遗忘任务归档低显著度条目', async () => {
+  it('低活跃记忆再发现：与同类新内容关联，不归档、不复制证据，也不改状态机和链', async () => {
     const { db, deps: context } = await deps()
     const old = await write(db, {
       kind: 'memory', category: 'event', scope: { kind: 'global' },
-      attrs: { title: '很久以前的日志', body: '无关紧要' },
+      attrs: { title: '很久以前的日志', body: '远程连接重置' },
     })
     await db.db.query("update omb.entity set updated_at = now() - interval '365 days' where id = $1", [old.entity.id])
     await db.db.query("update omb.entity_view set updated_at = now() - interval '365 days' where entity_id = $1", [old.entity.id])
     const state = await write(db, {
       kind: 'state', scope: { kind: 'global' }, title: '进行中的状态', status: 'in_progress',
-      time: '2026-01-01T00:00:00.000Z', attrs: { body: '不能被遗忘任务自动归档' },
+      time: '2026-01-01T00:00:00.000Z', attrs: { body: '不能被后台自动归档' },
     })
     const chain = await write(db, {
       kind: 'chain', scope: { kind: 'global' }, title: '组', group: [old.entity.id],
@@ -423,19 +433,25 @@ describe('background consolidation', () => {
       await db.db.query("update omb.entity set updated_at = now() - interval '365 days' where id = $1", [id])
       await db.db.query("update omb.entity_view set updated_at = now() - interval '365 days' where entity_id = $1", [id])
     }
-    const result = await handleForget(context)
-    expect(result.archived).toBe(1)
-    expect(await db.get(old.entity.id)).toBeUndefined()
+    const recent = await write(db, {
+      kind: 'memory', category: 'event', scope: { kind: 'global' },
+      attrs: { title: '很久以前的日志', body: '远程连接重置。' },
+    }, { evidence: [{ sourceType: 'session', sourceId: 'session:new', observedAt: context.clock.iso() }] })
+    expect(await handleForget(context)).toEqual({ archived: 0, scanned: 1, linked: 1, skipped: 0 })
+    expect(await handleForget(context)).toEqual({ archived: 0, scanned: 1, linked: 0, skipped: 0 })
+    expect((await db.db.query("select actor from omb.audit_log where action = 'link'")).rows).toEqual([{ actor: 'job:rediscover' }])
+    expect((await db.db.query('select entity_id from omb.evidence')).rows).toEqual([{ entity_id: recent.entity.id }])
+    expect(await db.get(old.entity.id)).toMatchObject({ revision: 1, lifecycle: 'active' })
     expect(await db.get(state.entity.id)).toBeDefined()
     expect(await db.get(chain.entity.id)).toBeDefined()
     await db.close()
   })
 
-  it('画像链成员（含嵌套）不参与自动遗忘，普通低显著度条目仍归档', async () => {
+  it('画像链成员（含嵌套）不占再发现窗口，普通低活跃条目继续保留', async () => {
     const { db, deps: context } = await deps()
     const ordinary = await write(db, {
       kind: 'memory', category: 'event', scope: { kind: 'global' },
-      attrs: { title: '普通旧日志', body: '应该被遗忘' },
+      attrs: { title: '普通旧日志', body: '没有匹配也要保留' },
     })
     const profileMember = await write(db, {
       kind: 'memory', category: 'fact', scope: { kind: 'global' },
@@ -459,8 +475,8 @@ describe('background consolidation', () => {
     }
 
     const result = await handleForget(context)
-    expect(result.archived).toBe(1)
-    expect(await db.get(ordinary.entity.id)).toBeUndefined()
+    expect(result).toEqual({ archived: 0, scanned: 1, linked: 0, skipped: 0 })
+    expect(await db.get(ordinary.entity.id)).toBeDefined()
     expect(await db.get(profileMember.entity.id)).toBeDefined()
     expect(await db.get(nestedMember.entity.id)).toBeDefined()
     await db.close()

@@ -20,6 +20,7 @@ import type {
   LinkResult,
   PatchResult,
   ReadOptions,
+  ChainRoute,
   ProfileChainMember,
   ProfileChainOutline,
   ResidentMemoryQuery,
@@ -214,14 +215,14 @@ function profileOutlineOf(
   row: ViewRow & { profile_owner: string; profile_key: string; members: JsonValue | null },
 ): ProfileChainOutline | undefined {
   if (row.profile_owner !== 'user' && row.profile_owner !== 'workspace') return undefined
-  const summary = chainSummaryOf(row.attrs)
+  const summary = chainSummaryOf({ summary: row.attrs['summary'] ?? null })
   return {
     id: row.entity_id,
     title: row.title ?? row.entity_id,
     owner: row.profile_owner,
     key: row.profile_key,
     ...(summary === undefined ? {} : { summary }),
-    sheets: chainSheetsOf(row.attrs),
+    sheets: chainSheetsOf(row.attrs).filter(sheet => sheet.name !== 'body' && sheet.preview !== summary),
     members: profileMembersOf(row.members),
     updatedAt: iso(row.updated_at) as string,
   }
@@ -643,8 +644,9 @@ export class PostgresStore implements Store {
       }>(
         options,
         `with recursive visible as not materialized (select * from omb.available_entity_view v where true ${scope.sql}),
-         walk (id, hop, score, via_link_id, from_id, relation, path) as (
-           select s.id, 0, 1.0, null::text, null::text, null::text, array[s.id]
+         walk (id, hop, score, via_link_id, from_id, relation, path, project_key, category, inferred) as (
+           select s.id, 0, 1.0, null::text, null::text, null::text, array[s.id], seed.project_key,
+                  case when seed.lifecycle = 'active' and seed.is_current and seed.archived_at is null then seed.category end, false
            from unnest($1::text[]) as s(id)
            join visible seed on seed.entity_id = s.id
            union all
@@ -654,16 +656,22 @@ export class PostgresStore implements Store {
                   l.id,
                   w.id,
                   l.relation,
-                  w.path || n.next_id
+                  w.path || n.next_id, next.project_key, next.category, n.inferred
            from walk w
            join omb.link l on l.archived_at is null
              and l.relation <> 'supersedes'
              and (l.from_id = w.id or (not l.directed and l.to_id = w.id))
            cross join lateral (
-             select case when l.from_id = w.id then l.to_id else l.from_id end as next_id
+             select case when l.from_id = w.id then l.to_id else l.from_id end as next_id,
+                    l.relation = 'content_overlap' and l.source like 'job:overlap:%' as inferred
            ) n
            join visible next on next.entity_id = n.next_id
-           where w.hop < $2 and not (n.next_id = any(w.path))
+           where w.hop < $2 and not (n.next_id = any(w.path)) and not w.inferred
+             -- 自动重叠是两份特定内容间的提示，不传递、不跨项目、不为修改后的内容背书。
+             and (not n.inferred or (w.hop = 0 and next.lifecycle = 'active' and next.is_current and next.archived_at is null
+               and w.project_key = next.project_key and w.category = next.category
+               and l.source = (select 'job:overlap:' || a.revision::text || ':' || b.revision::text
+                               from omb.entity a, omb.entity b where a.id = l.from_id and b.id = l.to_id)))
          )
          select id as entity_id, min(hop) as hop, max(score) as score,
                 (array_agg(via_link_id order by score desc, from_id, via_link_id))[1] as via_link_id,
@@ -681,34 +689,34 @@ export class PostgresStore implements Store {
       const chainRows = options.mode === 'links' ? { rows: [] } : await this.searchQuery<{ chain_id: string; member_id: string; seed_id: string; position: number }>(
         options,
         `with recursive visible as not materialized (select * from omb.available_entity_view v where true ${scope.sql}),
-         up (seed_id, chain_id, depth, path) as (
-           select s.id, s.id, 0, array[s.id]
+         up (seed_id, chain_id, depth) as (
+           select s.id, s.id, 0
            from unnest($1::text[]) as s(id)
            join visible seed on seed.entity_id = s.id
-           union all
-           select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
+           union
+           select up.seed_id, cm.chain_id, up.depth + 1
            from up
            join omb.chain_member cm on cm.member_id = up.chain_id
            join visible parent on parent.entity_id = cm.chain_id
-           where up.depth < $2 and not (cm.chain_id = any(up.path))
+           where up.depth < $2 and cm.chain_id <> up.seed_id and parent.lifecycle = 'active' and parent.archived_at is null
          ),
          roots as (
-           select up.seed_id, up.chain_id
+           select distinct up.seed_id, up.chain_id
            from up
            join visible v on v.entity_id = up.chain_id
            where v.kind = 'chain' and v.archived_at is null and v.lifecycle = 'active'
          ),
-         walk (seed_id, chain_id, member_id, depth, path) as (
-           select r.seed_id, r.chain_id, cm.member_id, 1, array[r.chain_id, cm.member_id]
+         walk (seed_id, chain_id, member_id, depth) as (
+           select r.seed_id, r.chain_id, cm.member_id, 1
            from roots r
            join omb.chain_member cm on cm.chain_id = r.chain_id
            join visible member on member.entity_id = cm.member_id
-           union all
-           select w.seed_id, w.chain_id, cm.member_id, w.depth + 1, w.path || cm.member_id
+           union
+           select w.seed_id, w.chain_id, cm.member_id, w.depth + 1
            from walk w
            join omb.chain_member cm on cm.chain_id = w.member_id
            join visible member on member.entity_id = cm.member_id
-           where w.depth < $2 and not (cm.member_id = any(w.path))
+           where w.depth < $2 and cm.member_id <> w.chain_id
          )
          select distinct on (member_id)
                 member_id, chain_id, seed_id, depth as position
@@ -765,6 +773,52 @@ export class PostgresStore implements Store {
     })
   }
 
+  /**
+   * 自底向上给每个目录投票：每个独立种子只计最短路径，距离每层衰减 1/2；
+   * 先保留直接命中的目录，再按激活值分配预算。自顶向下只取有界目录位置，不取成员正文。
+   * UNION 在同一深度合并多父路径，最短距离消除绕环带来的重复投票；两端均校验可见性。
+   */
+  async routeChains(seeds: readonly string[], budget: number, timeoutMs: number, options: GraphScope): Promise<ChainRoute[]> {
+    if (!seeds.length || budget < 1) return []
+    const scope = this.graphScope(options, 4)
+    const result = await this.queryWithinOptional<{ id: string; title: string | null; members: ChainRoute['members'] }>(timeoutMs,
+      `with recursive visible as not materialized (
+         select entity_id, kind, title from omb.available_entity_view v
+         where is_current and lifecycle = 'active' and archived_at is null ${scope.sql}
+       ), up(seed, id, depth) as (
+         select s, v.entity_id, 0 from unnest($1::text[]) s join visible v on v.entity_id = s
+         union
+         select u.seed, a.parent_id, u.depth + 1 from up u
+           join omb.recall_arc a on a.axis = 'contains' and a.child_id = u.id
+           join visible v on v.entity_id = a.parent_id and v.kind = 'chain'
+           where u.depth < $2 and a.parent_id <> u.seed
+       ), nearest as (
+         select seed, id, min(depth) d from up group by seed, id
+       ), roots as materialized (
+         select n.id, bool_or(d = 0) direct, sum(power(0.5::float8, d)) activation
+           from nearest n join visible v on v.entity_id = n.id and v.kind = 'chain'
+           group by n.id order by direct desc, activation desc, n.id limit $3
+       ), down(root, id, depth) as (
+         select id, id, 0 from roots
+         union
+         select r.root, a.child_id, r.depth + 1 from down r
+           join omb.recall_arc a on a.axis = 'contains' and a.parent_id = r.id
+           join visible v on v.entity_id = a.child_id
+           where r.depth < $2 and a.child_id <> r.root
+       ), ranked as (
+         select root, id, min(depth) depth, row_number() over (partition by root
+           order by (id = any($1::text[])) desc, min(depth), id) ordinal
+         from down where depth > 0 group by root, id
+       )
+       select r.id, v.title, coalesce(m.members, '[]'::jsonb) members from roots r
+       join visible v on v.entity_id = r.id
+       left join (select root, jsonb_agg(jsonb_build_object('id', id, 'depth', depth) order by ordinal) members
+                  from ranked where ordinal <= 257 group by root) m on m.root = r.id
+       order by r.direct desc, r.activation desc, r.id`, [seeds, MAX_CHAIN_DEPTH, Math.min(64, budget), ...scope.params])
+    return result.rows.map(row => ({ chainId: row.id, ...(row.title ? { title: row.title } : {}),
+      members: row.members.slice(0, 256), truncated: row.members.length > 256 }))
+  }
+
   async chainIdsFor(ids: readonly string[], timeoutMs?: number, options: GraphScope = {}): Promise<readonly string[]> {
     if (ids.length === 0) return []
     const scope = this.graphScope(options, 3)
@@ -795,10 +849,23 @@ export class PostgresStore implements Store {
   async summaries(ids: readonly string[], timeoutMs?: number, options: GraphScope = {}): Promise<EntitySummary[]> {
     const scope = this.graphScope(options, 2)
     if (ids.length === 0) return []
+    const words = fulltextQueryTerms(options.evidenceTerms ?? []).filter(word => word.length > 1)
+    const params = [ids, ...scope.params]
+    const windowQuery = words.length ? `to_tsquery('simple', $${params.push(words.join(' | '))})` : undefined
+    const windows = windowQuery === undefined ? 'null' : `case when v.kind = 'memory' then (
+      select jsonb_agg(jsonb_build_object('offset', f.start_at,
+        'text', substring(v.attrs->>'body' from f.start_at + 1 for f.span)) order by f.weight desc, f.start_at)
+      from (select start_at, span, ts_rank(terms, ${windowQuery}) as weight
+            from omb.recall_fragment where entity_id = v.entity_id and terms @@ ${windowQuery}
+            order by weight desc, start_at limit 4) f
+    ) end`
     return this.run(async () => {
       const rows = await this.queryWithinOptional<ViewRow & {
         origin: string
         history_count: number
+        previous_status: EntitySummary['previousStatus'] | null
+        child_count: number | null
+        windows: EntitySummary['evidenceWindows'] | null
         superseded_by: string | null
         superseded_at: Date | string | null
         retracted_at: Date | string | null
@@ -806,16 +873,30 @@ export class PostgresStore implements Store {
         valid_to: Date | string | null
       }>(
         timeoutMs,
-        `select v.*, e.origin, successor.entity_id as superseded_by,
+        `select v.entity_id, v.kind, v.title, v.category, v.status, v.scope, v.project_key,
+                v.snippet, v.search_text, v.archived_at, v.is_current, v.lifecycle, v.updated_at, v.event_time,
+                case when v.kind = 'memory' then jsonb_build_object('taskId', v.attrs->'taskId', 'goalId', v.attrs->'goalId') else v.attrs end as attrs,
+                ${windows} as windows, e.origin, successor.entity_id as superseded_by,
                 e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
-                (select count(*)::int from omb.entity h
-                 join omb.available_entity_view hv on hv.entity_id = h.id
-                 where h.version_of = v.entity_id) as history_count
+                case when v.kind = 'chain' then (
+                  select count(*)::int from omb.recall_arc a
+                  join omb.available_entity_view child on child.entity_id = a.child_id
+                  where a.parent_id = v.entity_id and a.axis = 'contains' and child.lifecycle = 'active'
+                    and child.archived_at is null and child.is_current ${scope.sql.replaceAll('v.', 'child.')}
+                ) end as child_count,
+                case when v.kind = 'state' then (
+                  select h.status from omb.recall_arc a join omb.available_entity_view h on h.entity_id = a.child_id
+                  where a.parent_id = v.entity_id and a.axis = 'revision' ${scope.sql.replaceAll('v.', 'h.')}
+                  order by a.ordinal desc limit 1
+                ) end as previous_status,
+                case when v.kind = 'state' then (select count(*)::int from omb.recall_arc a
+                 join omb.available_entity_view hv on hv.entity_id = a.child_id
+                 where a.parent_id = v.entity_id and a.axis = 'revision' ${scope.sql.replaceAll('v.', 'hv.')}) else 0 end as history_count
          from omb.available_entity_view v
          join omb.entity e on e.id = v.entity_id
          left join omb.available_entity_view successor on successor.entity_id = e.superseded_by
          where v.entity_id = any($1::text[]) ${scope.sql}`,
-        [ids, ...scope.params],
+        params,
       )
       return rows.rows.map(row => {
         const taskId = taskIdOfAttrs(row.attrs)
@@ -828,6 +909,9 @@ export class PostgresStore implements Store {
           scope: row.scope === 'global' ? { kind: 'global' as const } : { kind: 'project' as const, projectKey: row.project_key },
           ...(row.origin.length === 0 ? {} : { origin: row.origin }),
           snippet: row.snippet,
+          ...(row.windows ? { evidenceWindows: row.windows } : {}),
+          ...(row.previous_status ? { previousStatus: row.previous_status } : {}),
+          ...(row.child_count === null ? {} : { childCount: Number(row.child_count) }),
           // 严格召回需要完整 search_text 做切面覆盖；snippet 只覆盖前 240 字。
           ...(row.search_text.length === 0 ? {} : { searchText: row.search_text }),
           archived: row.archived_at !== null,
@@ -1024,7 +1108,11 @@ export class PostgresStore implements Store {
       if (userId.length === 0) return {}
       const rows = await this.queryWithinOptional<ViewRow & { profile_owner: string; profile_key: string; members: JsonValue | null }>(
         timeoutMs,
-        `select v.*,
+        `select distinct on (v.attrs->>'profileOwner') v.entity_id, v.title, v.updated_at,
+                coalesce((select jsonb_object_agg(a.name, a.value) from omb.attribute a
+                  where a.entity_id = v.entity_id and a.value_kind = 'static' and not a.is_required
+                    and a.name not in ('body','code','expression','script','source')
+                    and jsonb_typeof(a.value) <> 'null' and octet_length(a.value::text) <= 8192), '{}'::jsonb) as attrs,
                 v.attrs->>'profileOwner' as profile_owner,
                 v.attrs->>'profileKey' as profile_key,
                 coalesce((
@@ -1037,7 +1125,7 @@ export class PostgresStore implements Store {
                   ) order by cm.position, cm.member_id)
                   from omb.chain_member cm
                   join omb.available_entity_view m on m.entity_id = cm.member_id
-                   and m.archived_at is null and m.is_current
+                   and m.archived_at is null and m.is_current and m.lifecycle = 'active'
                   where cm.chain_id = v.entity_id
                 ), '[]'::jsonb) as members
            from omb.available_entity_view v
@@ -1045,12 +1133,10 @@ export class PostgresStore implements Store {
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
             and v.attrs->>'chainRole' = 'profile'
             and (
-              (v.attrs->>'profileOwner' = 'user' and v.attrs->>'profileKey' = $1)
-              or (v.attrs->>'profileOwner' = 'workspace' and v.attrs->>'profileKey' = $2)
+              (v.scope = 'global' and v.attrs->>'profileOwner' = 'user' and v.attrs->>'profileKey' = $1)
+              or ($2 <> '' and v.scope = 'project' and v.attrs->>'profileOwner' = 'workspace' and v.attrs->>'profileKey' = $2)
             )
-          order by (case when v.attrs->>'profileOwner' = 'user' then 0 else 1 end),
-                   v.updated_at desc, v.entity_id asc
-          limit 4`,
+          order by v.attrs->>'profileOwner', v.updated_at desc, v.entity_id asc`,
         [userId, workspaceKey],
       )
       const snapshot: { user?: ProfileChainOutline; workspace?: ProfileChainOutline } = {}
@@ -1072,7 +1158,9 @@ export class PostgresStore implements Store {
     return this.run(async () => {
       const rows = await this.queryWithinOptional<ViewRow & { history_count: number; pinned: boolean }>(
         timeoutMs,
-        `select v.*, e.pinned, 0 as history_count
+        `select v.entity_id, v.kind, v.title, v.category, v.status, v.scope, v.project_key,
+                v.snippet, v.event_time, v.updated_at, e.pinned,
+                jsonb_build_object('tags',v.attrs->'tags','tag',v.attrs->'tag','标签',v.attrs->'标签') as attrs
            from omb.available_entity_view v
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
@@ -1089,7 +1177,7 @@ export class PostgresStore implements Store {
         [Math.max(1, Math.min(20, Math.trunc(limit)))],
       )
       return rows.rows.map(row => ({
-        id: row.entity_id, pinned: row.pinned,
+        id: row.entity_id, pinned: row.pinned, tags: tagsOfAttrs(row.attrs),
         kind: row.kind,
         ...(row.title !== null ? { title: row.title } : {}),
         ...(row.category !== null ? { category: row.category } : {}),
@@ -1668,8 +1756,8 @@ export class PostgresStore implements Store {
     // 精排函数与改造前一致（短查询 ts_rank_cd 保留邻近度、长查询 ts_rank 控成本），
     // 保证门控与融合分的量纲不变；粗筛恒用线性成本的 ts_rank。
     const fineRank = terms.length <= FULLTEXT_FINE_TS_RANK_CD_MAX_TERMS ? 'ts_rank_cd' : 'ts_rank'
-    const sql =
-      `select c.entity_id, ${fineRank}(c.search_tsv, q) as raw
+    const limitParam = params.length
+    const entitySql = `select c.entity_id, ${fineRank}(c.search_tsv, q) as raw
        from (
          select v.entity_id, v.search_tsv, v.updated_at, ts_rank(v.search_tsv, q) as coarse
          from omb.available_entity_view v, to_tsquery('simple', $1) q
@@ -1678,7 +1766,20 @@ export class PostgresStore implements Store {
          limit ${prefilterParam}
        ) as c, to_tsquery('simple', $1) q
        order by raw desc, c.updated_at desc, c.entity_id asc
-       limit $${params.length}`
+       limit $${limitParam}`
+    const words = terms.filter(word => word.length > 1)
+    // 片段和整篇共用一个全文通道，同一原件取最强局部匹配，不因篇幅或交叠重复投票。
+    const sql = words.length === 0 ? entitySql : `with documents as (${entitySql}),
+      passages as (
+        select f.entity_id, max(ts_rank(f.terms, q)) as raw
+        from omb.recall_fragment f join omb.available_entity_view v on v.entity_id = f.entity_id,
+             to_tsquery('simple', $${params.push(words.join(' | '))}) q
+        where f.terms @@ q ${filter}
+        group by f.entity_id order by raw desc, f.entity_id limit $${limitParam}
+      )
+      select entity_id, max(raw) as raw from (
+        select * from documents union all select * from passages
+      ) combined group by entity_id order by raw desc, entity_id limit $${limitParam}`
     // 大量命中时让数据库按自身并行配置规划粗排。保留 Windows 宿主上规避
     // worker 启动长尾的旧策略，且设置只影响当前事务。
     const rows = await this.db.transaction(async client => {

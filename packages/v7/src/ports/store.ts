@@ -201,7 +201,16 @@ export interface ResidentProfileSnapshot {
   readonly workspace?: ProfileChainOutline
 }
 
+export interface ChainRoute {
+  readonly chainId: string
+  readonly title?: string
+  readonly members: readonly { readonly id: string; readonly depth: number }[]
+  readonly truncated: boolean
+}
+
 export interface GraphScope {
+  /** 仅摘要查询使用：同一数据库快照下重取最相关的少量原文窗口。 */
+  readonly evidenceTerms?: readonly string[]
   readonly scope?: 'global' | 'project'
   readonly projectKey?: string
 }
@@ -243,6 +252,7 @@ export interface Store {
    * 仅靠 expansions 会丢失组标题与同组关系；该方法用于补上这一层组元数据。
    * 未实现时旧路径退化为只看 expansions，不伪造同组成员。
    */
+  routeChains?(seeds: readonly string[], budget: number, timeoutMs: number, scope: GraphScope): Promise<readonly ChainRoute[]>
   chainIdsFor?(ids: readonly string[], timeoutMs?: number, scope?: GraphScope): Promise<readonly string[]>
   fulltext(spec: TextSearchSpec): Promise<ChannelHit[]>
   triggers(spec: TriggerSearchSpec): Promise<ChannelHit[]>

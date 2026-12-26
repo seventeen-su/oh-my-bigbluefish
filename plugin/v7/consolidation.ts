@@ -42,9 +42,9 @@ export interface ConsolidationRuntimeDeps {
   readonly logger: Logger
   /** timer 适配器无状态：worker 与 durable 调度共用一个实例，避免两套连接/两套语义。 */
   readonly timerStore: PostgresTimerStore
-  /** workflow step 与后台 handler 用同一份维护查询（同一批可遗忘/可巩固条目）。 */
+  /** workflow step 与后台 handler 共用低活跃记忆再发现和巩固查询。 */
   readonly queries: MaintenanceQueries
-  /** 与 pg-boss 入口共用：9 个任务的 workflow step 必须调用同一个 UpdateService/动态刷新/嵌入器。 */
+  /** 与 pg-boss 入口共用：巩固任务的 workflow step 必须调用同一个 UpdateService/动态刷新/嵌入器。 */
   readonly updateService: UpdateService
   readonly dynamic?: ConsolidationDeps['dynamic']
   readonly embedder?: Embedder
@@ -102,24 +102,7 @@ export function createConsolidationRuntime(deps: ConsolidationRuntimeDeps): Cons
   }
 
   /**
-   * forget 的真实业务定义：step 只做两件事——调用与后台队列**同一个** `runForget`，
-   * 然后把同一 dedupeKey 的 timer rearm 到下一网格点。
-   */
-  const forgetWorkflow = createForgetWorkflow({
-    forget: request => runForget({ store, queries: deps.queries, clock, logger }, {
-      commandId: request.commandId,
-      now: request.now,
-      signal: request.signal,
-    }),
-    rearm: () => scheduler.rearm(FORGET_JOB),
-  })
-
-  function bindWorkflowStart(start: WorkflowRunStarter): void {
-    workflowStart = start
-  }
-
-  /**
-   * 其余 9 个任务的执行体与 pg-boss handler 共用同一份依赖：step 不能在这里另造
+   * 全部 10 个任务的执行体与 pg-boss handler 共用同一份依赖：step 不能在这里另造
    * UpdateService/动态刷新器，否则「同一条任务」在两个入口会有两份行为。
    */
   const jobDeps: ConsolidationDeps = {
@@ -131,6 +114,23 @@ export function createConsolidationRuntime(deps: ConsolidationRuntimeDeps): Cons
     ...(deps.dynamic === undefined ? {} : { dynamic: deps.dynamic }),
     ...(deps.embedder === undefined ? {} : { embedder: deps.embedder }),
   }
+  /**
+   * forget 的真实业务定义：step 只做两件事——调用与后台队列**同一个** `runForget`，
+   * 然后把同一 dedupeKey 的 timer rearm 到下一网格点。
+   */
+  const forgetWorkflow = createForgetWorkflow({
+    forget: request => runForget(jobDeps, {
+      commandId: request.commandId,
+      now: request.now,
+      signal: request.signal,
+    }),
+    rearm: () => scheduler.rearm(FORGET_JOB),
+  })
+
+  function bindWorkflowStart(start: WorkflowRunStarter): void {
+    workflowStart = start
+  }
+
   const jobWorkflows = createConsolidationWorkflows({
     runners: createConsolidationJobRunners(jobDeps),
     rearm: job => scheduler.rearm(job),

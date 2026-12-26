@@ -72,6 +72,7 @@ interface LinkRow {
   from_id: string
   to_id: string
   relation: string
+  source: string
   directed: boolean
 }
 
@@ -233,12 +234,17 @@ async function insertLinkEdgeRows(
   )
 }
 
+/** 只有系统生成的重叠提示不参与动态计算；同名人工链接仍是普通依赖。 */
+function inferredOverlap(link: { readonly relation: string; readonly source?: string }): boolean {
+  return link.relation === 'content_overlap' && link.source?.startsWith('job:overlap:') === true
+}
+
 /** 从 link 行写依赖边：有向单向；无向补反向边（双向依赖）。 */
 export async function insertLinkDependencyEdges(
   client: Parameters<typeof asAttributeQuery>[0],
-  link: { readonly fromId: string; readonly toId: string; readonly relation: string; readonly directed: boolean },
+  link: { readonly fromId: string; readonly toId: string; readonly relation: string; readonly directed: boolean; readonly source?: string },
 ): Promise<void> {
-  if (link.fromId === link.toId) return
+  if (link.fromId === link.toId || inferredOverlap(link)) return
   const rows = [{ source: link.fromId, target: link.toId, relation: link.relation }]
   if (!link.directed) rows.push({ source: link.toId, target: link.fromId, relation: link.relation })
   await insertLinkEdgeRows(asAttributeQuery(client), rows)
@@ -277,8 +283,9 @@ export async function replaceChainDependencyEdges(
 /** unlink（link 软归档）时删除对应 link 依赖边。 */
 export async function deleteLinkDependencyEdges(
   client: Parameters<typeof asAttributeQuery>[0],
-  link: { readonly fromId: string; readonly toId: string; readonly relation: string; readonly directed: boolean },
+  link: { readonly fromId: string; readonly toId: string; readonly relation: string; readonly directed: boolean; readonly source?: string },
 ): Promise<void> {
+  if (inferredOverlap(link)) return
   const db = asAttributeQuery(client)
   const pairs: Array<[string, string]> = [[link.fromId, link.toId]]
   if (!link.directed) pairs.push([link.toId, link.fromId])
@@ -329,12 +336,13 @@ export async function rebuildDependencyEdges(
   }
   // 只补当前实体作为 source 的边：别的实体的边在归档时没有被删，不能借机复活。
   const links = await db.query<LinkRow>(
-    `select from_id, to_id, relation, directed from omb.link
+    `select from_id, to_id, relation, directed, source from omb.link
      where archived_at is null and (from_id = $1 or to_id = $1)`,
     [entity.id],
   )
   const rows: Array<{ source: string; target: string; relation: string }> = []
   for (const link of links.rows) {
+    if (inferredOverlap(link)) continue
     if (link.from_id === entity.id) rows.push({ source: link.from_id, target: link.to_id, relation: link.relation })
     if (link.directed === false && link.to_id === entity.id) {
       rows.push({ source: link.to_id, target: link.from_id, relation: link.relation })

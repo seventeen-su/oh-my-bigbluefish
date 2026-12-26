@@ -16,6 +16,7 @@ import {
   type ViewValues,
 } from './rows.js'
 import { canonicalJson } from './writer-support.js'
+import { projectBody } from './fragments.js'
 
 /**
  * 写事务的表级原语：attribute / attr_registry / trigger_key / reference / chain_member /
@@ -64,8 +65,10 @@ function jsonRecords(rows: readonly Record<string, unknown>[]): string {
 
 
 /** 单条多值 INSERT：整批属性一次往返写完（ADR-0007/0013）。 */
-export async function insertAttributes(client: PoolClient, entityId: string, attributes: readonly Attribute[]): Promise<void> {
-  if (attributes.length === 0) return
+export async function insertAttributes(
+  client: PoolClient, entityId: string, attributes: readonly Attribute[], registerNew = false,
+): Promise<Attribute[]> {
+  if (attributes.length === 0) return []
   const records = attributes.map(attribute => {
     const value = attribute.value
     return {
@@ -82,8 +85,7 @@ export async function insertAttributes(client: PoolClient, entityId: string, att
       source: attribute.source,
     }
   })
-  await client.query(
-    `insert into omb.attribute (
+  const insert = `insert into omb.attribute (
        entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_at,
        stale_after_ms, last_error, is_required, confidence, source
      )
@@ -100,9 +102,22 @@ export async function insertAttributes(client: PoolClient, entityId: string, att
             (e->>'is_required')::boolean,
             (e->>'confidence')::float8,
             e->>'source'
-     from jsonb_array_elements($2::jsonb) as e`,
-    [entityId, jsonRecords(records)],
-  )
+     from jsonb_array_elements($2::jsonb) as e`
+  const params = [entityId, jsonRecords(records)]
+  if (!registerNew) {
+    await client.query(insert, params)
+    return []
+  }
+  // 新建直接用 RETURNING 的已持久化行派生注册表与视图。锁顺序按名稳定，避免交叉 upsert。
+  const result = await client.query<AttributeRow>(`with written as (${insert} returning *),
+    registered as (
+      insert into omb.attr_registry (name, value_kind, usage_count)
+        select name, (array_agg(value_kind order by ordinal desc))[1], count(*)::int
+        from written where not is_required group by name order by name
+        on conflict (name) do update set usage_count = omb.attr_registry.usage_count + excluded.usage_count,
+          last_seen = now(), value_kind = excluded.value_kind
+    ) select * from written order by ordinal, name`, params)
+  return result.rows.map(mapAttribute)
 }
 
 /** 注册表按属性名聚合成一批 upsert：同名多 ordinal 只累加一次 usage_count。 */
@@ -316,6 +331,7 @@ export async function upsertView(client: PoolClient, view: ViewValues): Promise<
       view.lifecycle,
     ],
   )
+  if (view.kind === 'memory') await projectBody(client, view.entityId, view.attrs['body'])
 }
 
 /** patch 重新插入属性时保留同名、同 spec 动态属性的缓存；spec 变了才丢弃。 */

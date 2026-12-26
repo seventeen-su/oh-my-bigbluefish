@@ -263,8 +263,8 @@ describe('采用证据：receipt → Exposure → Reference → Utilization → 
     await db.close()
   })
 
-  it('access_count 单独升高不改变遗忘显著度；使用证据才会提高', async () => {
-    const neutral = await seedMemory('单纯访问不应更难忘')
+  it('access_count 单独升高不改变再发现得分；使用证据才会提高', async () => {
+    const neutral = await seedMemory('单纯访问不应提高得分')
     const accessed = await seedMemory('高访问但无使用证据')
     const evidenced = await seedMemory('有使用证据的记忆')
     const db = store()
@@ -288,7 +288,7 @@ describe('采用证据：receipt → Exposure → Reference → Utilization → 
       [[neutral, accessed, evidenced]],
     )
     const maintenance = new PostgresMaintenance(db.db)
-    const rows = await maintenance.forgettable(10, 1)
+    const rows = await maintenance.rediscoveryCandidates(10, 1, 0)
     const byId = new Map(rows.map(row => [row.id, row.salience]))
     expect(byId.get(neutral)).toBeCloseTo(byId.get(accessed) ?? -1, 6)
     expect(byId.get(evidenced) ?? 0).toBeGreaterThan(byId.get(neutral) ?? 0)

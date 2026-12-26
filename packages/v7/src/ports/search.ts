@@ -66,7 +66,16 @@ export interface ChannelHit {
   readonly meta?: Record<string, JsonValue>
 }
 
+export interface EvidenceWindow {
+  /** 原件 body 的 Unicode 码点偏移，不是字节或模型 token 位置。 */
+  readonly offset: number
+  readonly text: string
+}
+
 export interface EntitySummary {
+  readonly evidenceWindows?: readonly EvidenceWindow[]
+  readonly previousStatus?: StateStatus
+  readonly childCount?: number
   readonly pinned?: boolean
   readonly id: string
   readonly kind: EntityKind

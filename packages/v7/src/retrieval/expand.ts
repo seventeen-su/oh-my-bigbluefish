@@ -27,6 +27,7 @@ export interface ChainInfo {
   readonly title?: string
   /** 递归补齐后的成员集合；图扩展阶段允许原地追加。 */
   readonly members: Set<string>
+  readonly depths?: ReadonlyMap<string, number>
 }
 
 export interface ExpansionOutcome {

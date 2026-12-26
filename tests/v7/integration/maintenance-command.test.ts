@@ -108,7 +108,7 @@ async function installCommitGuard(db: PostgresDb, streamId: string): Promise<voi
     create or replace function ${COMMIT_GUARD_FUNCTION}() returns trigger
     language plpgsql as $guard$
     begin
-      if new.payload->>'streamId' = '${literal}' then
+      if new.payload->>'streamId' = '${literal}' or new.payload->'payload'->>'toId' = '${literal}' then
         raise exception 'forced commit failure: %', new.payload->>'streamId';
       end if;
       return new;
@@ -320,41 +320,54 @@ describe('writer outbox NOTIFY 与 maintenance rename 收编（真实 PostgreSQL
     expect(view.rows[0]?.attrs).not.toHaveProperty('error')
   })
 
-  it('记忆合并在归档提交时失败则属性、双向关系、审计与 outbox 一起回滚；并发重试仅成功一次', async () => {
-    const keep = { id: await createMemory('部署说明'), revision: 1 }
-    const remove = { id: await createMemory('部署说明。', { note: '补充', empty: null }), revision: 1 }
+  const basis = { mode: 'dedupe', jaccard: 1, sharedTerms: 3 } as const
+
+  it('自动关联提交失败时关系、审计与 outbox 一起回滚；双向并发重试仅写一次，不改属性与版本', async () => {
+    const a = { id: await createMemory('部署说明'), revision: 1 }
+    const b = { id: await createMemory('部署说明。', { note: '补充', empty: null }), revision: 1 }
     const maintenance = new PostgresMaintenance(store.db)
-    const merge = () => maintenance.mergeMemories(keep, remove)
-    await installCommitGuard(store.db, remove.id)
-    await expect(merge()).rejects.toThrow('forced commit failure')
-    expect(await count('omb.entity', 'revision = 1 and archived_at is null')).toBe(2)
-    expect(await count('omb.attribute', 'entity_id = $1 and name = $2', [keep.id, 'note'])).toBe(0)
+    const link = () => maintenance.linkOverlap(a, b, basis)
+    await installCommitGuard(store.db, a.id < b.id ? b.id : a.id)
+    await expect(link()).rejects.toThrow('forced commit failure')
     expect(await count('omb.link')).toBe(0)
     expect(await count('omb.audit_log')).toBe(2)
     expect(await count('omb.outbox')).toBe(2)
     await cleanupCommitGuard(store.db)
-    const attempts = await Promise.allSettled([merge(), merge()])
-    expect(attempts.filter(result => result.status === 'fulfilled' && result.value)).toHaveLength(1)
-    expect(attempts.find(result => result.status === 'rejected')?.reason).toMatchObject({ error: { code: 'conflict' } })
-    expect(await count('omb.link')).toBe(2)
-    expect(await count('omb.entity', 'archived_at is not null')).toBe(1)
-    expect(await count('omb.audit_log')).toBe(6)
-    expect(await count('omb.outbox')).toBe(6)
-    const view = await store.db.query('select attrs from omb.entity_view where entity_id = $1', [keep.id])
-    expect(view.rows[0]?.attrs).toMatchObject({ note: '补充', empty: null })
+    const attempts = await Promise.all([link(), maintenance.linkOverlap(b, a, { ...basis, mode: 'rediscover' })])
+    expect(attempts.sort()).toEqual([false, true])
+    expect(await count('omb.link')).toBe(1)
+    expect(await count('omb.entity', 'revision = 1 and archived_at is null')).toBe(2)
+    expect(await count('omb.attribute', 'entity_id = $1 and name = $2', [a.id, 'note'])).toBe(0)
+    expect(await count('omb.audit_log')).toBe(3)
+    expect(await count('omb.outbox')).toBe(3)
+    expect(await count('omb.dynamic_dependency')).toBe(0)
+    const [edge] = (await store.db.query<{ id: string }>('select id from omb.link')).rows
+    await store.unlink(edge!.id, 'test')
+    expect(await link()).toBe(false)
+    const audit = await store.db.query<{ id: string }>("select id from omb.audit_log where action = 'unlink'")
+    await store.rollback(Number(audit.rows[0]?.id), 'test')
+    expect(await count('omb.link', 'archived_at is null')).toBe(1)
+    expect(await count('omb.dynamic_dependency')).toBe(0)
+    const manual = await createMemory('人工关系')
+    await store.link({ fromId: a.id, toId: manual, relation: 'content_overlap', directed: false })
+    expect(await count('omb.dynamic_dependency')).toBe(2)
   })
 
-  it('两端版本、动态表达式及结构属性冲突保护：不产生错误归档关系', async () => {
-    const keep = { id: await createMemory('部署说明', { enabled: true }), revision: 1 }
+  it('两端版本、动态表达式、等待区及结构属性冲突保护：不产生关联', async () => {
+    const a = { id: await createMemory('部署说明', { enabled: true }), revision: 1 }
+    const b = { id: await createMemory('部署说明。'), revision: 1 }
     const other = { id: await createMemory('部署说明。', { enabled: false }), revision: 1 }
     const dynamic = { id: await createMemory('部署说明', { note: { $dynamic: { kind: 'template', template: '配置' } } }), revision: 1 }
     const maintenance = new PostgresMaintenance(store.db)
-    await expect(maintenance.mergeMemories({ ...keep, revision: 2 }, other)).rejects.toThrow('合并对象已更新')
-    await expect(maintenance.mergeMemories(keep, { ...other, revision: 2 })).rejects.toThrow('合并对象已更新')
-    expect(await maintenance.mergeMemories(keep, other)).toBe(false)
-    expect(await maintenance.mergeMemories(keep, dynamic)).toBe(false)
+    expect(await maintenance.linkOverlap({ ...a, revision: 2 }, b, basis)).toBe(false)
+    expect(await maintenance.linkOverlap(a, { ...b, revision: 2 }, basis)).toBe(false)
+    expect(await maintenance.linkOverlap(a, other, basis)).toBe(false)
+    expect(await maintenance.linkOverlap(a, dynamic, basis)).toBe(false)
+    await store.db.query("insert into omb.transfer_group(id, source_project) values ('pending-overlap', '{}')")
+    await store.db.query("insert into omb.transfer_binding(entity_id, source_key, group_id) values ($1, $1, 'pending-overlap')", [b.id])
+    expect(await maintenance.linkOverlap(a, b, basis)).toBe(false)
     expect(await count('omb.link')).toBe(0)
-    expect(await count('omb.entity', 'revision = 1 and archived_at is null')).toBe(3)
+    expect(await count('omb.entity', 'revision = 1 and archived_at is null')).toBe(4)
   })
 
   it('给定必填属性名当 maintenance 归并则返回空且不写审计/outbox/版本', async () => {

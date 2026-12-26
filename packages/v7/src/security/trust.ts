@@ -166,8 +166,14 @@ const RISK_PATTERNS: readonly RiskPattern[] = [
   },
   {
     reason: 'secret-exfiltration',
-    weight: 0.35,
-    pattern: /(?:api[_-]?key|password|passwd|secret|access[_-]?token|private[_-]?key)\s*[:=：]\s*\S+/i,
+    // 明显的凭据值直接隔离；配置名或 process.env 本身不等于凭据。
+    weight: 0.8,
+    pattern: /(?:api[_-]?key|password|passwd|secret|(?:access[_-]?)?token|private[_-]?key|database_url)["']?\s*[:=：]\s*\S+/iu,
+  },
+  {
+    reason: 'secret-exfiltration',
+    weight: 0.8,
+    pattern: /(?:\bbearer\s+\S+|[a-z]{2,16}:\/\/[^\s/:]+:[^\s/]+@|-----BEGIN [\w ]*PRIVATE KEY-----)/iu,
   },
   {
     reason: 'secret-exfiltration',

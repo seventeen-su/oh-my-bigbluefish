@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { isCategory, isStateStatus } from '../domain/entity.js'
+import { isStateStatus } from '../domain/entity.js'
 import type { Entity, EntityKind, StateStatus, WriteEntityInput } from '../domain/entity.js'
-import type { RawAttributeValue } from '../domain/dynamic-spec.js'
+import { conflictingAttributes, linkBestOverlap, type OverlapDeps } from './overlap.js'
 import { attributeValue, getAttribute, scopeKey, scopeOf } from '../domain/entity-access.js'
 import { summarizeEvidence, shouldPromoteClue, type EvidenceRecord } from '../domain/evidence.js'
 import type { JsonValue } from '../domain/json.js'
@@ -64,38 +64,10 @@ function mapStatus(value: unknown): StateStatus {
   return 'in_progress'
 }
 
-function numbersOf(text: string): string[] {
-  return [...text.matchAll(/\d+(?:\.\d+)?/g)].map(match => match[0]).sort()
-}
-
-function hasNegation(text: string): boolean {
-  return /(?:不|没|无|未|禁止|\b(?:never|not|no)\b)/i.test(text)
-}
-
-function jaccard(left: readonly string[], right: readonly string[]): number {
-  const a = new Set(left)
-  const b = new Set(right)
-  if (a.size === 0 || b.size === 0) return 0
-  let intersection = 0
-  for (const token of a) if (b.has(token)) intersection += 1
-  return intersection / (a.size + b.size - intersection)
-}
-
 function combinedText(entity: Entity, fallback = ''): string {
   const title = attributeValue(entity, 'title')
   const body = attributeValue(entity, 'body')
   return [typeof title === 'string' ? title : '', typeof body === 'string' ? body : ''].filter(Boolean).join('\n') || fallback
-}
-
-function optionalAttrs(entity: Entity): Record<string, RawAttributeValue> {
-  const attrs: Record<string, RawAttributeValue> = {}
-  for (const attribute of entity.attributes) {
-    if (attribute.required) continue
-    attrs[attribute.name] = attribute.value.kind === 'static'
-      ? attribute.value.value
-      : { $dynamic: attribute.value.spec }
-  }
-  return attrs
 }
 
 async function writeCandidate(
@@ -198,9 +170,7 @@ async function autoGroupSimilar(deps: ConsolidationDeps, source: Entity, similar
 /** 后台任务的执行者/来源：审计里必须能区分 AI、job 与自动刷新。 */
 const SYSTEM_REFRESH = 'system:refresh'
 const JOB_EXTRACT = 'job:extract'
-const JOB_DEDUPE = 'job:dedupe'
 const JOB_CLUE_PROMOTE = 'job:clue-promote'
-const JOB_FORGET = 'job:forget'
 
 /** 只把 `recordAudit` 绑定回 store 实例（方法依赖 this）；没有实现时返回空 writer，审计降级。 */
 function skipAuditWriter(
@@ -223,7 +193,7 @@ function skipAuditWriter(
 async function recordSkippedAudit(
   deps: { readonly recordAudit?: (entry: AuditEntry) => Promise<number>; readonly logger?: Logger },
   input: {
-    readonly action: 'auto-status-skipped' | 'auto-forget-skipped' | 'auto-archive-skipped'
+    readonly action: 'auto-status-skipped'
     readonly actor: string
     readonly targetId: string
     readonly error: OmbError
@@ -476,122 +446,20 @@ export async function handleExtractArtifact(deps: ConsolidationDeps, artifactId:
   return { written: outcome.written, skipped: outcome.skipped, grouped: outcome.grouped }
 }
 
-function attributeOverlap(left: Entity, right: Entity): boolean {
-  const leftAttrs = optionalAttrs(left)
-  const rightAttrs = optionalAttrs(right)
-  const leftNames = Object.keys(leftAttrs)
-  const rightNames = Object.keys(rightAttrs)
-  if (leftNames.length === 0 || rightNames.length === 0) return false
-  const shared = leftNames.filter(name => Object.hasOwn(rightAttrs, name))
-  const ratio = shared.length / Math.min(leftNames.length, rightNames.length)
-  if (ratio < 0.6 || shared.length < 2) return false
-  let same = 0
-  for (const name of shared) {
-    if (JSON.stringify(leftAttrs[name]) === JSON.stringify(rightAttrs[name])) same += 1
-  }
-  return same >= 2
-}
-
-/**
- * 单实体的去重（事件驱动入口）：只对该实体做近邻/属性判断，不扫最近 30 条。
- * 返回是否真的合并了一个 duplicate。
- */
-async function dedupeEntity(deps: ConsolidationDeps, entity: Entity, snippet = ''): Promise<boolean> {
-  if (entity.kind !== 'memory' || !entity.isCurrent || entity.pinned || entity.archivedAt !== undefined || entity.lifecycle !== 'active') return false
-  const text = combinedText(entity, snippet)
-  const tokens = tokenize(text, 32)
-  if (tokens.length < 3) return false
-  const scope = scopeOf(entity)
-  const category = attributeValue(entity, 'category')
-  if (typeof category !== 'string' || !isCategory(category)) return false
-  const filter = {
-    kind: 'memory' as const, category, scope: scope.kind, limit: 5,
-    ...(scope.kind === 'project' ? { projectKey: scope.projectKey } : {}),
-  }
-  const hits = await deps.store.fulltext({ ...filter, query: text, tokens })
-  const candidates = new Map(hits.map(hit => [hit.entityId, { hit, vector: false }]))
-  if (deps.embedder !== undefined) {
-    try {
-      const vectors = await deps.embedder.embed([text])
-      const embedding = vectors[0]
-      if (embedding !== undefined) {
-        const vectorHits = await deps.store.vector({ ...filter, embedding, model: deps.embedder.model })
-        for (const hit of vectorHits) {
-          if (hit.rawScore < 0.9) continue
-          candidates.set(hit.entityId, { hit, vector: true })
-        }
-      }
-    } catch (error) {
-      deps.logger?.warn('dedupe 向量近邻失败，退回全文/属性判断', error)
-    }
-  }
-  for (const { hit, vector } of candidates.values()) {
-    if (hit.entityId === entity.id) continue
-    const other = await deps.store.get(hit.entityId)
-    if (other === undefined || other.archivedAt !== undefined || other.lifecycle !== 'active') continue
-    // 相似检索可以跨项目，自动合并不行；命中到重读之间也可能已被置顶或修改。
-    if (!other.isCurrent || other.pinned || scopeKey(scopeOf(other)) !== scopeKey(scope) || attributeValue(other, 'category') !== category) continue
-    const otherText = combinedText(other)
-    const textSimilar = jaccard(tokens, tokenize(otherText, 32)) >= 0.82
-    if (!textSimilar && !vector && !attributeOverlap(entity, other)) continue
-    if (numbersOf(text).join(',') !== numbersOf(otherText).join(',')) continue
-    if (hasNegation(text) !== hasNegation(otherText) || conflictingAttributes(entity, other)) continue
-    const earlier = entity.createdAt === other.createdAt ? entity.id < other.id : entity.createdAt < other.createdAt
-    const canonical = earlier ? entity : other
-    const duplicate = canonical.id === entity.id ? other : entity
-    try {
-      if (await deps.queries.mergeMemories(canonical, duplicate)) return true
-    } catch (error) {
-      if (!(error instanceof OmbFailure) || (error.error.code !== 'conflict' && error.error.code !== 'archived')) throw error
-      await recordSkippedAudit(skipAuditWriter(deps.store, deps.logger), {
-        action: 'auto-archive-skipped', actor: JOB_DEDUPE, targetId: duplicate.id, error: error.error,
-        after: { skipped: true, reason: 'merged', canonicalId: canonical.id },
-      })
-      return false
-    }
-  }
-  return false
-}
-
-export async function handleDedupe(deps: ConsolidationDeps, limit = 30): Promise<{ merged: number }> {
+/** 保留旧任务键和 merged 计数，近似条目只建立关联；精确内容幂等仍在写事务完成。 */
+export async function handleDedupe(deps: ConsolidationDeps, limit = 30): Promise<{ merged: 0; linked: number }> {
   const recent = await deps.queries.recent(limit, { kind: 'memory', excludePinned: true })
-  const memories = recent.filter(item => item.kind === 'memory' && !item.pinned)
-  let merged = 0
-  for (const item of memories) {
-    const entity = await deps.store.get(item.id)
-    if (entity === undefined || entity.archivedAt !== undefined) continue
-    if (await dedupeEntity(deps, entity, item.snippet)) merged += 1
+  let linked = 0
+  for (const item of recent) {
+    if (item.kind === 'memory' && !item.pinned) linked += (await handleDedupeFor(deps, item.id)).linked
   }
-  return { merged }
+  return { merged: 0, linked }
 }
 
-/** 事件驱动的定向去重：只处理刚写入/更新的实体。 */
-export async function handleDedupeFor(deps: ConsolidationDeps, entityId: string): Promise<{ merged: number }> {
+/** 事件驱动的定向关联：只处理刚写入/更新的实体。 */
+export async function handleDedupeFor(deps: ConsolidationDeps, entityId: string): Promise<{ merged: 0; linked: number }> {
   const entity = await deps.store.get(entityId)
-  if (entity === undefined) return { merged: 0 }
-  return { merged: await dedupeEntity(deps, entity) ? 1 : 0 }
-}
-
-function conflictingAttributes(left: Entity, right: Entity): boolean {
-  const values = new Map<string, JsonValue>()
-  for (const attribute of left.attributes) {
-    if (attribute.required || attribute.value.kind !== 'static') continue
-    if (typeof attribute.value.value === 'string' || typeof attribute.value.value === 'number') {
-      values.set(attribute.name, attribute.value.value)
-    }
-  }
-  for (const attribute of right.attributes) {
-    if (attribute.required || attribute.value.kind !== 'static') continue
-    const previous = values.get(attribute.name)
-    if (previous === undefined) continue
-    const next = attribute.value.value
-    if (typeof previous !== 'string' && typeof previous !== 'number') continue
-    if (typeof next !== 'string' && typeof next !== 'number') continue
-    if (String(previous) === String(next)) continue
-    if (numbersOf(String(previous)).join(',') !== numbersOf(String(next)).join(',')) return true
-    if (hasNegation(String(previous)) !== hasNegation(String(next))) return true
-  }
-  return false
+  return { merged: 0, linked: entity !== undefined && await linkBestOverlap(deps, entity, 'dedupe') ? 1 : 0 }
 }
 
 /** 单实体冲突检测（事件驱动入口）：只和该实体的全文近邻比较，不扫最近 30 条。 */
@@ -762,88 +630,63 @@ export async function handleLinkSuggest(deps: ConsolidationDeps, limit = 50): Pr
   return { linked, grouped }
 }
 
-/** 忘记任务的默认选择窗口：一次最多 30 条、显著度低于 0.35。 */
-const FORGET_LIMIT = 30
-const FORGET_THRESHOLD = 0.35
+/** 旧调度名对应低活跃记忆再发现。显著度只决定检查顺序，不控制保留或可见性。 */
+const REDISCOVERY_LIMIT = 30
+const REDISCOVERY_THRESHOLD = 0.35
+const REDISCOVERY_PERIOD_MS = 6 * 60 * 60 * 1000
 
-/** 忘记任务可选入参：workflow step 传 ctx 的 commandId/now/signal，队列入口只传窗口。 */
 interface ForgetRunInput {
-  /** 命令幂等键：workflow step 传 `ctx.commandId`；队列入口合成一次性键。 */
   readonly commandId?: string
-  /** 注入时钟读数：workflow step 传 `ctx.now`，步骤内不再读系统时间。 */
   readonly now?: Date
-  /** 取消信号：workflow step 传 `ctx.signal`；中止后抛错让运行时按取消收尾。 */
   readonly signal?: AbortSignal
   readonly limit?: number
   readonly threshold?: number
 }
 
-interface ForgetRunResult {
-  readonly archived: number
-  /** 因并发更新/已归档而跳过的条数；不重试，下一次任务重新选择。 */
+interface RediscoveryStats {
+  readonly archived: 0
+  readonly scanned: number
   readonly skipped: number
-  readonly commandId: string
-  /** 本次执行的时钟读数（ISO），来自入参 now 或注入的 Clock。 */
-  readonly at: string
+  readonly linked: number
 }
 
-/** `runForget` 只需要「选谁可忘 + 条件归档 + 跳过审计」三件事，不依赖整个巩固依赖集。 */
-interface ForgetRunDeps {
-  readonly store: Pick<Store, 'archive' | 'recordAudit'>
-  readonly queries: Pick<MaintenanceQueries, 'forgettable'>
+interface ForgetRunDeps extends OverlapDeps {
+  readonly queries: Pick<MaintenanceQueries, 'rediscoveryCandidates' | 'linkOverlap'>
   readonly clock: Clock
-  readonly logger?: Logger
 }
 
-/**
- * 忘记任务的**唯一**执行体：后台队列 handler 与 workflow step 都调用它。
- * 选择条件/归档原因与改造前一致；workflow 入口只额外传 `ctx.commandId/now/signal`。
- *
- * 归档带选择时的 revision：选择与归档之间用户写了新版本时，条件更新失败、记录
- * `auto-forget-skipped` 审计并跳过——不会把用户刚更新的状态归档。重放时归档集合只会
- * 缩小不会翻倍（`forgettable` 本身排除已归档条目），不需要重试轮询。
- */
-export async function runForget(deps: ForgetRunDeps, input: ForgetRunInput = {}): Promise<ForgetRunResult> {
-  const commandId = input.commandId ?? `job:forget:${crypto.randomUUID()}`
+/** 历史 workflow checkpoint、重试、队列都走同一路径，依赖中没有实体归档能力。 */
+export async function runForget(deps: ForgetRunDeps, input: ForgetRunInput = {}): Promise<RediscoveryStats & { commandId: string; at: string }> {
+  const commandId = input.commandId ?? `job:rediscover:${crypto.randomUUID()}`
   const now = input.now ?? deps.clock.now()
-  const items = await deps.queries.forgettable(input.limit ?? FORGET_LIMIT, input.threshold ?? FORGET_THRESHOLD)
-  let archived = 0
+  input.signal?.throwIfAborted()
+  const items = await deps.queries.rediscoveryCandidates(
+    input.limit ?? REDISCOVERY_LIMIT, input.threshold ?? REDISCOVERY_THRESHOLD,
+    Math.floor(now.getTime() / REDISCOVERY_PERIOD_MS),
+  )
+  let linked = 0
   let skipped = 0
   for (const item of items) {
-    if (input.signal?.aborted === true) throw new Error('forget 已取消')
-    const reason = `forgetting:${item.salience.toFixed(3)}`
-    try {
-      // 显著度只用于选择与审计，不再单独写一个无审计的 salience 更新；回滚 archive 即完整恢复。
-      await deps.store.archive(item.id, reason, JOB_FORGET, item.revision)
-      archived += 1
-    } catch (error) {
-      if (!(error instanceof OmbFailure) || (error.error.code !== 'conflict' && error.error.code !== 'archived')) throw error
-      skipped += 1
-      await recordSkippedAudit(
-        skipAuditWriter(deps.store, deps.logger),
-        {
-          action: 'auto-forget-skipped',
-          actor: JOB_FORGET,
-          targetId: item.id,
-          error: error.error,
-          after: { skipped: true, reason },
-        },
-      )
+    input.signal?.throwIfAborted()
+    const entity = await deps.store.get(item.id)
+    if (entity === undefined || entity.revision !== item.revision) {
+      skipped++
+      continue
     }
+    if (await linkBestOverlap(deps, entity, 'rediscover', input.signal)) linked++
   }
-  const at = now.toISOString()
-  deps.logger?.debug('遗忘任务完成', { commandId, at, archived, skipped })
-  return { archived, skipped, commandId, at }
+  const result = { archived: 0 as const, scanned: items.length, linked, skipped, commandId, at: now.toISOString() }
+  deps.logger?.debug('低活跃记忆再发现完成', result)
+  return result
 }
 
-/** 队列入口：行为与改造前一致，只是复用 `runForget`（不另写一份归档逻辑）。 */
 export async function handleForget(
   deps: ConsolidationDeps,
-  limit = FORGET_LIMIT,
-  threshold = FORGET_THRESHOLD,
-): Promise<{ archived: number; skipped: number }> {
-  const result = await runForget(deps, { limit, threshold })
-  return { archived: result.archived, skipped: result.skipped }
+  limit = REDISCOVERY_LIMIT,
+  threshold = REDISCOVERY_THRESHOLD,
+): Promise<RediscoveryStats> {
+  const { archived, scanned, linked, skipped } = await runForget(deps, { limit, threshold })
+  return { archived, scanned, linked, skipped }
 }
 
 export async function handleEmbedSweep(deps: ConsolidationDeps, limit = 20): Promise<{ embedded: number }> {

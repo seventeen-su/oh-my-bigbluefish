@@ -214,7 +214,7 @@ describe('定向 handler 不靠周期全量扫描', () => {
     await expect(dedupe({})).rejects.toThrow('不应调用 recent')
   })
 
-  it('定向 dedupe 只处理目标实体并真的合并（不扫描其它候选）', async () => {
+  it('定向 dedupe 只处理目标实体并建立无损关联（不扫描其它候选）', async () => {
     const remember = new RememberService({ store: db, clock })
     const first = await remember.remember(memory({ title: 'Postgres 配置', body: '连接串与迁移说明' }), { commandId: 'd1' })
     const second = await remember.remember(memory({ title: 'Postgres 配置', body: '连接串与迁移说明。' }), { commandId: 'd2' })
@@ -223,13 +223,13 @@ describe('定向 handler 不靠周期全量扫描', () => {
 
     const { handleDedupeFor } = await import('../../../packages/v7/src/jobs/consolidate.js')
     const result = await handleDedupeFor(targetedDeps(), second.value.entity.id)
-    expect(result.merged).toBe(1)
-    // canonical 是较早的实体，较新的 duplicate 被归档。
+    expect(result).toEqual({ merged: 0, linked: 1 })
+    expect(await handleDedupeFor(targetedDeps(), first.value.entity.id)).toEqual({ merged: 0, linked: 0 })
     expect(await db.get(first.value.entity.id)).toBeDefined()
-    expect(await db.get(second.value.entity.id)).toBeUndefined()
+    expect(await db.get(second.value.entity.id)).toBeDefined()
     const active = await db.db.query<{ count: string }>(
       'select count(*)::text as count from omb.entity where archived_at is null',
     )
-    expect(Number(active.rows[0]?.count)).toBe(1)
+    expect(Number(active.rows[0]?.count)).toBe(2)
   })
 })

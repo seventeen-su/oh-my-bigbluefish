@@ -153,6 +153,9 @@ export interface AspectEvidence {
 }
 
 export interface RecallHit {
+  readonly passageOffset?: number
+  readonly previousStatus?: StateStatus
+  readonly childCount?: number
   readonly entityId: string
   readonly kind: EntityKind
   readonly title?: string

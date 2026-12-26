@@ -45,7 +45,9 @@ function mapLink(row: LinkRow): Link {
   }
 }
 
-export async function createLinkCommand(client: PoolClient, input: LinkInput, meta: CommandMeta): Promise<CommandOutcome> {
+export async function createLinkCommand(
+  client: PoolClient, input: LinkInput, meta: CommandMeta, overlap?: JsonValue,
+): Promise<CommandOutcome> {
   if (input.fromId === input.toId) throw new OmbFailure(conflict('不能链接到自己'))
   const relation = input.relation.trim()
   if (relation.length === 0 || relation.length > 64) throw new OmbFailure(conflict('relation 必须是 1-64 字符'))
@@ -102,6 +104,7 @@ export async function createLinkCommand(client: PoolClient, input: LinkInput, me
     fromId: link.fromId,
     toId: link.toId,
     relation: link.relation,
+    source: link.source,
     directed: link.directed,
   })
   const payload: Record<string, JsonValue> = {
@@ -123,7 +126,7 @@ export async function createLinkCommand(client: PoolClient, input: LinkInput, me
     streamVersion,
     targetIds: [input.fromId, input.toId],
     payload,
-    after: toJson({ linkId: link.id, relation, directed: link.directed }),
+    after: toJson({ linkId: link.id, relation, directed: link.directed, ...(overlap === undefined ? {} : { overlap }) }),
     inverse: toJson({ action: 'unlink', linkId: link.id }),
   })
   return {
@@ -166,6 +169,7 @@ export async function unlinkCommand(client: PoolClient, id: string, meta: Comman
     fromId: archivedRow.from_id,
     toId: archivedRow.to_id,
     relation: archivedRow.relation,
+    source: archivedRow.source,
     directed: archivedRow.directed,
   })
   if (archivedRow.relation === 'possible_conflict') {

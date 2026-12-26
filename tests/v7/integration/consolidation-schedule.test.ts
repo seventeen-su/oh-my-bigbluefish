@@ -410,7 +410,7 @@ describe('巩固任务的 durable schedule（真实 PostgreSQL）', () => {
     expect(row.id).toBe(consolidationTimerRow(before, forgetKey).id)
     expect(row.status).toBe('pending')
     const dueAt = new Date(row.due_at).getTime()
-    // 下一期是严格未来的网格点，且在 (now, now + interval] 内；遗忘按 6 小时低频兜底。
+    // 下一期是严格未来的网格点，且在 (now, now + interval] 内；再发现按 6 小时低频兜底。
     const forgetInterval = INTERVAL_BY_JOB['omb.forget']
     expect(dueAt).toBeGreaterThan(now)
     expect(dueAt - now).toBeLessThanOrEqual(forgetInterval)
@@ -750,7 +750,7 @@ describe('plugin：loop 删除后的巩固调度（真实 PostgreSQL + pg-boss�
     }
   }, 90_000)
 
-  it('给定删除 10 分钟 loop 当启动则 forget 由 timer → workflow step 执行并归档，run completed 且 timer 续期', async () => {
+  it('给定删除 10 分钟 loop 当启动则 forget 由 timer → workflow step 执行且保留低活跃记忆，run completed 且 timer 续期', async () => {
     const old = await writeEntity({
       kind: 'memory',
       category: 'event',
@@ -765,17 +765,7 @@ describe('plugin：loop 删除后的巩固调度（真实 PostgreSQL + pg-boss�
 
     const plugin = startPlugin()
     try {
-      // 没有 setInterval 了：唯一驱动是启动时 durable timer 到期 → start 一个真实
-      // forget workflow run → step 调用 runForget 归档。
-      await waitFor(
-        async () => ((await db.get(old)) === undefined ? true : undefined),
-        'forget 的 workflow step 执行并归档',
-        60_000,
-      )
-
-      // run 是真实定义、真实完成：name/version/status/idempotencyKey 都落库。
-      // 归档副作用发生在 step 内、completeStep 之前，所以“实体已归档”不等于 run 已 completed：
-      // 等 run 自己到终态再断言（有上界，不是固定 sleep）。
+      // 等到真实 run 完成，而不是只检查实体仍然可读（调度未执行时也可读）。
       const run = await waitFor(
         async () => {
           const rows = await db.db.query<{ id: string; status: string; version: number; idempotency_key: string }>(
@@ -785,8 +775,9 @@ describe('plugin：loop 删除后的巩固调度（真实 PostgreSQL + pg-boss�
           return rows.rows.length === 1 && row?.status === 'completed' ? row : undefined
         },
         'forget workflow run 完成',
-        30_000,
+        60_000,
       )
+      expect(await db.get(old)).toMatchObject({ revision: 1, lifecycle: 'active' })
       expect(run.version).toBe(1)
       // 幂等键 = <dedupeKey>:<期号>：同一期的重复派发只会命中同一个 run。
       expect(run.idempotency_key).toMatch(/^consolidation:omb\.forget:\d+$/)
@@ -796,10 +787,10 @@ describe('plugin：loop 删除后的巩固调度（真实 PostgreSQL + pg-boss�
         [run.id],
       )
       expect(steps.rows.map(row => `${row.step}:${row.status}`)).toEqual(['archive:completed'])
-      // step state 记录了 ctx 的幂等键/时钟读数与真实归档数（不是只跑了个空壳）。
+      // step state 记录了 ctx 的幂等键/时钟读数与真实检查数（不是只跑了个空壳）。
       expect(steps.rows[0]?.output.state).toMatchObject({
         target: 'forget',
-        archived: 1,
+        scanned: 1, archived: 0, linked: 0, skipped: 0,
         commandId: `${run.id}:archive`,
       })
       expect(typeof steps.rows[0]?.output.state?.['at']).toBe('string')
@@ -814,7 +805,7 @@ describe('plugin：loop 删除后的巩固调度（真实 PostgreSQL + pg-boss�
         "select count(*)::text as count from pgboss.job where name = 'omb.forget'",
       )
       expect(Number(queued.rows[0]?.count ?? 0)).toBe(0)
-      // 归档之后由 step 的 rearm 把同一行排到下一网格，不靠任何固定节拍。
+      // 再发现之后由 step 的 rearm 把同一行排到下一网格，不靠任何固定节拍。
       await waitFor(
         async () => {
           const row = consolidationTimerRow(await consolidationTimerRows(), 'consolidation:omb.forget')

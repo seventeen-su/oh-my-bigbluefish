@@ -1056,7 +1056,7 @@ describe('TimerStore/TimerWorker（真实 PostgreSQL）', () => {
 
 /**
  * 真实业务 workflow 定义（`forget`）：与后台队列 handler 共用 `runForget`，
- * 所以这里既验证定义契约（ctx.commandId/now、initial/step），也验证真实归档行为。
+ * 所以这里既验证定义契约（ctx.commandId/now、initial/step），也验证真实再发现行为。
  *
  * 固定 Clock：断言 step 的 `at` 来自注入时钟而不是系统时间（重放确定性）。
  */
@@ -1078,7 +1078,7 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
 
   beforeEach(async () => {
     await reset()
-    // 实体表只被本套件使用（独立库）；清空避免跨用例的可遗忘条目互相污染。
+    // 实体表只被本套件使用（独立库）；清空避免跨用例的低活跃条目互相污染。
     await db.query('truncate table omb.entity restart identity cascade')
   })
 
@@ -1102,8 +1102,8 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
     return id
   }
 
-  /** 低显著度、老时间、未 pin 的记忆：后台 handler 与本定义都应当把它归档。 */
-  function seedForgettable(title: string): Promise<string> {
+  /** 低显著度、老时间、未 pin 的记忆：后台 handler 与本定义都应当扫描但保留它。 */
+  function seedLowActivity(title: string): Promise<string> {
     return seed({
       kind: 'memory',
       category: 'event',
@@ -1119,7 +1119,7 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
       title,
       status: 'in_progress',
       time: '2026-01-01T00:00:00.000Z',
-      attrs: { body: '不能被遗忘任务自动归档' },
+      attrs: { body: '不能被后台自动归档' },
     })
   }
 
@@ -1162,8 +1162,8 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
     }
   }
 
-  it('给定真实 forget 定义当 drain 则 step 用 ctx.commandId/now 调用同一 handler、归档生效且 run completed', async () => {
-    const forgettable = await seedForgettable('很久以前的日志')
+  it('给定真实 forget 定义当 drain 则 step 用 ctx.commandId/now 调用同一 handler、再发现生效且 run completed', async () => {
+    const lowActivity = await seedLowActivity('很久以前的日志')
     const kept = await seedState('进行中的状态')
     const harness = forgetHarness()
     const runtime = fixedRuntime()
@@ -1179,7 +1179,7 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
     // 期望值写死：commandId = <runId>:<step>，at 来自注入的固定时钟。
     expect(row.state).toEqual({
       target: FORGET_WORKFLOW,
-      archived: 1,
+      archived: 0, scanned: 1, linked: 0, skipped: 0,
       commandId: `${runId}:${FORGET_STEP}`,
       at: FIXED.toISOString(),
     })
@@ -1187,19 +1187,19 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
     expect(harness.calls[0]?.commandId).toBe(`${runId}:${FORGET_STEP}`)
     expect(harness.calls[0]?.now.toISOString()).toBe(FIXED.toISOString())
     expect(harness.rearmCalls()).toBe(1)
-    expect(await entityStore.get(forgettable)).toBeUndefined()
+    expect(await entityStore.get(lowActivity)).toMatchObject({ revision: 1, lifecycle: 'active' })
     expect(await entityStore.get(kept)).toBeDefined()
 
     const steps = await store.steps(runId)
     expect(steps.map(record => `${record.step}:${record.status}`)).toEqual([`${FORGET_STEP}:completed`])
     expect(steps[0]?.output).toEqual({
-      state: { target: FORGET_WORKFLOW, archived: 1, commandId: `${runId}:${FORGET_STEP}`, at: FIXED.toISOString() },
+      state: { target: FORGET_WORKFLOW, archived: 0, scanned: 1, linked: 0, skipped: 0, commandId: `${runId}:${FORGET_STEP}`, at: FIXED.toISOString() },
       next: null,
     })
   })
 
-  it('给定同一期幂等键当重复派发则只建一个 run 且只执行一次归档', async () => {
-    const forgettable = await seedForgettable('重复派发的遗忘')
+  it('给定同一期幂等键当重复派发则只建一个 run 且只执行一次再发现', async () => {
+    const lowActivity = await seedLowActivity('重复派发的再发现')
     const harness = forgetHarness()
     const runtime = fixedRuntime()
     runtime.register(harness.definition)
@@ -1213,13 +1213,13 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
     expect(await runtime.drain()).toMatchObject({ claimed: 0 })
     expect(harness.calls).toHaveLength(1)
     expect(harness.rearmCalls()).toBe(1)
-    expect(await entityStore.get(forgettable)).toBeUndefined()
+    expect(await entityStore.get(lowActivity)).toMatchObject({ revision: 1, lifecycle: 'active' })
     const runs = await db.query<{ count: number }>("select count(*)::int as count from omb.workflow_run where name = 'forget'")
     expect(runs.rows[0]?.count).toBe(1)
   })
 
   it('给定前两次失败当第三次成功则 commandId 重放稳定、run completed、每次 attempt 都续期', async () => {
-    const forgettable = await seedForgettable('第三次才成功')
+    const lowActivity = await seedLowActivity('第三次才成功')
     const harness = forgetHarness()
     harness.failNext(2)
     // 真实时钟 + 显式 makeDue：固定时钟会让退避时间落在过去，一次 drain 就重试完，
@@ -1244,10 +1244,10 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
     // 续期跟着每次真实尝试走（step finally）：失败也把下一期排上，不静默断链。
     expect(harness.rearmCalls()).toBe(3)
     const state = (await runRow(runId)).state as { archived?: unknown; commandId?: unknown; at?: unknown }
-    expect(state.archived).toBe(1)
+    expect(state.archived).toBe(0)
     expect(state.commandId).toBe(`${runId}:${FORGET_STEP}`)
     expect(typeof state.at).toBe('string')
-    expect(await entityStore.get(forgettable)).toBeUndefined()
+    expect(await entityStore.get(lowActivity)).toMatchObject({ revision: 1, lifecycle: 'active' })
     expect((await store.steps(runId)).map(record => `${record.attempt}:${record.status}`)).toEqual([
       '1:failed',
       '2:failed',
@@ -1256,7 +1256,7 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
   })
 
   it('给定一直失败当重试耗尽则 run dead，人工 retry 后重放 completed', async () => {
-    const forgettable = await seedForgettable('死信后人工重放')
+    const lowActivity = await seedLowActivity('死信后人工重放')
     const harness = forgetHarness()
     harness.failNext(Number.MAX_SAFE_INTEGER)
     const runtime = fixedRuntime({ retry: { maxAttempts: 1, baseDelayMs: 100, factor: 2, maxDelayMs: 1_000 } })
@@ -1273,11 +1273,11 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
     // 人工重放不重置 attempts：第 2 次 attempt 完成，幂等键仍是同一个。
     expect((await store.steps(runId)).map(record => `${record.attempt}:${record.status}`)).toEqual(['1:failed', '2:completed'])
     expect(harness.calls.map(call => call.commandId)).toEqual([`${runId}:${FORGET_STEP}`, `${runId}:${FORGET_STEP}`])
-    expect(await entityStore.get(forgettable)).toBeUndefined()
+    expect(await entityStore.get(lowActivity)).toMatchObject({ revision: 1, lifecycle: 'active' })
   })
 
   it('给定 running 且租约过期当 recover 则从 archive checkpoint 继续并 completed', async () => {
-    const forgettable = await seedForgettable('崩溃后恢复')
+    const lowActivity = await seedLowActivity('崩溃后恢复')
     const harness = forgetHarness()
     const runtime = fixedRuntime()
     runtime.register(harness.definition)
@@ -1293,24 +1293,24 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
     expect((await runRow(runId)).status).toBe('pending')
     expect(await runtime.drain()).toMatchObject({ claimed: 1, steps: 1, completed: 1 })
     expect(harness.calls.map(call => call.commandId)).toEqual([`${runId}:${FORGET_STEP}`])
-    expect(await entityStore.get(forgettable)).toBeUndefined()
+    expect(await entityStore.get(lowActivity)).toMatchObject({ revision: 1, lifecycle: 'active' })
     expect((await store.steps(runId)).map(record => `${record.step}:${record.attempt}:${record.status}`)).toEqual([
       `${FORGET_STEP}:1:running`,
       `${FORGET_STEP}:2:completed`,
     ])
   })
 
-  it('给定等价数据当 workflow step 与后台 handleForget 各跑一次则归档结果一致', async () => {
-    // 两个入口的选择范围相同（同一 forgettable 查询），所以分两段做“等价输入各跑一次”。
-    const viaWorkflow = await seedForgettable('经由 workflow')
+  it('给定等价数据当 workflow step 与后台 handleForget 各跑一次则均只读检查并保留', async () => {
+    // 两个入口的选择范围相同（同一 rediscoveryCandidates 查询），所以分两段做“等价输入各跑一次”。
+    const viaWorkflow = await seedLowActivity('经由 workflow')
     const harness = forgetHarness()
     const runtime = fixedRuntime()
     runtime.register(harness.definition)
     await runtime.startRun(FORGET_WORKFLOW, undefined, { idempotencyKey: 'forget-parity' })
     expect(await runtime.drain()).toMatchObject({ completed: 1 })
-    expect(await entityStore.get(viaWorkflow)).toBeUndefined()
+    expect(await entityStore.get(viaWorkflow)).toBeDefined()
 
-    const viaHandler = await seedForgettable('经由后台 handler')
+    const viaHandler = await seedLowActivity('经由后台 handler')
     const handlerDeps: ConsolidationDeps = {
       store: entityStore,
       queries: maintenance,
@@ -1318,8 +1318,8 @@ describe('forget 业务 workflow（真实 PostgreSQL）', () => {
       clock: fixedClock,
     }
     const result = await handleForget(handlerDeps)
-    expect(result.archived).toBe(1)
-    expect(await entityStore.get(viaHandler)).toBeUndefined()
+    expect(result).toMatchObject({ scanned: 2, archived: 0 })
+    expect(await entityStore.get(viaHandler)).toBeDefined()
   })
 })
 
@@ -1343,10 +1343,10 @@ describe('九个巩固任务的 workflow 定义（真实 PostgreSQL）', () => {
     'omb.extract': { workflow: 'extract', step: 'extract', keys: ['written', 'skipped', 'grouped'] },
     'omb.reference-rot': { workflow: 'reference-rot', step: 'scan', keys: ['marked'] },
     'omb.clue-promote': { workflow: 'clue-promote', step: 'promote', keys: ['promoted'] },
-    'omb.dedupe': { workflow: 'dedupe', step: 'dedupe', keys: ['merged'] },
+    'omb.dedupe': { workflow: 'dedupe', step: 'dedupe', keys: ['merged', 'linked'] },
     'omb.conflict': { workflow: 'conflict', step: 'detect', keys: ['linked'] },
     'omb.link-suggest': { workflow: 'link-suggest', step: 'suggest', keys: ['linked', 'grouped'] },
-    'omb.forget': { workflow: 'forget', step: 'archive', keys: ['archived', 'skipped'] },
+    'omb.forget': { workflow: 'forget', step: 'archive', keys: ['archived', 'scanned', 'linked', 'skipped'] },
     'omb.attr-alias': { workflow: 'attr-alias', step: 'rename', keys: ['renamed'] },
     'omb.refresh': { workflow: 'refresh', step: 'refresh', keys: ['refreshed', 'statusUpdated', 'skipped'] },
     'omb.embed-sweep': { workflow: 'embed-sweep', step: 'embed', keys: ['embedded'] },
@@ -1461,7 +1461,7 @@ describe('九个巩固任务的 workflow 定义（真实 PostgreSQL）', () => {
   it('给定 10 个任务当构造定义则 forget + 9 个都有唯一 name 与真实 step', async () => {
     const harness = jobHarness()
     const forgetDefinition = createForgetWorkflow({
-      forget: async request => ({ archived: 0, commandId: request.commandId, at: request.now.toISOString() }),
+      forget: async request => ({ archived: 0, scanned: 0, skipped: 0, linked: 0, commandId: request.commandId, at: request.now.toISOString() }),
       rearm: async () => {},
     })
     const definitions = [forgetDefinition, ...harness.definitions]

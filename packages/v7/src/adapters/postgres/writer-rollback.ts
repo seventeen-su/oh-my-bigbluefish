@@ -260,8 +260,8 @@ export async function rollbackAudit(
   } else if (action === 'unlink') {
     const linkId = asString(inverse['linkId'])
     if (linkId === undefined) throw new OmbFailure(internal('inverse 缺少 linkId'))
-    const unlinked = await client.query<{ from_id: string; to_id: string; relation: string; directed: boolean }>(
-      'update omb.link set archived_at = now() where id = $1 returning from_id, to_id, relation, directed',
+    const unlinked = await client.query<{ from_id: string; to_id: string; relation: string; directed: boolean; source: string }>(
+      'update omb.link set archived_at = now() where id = $1 returning from_id, to_id, relation, directed, source',
       [linkId],
     )
     const link = unlinked.rows[0]
@@ -271,14 +271,15 @@ export async function rollbackAudit(
         toId: link.to_id,
         relation: link.relation,
         directed: link.directed,
+        source: link.source,
       })
     }
     applied.push(`unlink:${linkId}`)
   } else if (action === 'restore_link') {
     const linkId = asString(inverse['linkId'])
     if (linkId === undefined) throw new OmbFailure(internal('inverse 缺少 linkId'))
-    const restored = await client.query<{ from_id: string; to_id: string; relation: string; directed: boolean }>(
-      'update omb.link set archived_at = null where id = $1 returning from_id, to_id, relation, directed',
+    const restored = await client.query<{ from_id: string; to_id: string; relation: string; directed: boolean; source: string }>(
+      'update omb.link set archived_at = null where id = $1 returning from_id, to_id, relation, directed, source',
       [linkId],
     )
     const link = restored.rows[0]
@@ -288,6 +289,7 @@ export async function rollbackAudit(
         toId: link.to_id,
         relation: link.relation,
         directed: link.directed,
+        source: link.source,
       })
     }
     applied.push(`restore_link:${linkId}`)

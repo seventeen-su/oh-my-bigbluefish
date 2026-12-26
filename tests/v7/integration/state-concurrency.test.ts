@@ -11,7 +11,7 @@ import { OmbFailure } from '../../../packages/v7/src/domain/errors.js'
 import type { RevisionConflictDetails } from '../../../packages/v7/src/domain/conflict.js'
 import { handleRefresh, runForget } from '../../../packages/v7/src/jobs/consolidate.js'
 import type { ConsolidationDeps } from '../../../packages/v7/src/jobs/consolidate.js'
-import type { Forgettable } from '../../../packages/v7/src/ports/maintenance.js'
+import type { RediscoveryCandidate } from '../../../packages/v7/src/ports/maintenance.js'
 import { derived, normalized, prepareDatabase, resetDatabase, store } from './helpers.js'
 
 /**
@@ -19,7 +19,7 @@ import { derived, normalized, prepareDatabase, resetDatabase, store } from './he
  * rev11、AI 拿旧 rev 覆盖用户」。
  *
  * 覆盖：旧 revision 写被拒 + 完整冲突差异、缺失 expectedRevision 拒绝、自动刷新遇到
- * 人工更高 revision 跳过并留审计、完成/遗忘归档与更新竞争只有一方成功、历史/当前/审计
+ * 人工更高 revision 跳过并留审计、完成/显式归档与更新竞争只有一方成功、历史/当前/审计
  * 同事务失败全回滚。测试不使用 sleep / 轮询重试：竞态用一次 Promise.all 或显式事务顺序
  * 制造，失败后由调用方重新读取（不是后台重试）。
  */
@@ -240,7 +240,7 @@ describe('状态机并发（真实 PostgreSQL）', () => {
     await db.close()
   })
 
-  it('给定遗忘任务读到旧 revision 当用户刚更新则归档 CAS 失败且不归档新状态', async () => {
+  it('给定再发现任务读到旧 revision 当用户刚更新则跳过，不归档也不自动关联', async () => {
     const db = store()
     const old = await write(db, memoryInput('很久以前的日志', '无关紧要'))
     const id = old.entity.id
@@ -254,7 +254,7 @@ describe('状态机并发（真实 PostgreSQL）', () => {
       { actor: 'user', source: 'user' },
     )
     expect(user.entity.revision).toBe(2)
-    const stale: Forgettable = {
+    const stale: RediscoveryCandidate = {
       id,
       salience: 0.1,
       category: 'event',
@@ -265,28 +265,16 @@ describe('状态机并发（真实 PostgreSQL）', () => {
 
     const result = await runForget({
       store: db,
-      queries: { forgettable: async () => [stale] },
+      queries: { rediscoveryCandidates: async () => [stale], linkOverlap: async () => { throw new Error('不应关联旧版本') } },
       clock: CLOCK,
     })
-    expect(result).toMatchObject({ archived: 0, skipped: 1 })
+    expect(result).toMatchObject({ scanned: 1, archived: 0, linked: 0, skipped: 1 })
     const after = await db.get(id, { includeArchived: true })
     expect(after?.revision).toBe(2)
     expect(after?.archivedAt).toBeUndefined()
     expect(attributeValue(after!, 'body')).toBe('用户刚更新的正文')
-    const skipped = await db.db.query<{
-      actor: string
-      actor_kind: string | null
-      source: string | null
-      before: Record<string, unknown> | null
-      after: Record<string, unknown> | null
-    }>(
-      `select actor, actor_kind, source, before, after
-         from omb.audit_log where action = 'auto-forget-skipped'`,
-    )
-    expect(skipped.rows).toHaveLength(1)
-    expect(skipped.rows[0]).toMatchObject({ actor: 'job:forget', actor_kind: 'job', source: 'job:forget' })
-    expect(skipped.rows[0]?.before).toMatchObject({ expectedRevision: 1, currentRevision: 2 })
-    expect(skipped.rows[0]?.after).toMatchObject({ skipped: true, reason: 'forgetting:0.100' })
+    const effects = await db.db.query("select id from omb.audit_log where action in ('link', 'archive', 'auto-forget-skipped')")
+    expect(effects.rows).toHaveLength(0)
     await db.close()
   })
 
@@ -297,7 +285,7 @@ describe('状态机并发（真实 PostgreSQL）', () => {
     const service = new UpdateService({ store: db })
     const [patched, archived] = await Promise.all([
       service.update({ id, expectedRevision: 1, status: 'blocked', attrs: { body: '用户更新' } }, { actor: 'user', source: 'user' }),
-      db.archive(id, 'forgetting:0.100', 'job:forget', 1).then(() => true, () => false),
+      db.archive(id, '显式归档', 'user', 1).then(() => true, () => false),
     ])
     const successes = (patched.ok ? 1 : 0) + (archived ? 1 : 0)
     expect(successes).toBe(1)

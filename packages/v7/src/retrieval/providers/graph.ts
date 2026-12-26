@@ -78,6 +78,15 @@ async function resolveChains(
   context: ProviderContext,
   warnings: string[],
 ): Promise<ReadonlyMap<string, ChainInfo>> {
+  if (context.store.routeChains !== undefined) {
+    const routes = await context.store.routeChains(context.seeds, plan.budget.chainGroups, context.timeoutMs, plan.filters)
+    return new Map(routes.map(route => {
+      if (route.truncated) warnings.push(`思维链 ${route.chainId} 目录超过 256 项，已优先保留本次命中和近邻`)
+      const depths = new Map(route.members.map(item => [item.id, item.depth]))
+      return [route.chainId, { chainId: route.chainId, members: new Set(depths.keys()), depths,
+        ...(route.title === undefined ? {} : { title: route.title }) }]
+    }))
+  }
   const chainIds: string[] = []
   const membersByChain = new Map<string, Set<string>>()
   const priority = new Map<string, number>()

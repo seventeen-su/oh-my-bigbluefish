@@ -1,10 +1,13 @@
 ---
 name: omb-consolidate
-description: "需要查看/回滚后台巩固、合并冲突、清理低显著度记忆、核对证据来源时用；巩固调度、幂等与证据规则。"
+description: "需要查看或回滚后台巩固、核对重叠关系、低活跃记忆再发现与证据来源时用；说明调度和幂等边界。"
 user-invocable: false
 ---
 
 # 后台巩固与审计
+
+**记忆不因时间、低活跃度或内容近似而消失。** 后台不自动归档这些记忆，不用新条目覆盖或补写另一条，也不把推断的相似性当作事实证据。
+显式归档、取代、证伪和状态机完成/丢弃时的自动归档各有独立语义；历史归档不会自动恢复。
 
 ## 调度模型：事件驱动为主、周期兜底为辅、失败恢复
 
@@ -14,12 +17,12 @@ user-invocable: false
 | 任务 | 主路径（事件） | 周期兜底 | 备注 |
 |---|---|---|---|
 | 抽取 | artifact 落库 → `omb.extract`（artifactId） | 15 分钟 | 只处理该 artifact |
-| 去重 | `EntityCreated/EntityPatched` memory → `omb.dedupe`（entityId） | 2 小时 | 只对目标实体做近邻 |
+| 重叠关联 | `EntityCreated/EntityPatched` memory → `omb.dedupe`（entityId） | 2 小时 | 只对目标实体做近邻 |
 | 冲突 | 同上 → `omb.conflict`（entityId） | 2 小时 | 只与目标实体近邻比较 |
 | 线索晋升 | 线索写入或 `EvidenceAdded` → `omb.clue-promote`（entityId） | 2 小时 | 先查该线索自己的引用腐化 |
 | 引用腐化 | `EntityPatched` / `AttributeRenamed` → `omb.reference-rot`（entityId） | 2 小时 | 只看指向该实体的引用 |
 | 链接建议 | `LinkCreated/LinkUnlinked` → `omb.link-suggest` | 2 小时 | — |
-| 遗忘 | 无（语义是低频巡检） | 6 小时 | 偏好/置顶豁免 |
+| 再发现 | `omb.forget`（兼容旧调度名） | 6 小时 | 轮换检查低活跃候选 |
 | 属性名归并 | 无（语义是低频巡检） | 6 小时 | 只对 ASCII 名可比 |
 | 动态刷新 | 写入事件提前一次 | 10 分钟 | 只刷新有过期动态值的实体；`statusRule` 单实体单轮最多 4 个动态属性 |
 | 向量补齐 | 写入事件 → `omb.embed` | 30 分钟 | 补齐缺失、失败或模型不匹配的向量 |
@@ -28,10 +31,10 @@ user-invocable: false
 `omb_status` 的 `consolidationModes=` 会报每个任务当前分类（event/time/fallback）。
 同一实体的事件按 `singletonKey` 合并，抽取按 artifact 分开投递。同一项目的相同任务或目标首次并发创建时，锁内重查，若已建立则改走版本更新。任务执行完由调度驱动的执行方 rearm 下一期。过期租约不能确认后来认领的任务。后台每次最多刷新同一实体的 4 个动态属性；未完成的标记保留，不能当作已刷新。属性归并跳过同名冲突、历史与归档，不覆盖来源值。共现建议只使用同一次 T1/T2 投递中双方均为 `kept` 的回执。
 
-迁移等待区不是巩固任务。待分配条目不参与召回、去重、遗忘或动态刷新；原数据与图谱仍保留。
+迁移等待区不是巩固任务。待分配条目不参与召回、重叠关联、再发现或动态刷新；原数据与图谱仍保留。
 工作区登记或变更、导入和宿主 Agent 空闲事件唤醒分配器；只对唯一强身份或 owner 明确选定的目标短批分配，不按目录名猜测。遇到锁竞争时有限退避重试，耗尽后等待新事件；保存目标前核对原目标与剩余条数。`jobs=false` 停止自动分配，`omb_status` 的 `migrationWaiting` 和 `migrationHostActivity` 显示实测状态。
 
-## 写入幂等（两层）
+## 写入幂等
 
 1. **工具调用 commandId**：`omb_remember`/`omb_update` 用宿主 `callId` 合成稳定键
    （`tool:<tool>:<session>:call:<callId>`）；同一调用重试命中 `audit_log.command_id` 唯一索引，
@@ -50,9 +53,9 @@ user-invocable: false
 - **来源独立性**：按 `subject_key` 去重。两个 session 引用同一文件 → 同一 subjectKey → 只算一份；
   同一会话重复写同一内容也只算一份；
 - 晋升条件（满足其一）：系统 verification=verified；高置信 user 证据；≥2 个独立来源。
-  有 refuted 结论则一律不晋升；单来源永远不晋升。
+  有 refuted 结论则一律不晋升；单个普通来源不晋升。
 - 采用证据是另一条线：Retrieved/Referenced/Utilized/Validated 只从 T0/T1/T2 的真实
-  receipt `kept` 派生；access_count 或字符串相似度不是采用。重排/遗忘看
+  receipt `kept` 派生；access_count 或字符串相似度不是采用。重排和再发现选样看
   `utilityConfidence` 与 refutation，不看“看得多”本身。
 
 ### 证据由谁写入
@@ -68,25 +71,24 @@ user-invocable: false
 `attrs.userConfirmed=true` / `attrs.assertedBy='user'` 是可伪造输入，**不产生** user 证据；当前 `omb_*` 工具路径没有宿主 `origin=user`，所以模型不能靠 attrs 自证用户确认。
 `omb_update` 目前只带稳定 commandId，不产生新证据；证据只由 remember、artifact 抽取、系统校验写入。
 
-## 后台会做什么（语义不变的部分）
+## 后台会做什么
 
 - 抽取：`goal/*` → 状态机；`team/*`/`task/*` → 状态机；`subagent/*`/`job/*` → 线索记忆。`delivery=caller` 的子代理结果不会自动回到父会话，调用方需显式写回；后台只处理已落库的 artifact。
-- 去重：事件定向，周期兜底看最近 30 条非置顶、当前有效（`lifecycle=active`）的记忆；全文/向量近邻（向量原始分 ≥0.9），
-  文本相似度 ≥0.82、强向量或属性重叠提供候选。不同项目、分类、数字或否定含义不合并；动态表达式、历史多值和冲突的结构属性也跳过。
-  锁内复核两端版本，在同一事务中为较早的记录补属性、写双向 `merged_into`/`merged_from` 并归档较新的记录。
+- 重叠关联：事件只看目标，定时兜底检查最近 30 条非置顶的有效记忆。限定同项目或同为全局、同分类，用全文和可用的本地向量找近邻。至少共享 3 个内容词，词集 Jaccard ≥0.82；向量 cosine ≥0.90 时仍需 Jaccard ≥0.60。有正文时另验正文，不按标题或向量单独建边。数字、否定、结构属性冲突，动态/多值字段或反证会阻止关联。
+- 只尝试最相近的一对，锁内复核两端版本，在同一事务建立无向 `content_overlap`、写审计和事件。每端至多 2 条自动边；只作一跳提示，版本变化后不沿旧提示扩展，不影响动态计算。审计 `action=link` 记录匹配依据；手动取消或回滚后不自动重建。原文、版本与证据各自保留。
+- 再发现：低活跃度只决定检查窗口；显著度低于 0.35 的候选按期轮换，默认每期 30 条，跳过置顶、偏好、画像链成员（含嵌套，深度 8）。与新旧记忆使用同一重叠判据；没有可靠匹配就保留原状。旧 workflow 和 checkpoint 名 `forget` / `archive` 仅用于兼容，实际检查数看 `scanned`，新增关系看 `linked`，`archived` 恒为 0。
 - 冲突：只比较最近 30 条当前有效的事实类记忆；属性值矛盾时写双向 `possible_conflict`；
   `omb_link unlinkId=...` 取消后写抑制表。
 - 链接建议：共同召回 ≥2 次写 `co_recalled`（强度 = min(1, 次数/5)）；连通组 ≥3 条建链。
-- 遗忘：显著度低于 0.35 归档（新近度 + utilityConfidence 证据 + 置信度 + 分类）；`pinned`、偏好标签与**画像链成员（含嵌套，深度 8）**豁免。
 - 属性名归并：只对 ASCII 属性名可比（pg_trgm 对中文恒 0），中文同义名不会自动归并；
   改名后逐实体重建视图/引用。
 - 向量补齐与动态刷新（含 `statusRule` 自动推进状态）。
-- 生命周期：被取代（`superseded`）、被证伪（`retracted`）、已归档的条目都不参与去重/冲突/线索晋升/
-  成组/遗忘/向量补齐——它们是历史证据，后台不能把它们改写成当前事实。
+- 生命周期：被取代（`superseded`）、被证伪（`retracted`）、已归档的条目都不参与重叠关联/冲突/线索晋升/
+  成组/再发现/向量补齐——它们是历史证据，后台不能把它们改写成当前事实。
 
 ## 什么时候看审计
 
-- 用户问「为什么这条被合并/归档/改了/晋升了」；
+- 用户问「为什么这条被关联/归档/改了/晋升了」；
 - 需要撤销某次后台写；
 - 需要确认宿主面/队列是否健康。
 

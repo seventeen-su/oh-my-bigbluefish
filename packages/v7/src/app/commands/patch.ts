@@ -1,5 +1,5 @@
 import { type Attribute, type Category, type Entity, type PatchEntityInput, type Scope, type StateStatus, type WriteEntityInput } from '../../domain/entity.js'
-import { attributeValue, scopeKey, scopeOf } from '../../domain/entity-access.js'
+import { attributeValue, scopeOf } from '../../domain/entity-access.js'
 import type { RawAttributeValue } from '../../domain/dynamic-spec.js'
 import { OmbFailure } from '../../domain/errors.js'
 import type { RevisionConflictField } from '../../domain/conflict.js'
@@ -21,29 +21,6 @@ function optionalRaw(attributes: readonly Attribute[]): Record<string, RawAttrib
       : { $dynamic: attribute.value.spec }
   }
   return attrs
-}
-
-/** 相似不等于可合并。动态表达式和历史多值字段无法无损投影为普通补丁。 */
-export function missingMergeAttributes(canonical: Entity, duplicate: Entity): Record<string, RawAttributeValue> | undefined {
-  if (scopeKey(scopeOf(canonical)) !== scopeKey(scopeOf(duplicate))
-    || attributeValue(canonical, 'category') !== attributeValue(duplicate, 'category')) return undefined
-  for (const entity of [canonical, duplicate]) {
-    const names = new Set<string>()
-    for (const attr of entity.attributes) {
-      if (attr.value.kind !== 'static' || names.has(attr.name) || attr.name === '__proto__') return undefined
-      names.add(attr.name)
-    }
-  }
-  const current = optionalRaw(canonical.attributes)
-  const missing: Record<string, RawAttributeValue> = {}
-  for (const [name, value] of Object.entries(optionalRaw(duplicate.attributes))) {
-    if (!Object.hasOwn(current, name)) missing[name] = value
-    else if (!jsonEqual(current[name], value)) {
-      // 标题、正文由近邻和冲突判据处理；不同标签、开关、结构化元数据不可静默舍弃。
-      if ((name !== 'title' && name !== 'body') || typeof value !== 'string' || typeof current[name] !== 'string') return undefined
-    }
-  }
-  return missing
 }
 
 function stringValue(entity: Entity, name: string): string {
