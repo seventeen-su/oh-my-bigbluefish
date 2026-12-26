@@ -299,6 +299,30 @@ describe('QueryCompiler + Providers（真实 PostgreSQL）', () => {
     expect(hit?.rawScore ?? 0).toBeGreaterThanOrEqual(DEFAULT_RETRIEVAL_CONFIG.channelFloors.fulltext)
   })
 
+  it('热词覆盖前沿与完整排序同分同序；独立锚点、作用域回退均能找回旧记录', async () => {
+    const target = await writeMemory({ title: 'ZX98123' })
+    await db.db.query(`insert into omb.entity (id,kind,revision,origin)
+      select 'mem_hot_' || i,'memory',1,'test' from generate_series(1,5000) i`)
+    await db.db.query(`insert into omb.entity_view(entity_id,kind,category,scope,project_key,title,attrs,search_text,snippet,chars,updated_at)
+      select 'mem_hot_' || i,'memory','fact','project','bulk','bulk','{}',
+        case when i % 10 = 0 then 'deploy' else 'deploy dial' end,'bulk','{}',now()
+        from generate_series(1,5000) i`)
+    await db.db.query('analyze omb.entity_view')
+    // 其他用例可能已缓存空库的统计提示；独立实例从本夹具读取统计。
+    await db.close()
+    db = store()
+    const tokens = ['deploy', 'dial', 'zx98123']
+    const spec = { query: tokens.join(' '), tokens, limit: 10 }
+    const hot = await db.fulltext(spec)
+    expect(hot).toHaveLength(10)
+    expect(hot).toEqual(await db.fulltext({ ...spec, includeHistory: true }))
+    expect(hot.some(h => h.entityId === target)).toBe(false)
+    const anchored = await db.fulltext({ ...spec, anchorTerms: ['zx98123'] })
+    expect(anchored[0]?.entityId).toBe(target)
+    expect(anchored[0]?.rawScore).toBeLessThan(hot[0]!.rawScore)
+    expect((await db.fulltext({ ...spec, scope: 'global' })).map(h => h.entityId)).toEqual([target])
+  })
+
   it('给定命中数超过粗筛候选窗当全文检索则仍返回满通道上限的命中而不截断', async () => {
     // 600 条命中 > 粗筛窗口；limit=100 时必须返回 100 条，否则说明粗筛窗口在静默少返回。
     await db.db.query(

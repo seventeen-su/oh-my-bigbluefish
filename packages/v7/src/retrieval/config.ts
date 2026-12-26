@@ -275,7 +275,7 @@ function priors(overrides: Partial<RerankPriors> = {}): RerankPriors {
  * 当前项目在做什么不该因为「只出现在 state_board 的第 7 条」被丢掉。
  */
 export const DEFAULT_RETRIEVAL_CONFIG: RetrievalConfig = Object.freeze({
-  version: 'v7-retrieval-6',
+  version: 'v7-retrieval-7',
   rrfK: 60,
   seedLimit: 8,
   channelLimit: 50,

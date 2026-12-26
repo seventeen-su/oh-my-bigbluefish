@@ -82,6 +82,7 @@ import {
   readDependencyMarks,
 } from './dependency.js'
 import { mapAttribute, mapEntity, type AttributeRow, type EntityRow, type ViewRow } from './rows.js'
+import { LexicalStatistics, frontierSql } from './lexical-frontier.js'
 import { findSimilar } from './similar.js'
 import { sameProjectClause } from './project-key-sql.js'
 import { findActiveByAttribute, selectAttributes, asAttributeQuery } from './writer-tables.js'
@@ -107,6 +108,14 @@ export function fulltextPrefilterCandidates(limit: number): number {
   const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 1
   return Math.min(FULLTEXT_PREFILTER_MAX, Math.max(FULLTEXT_PREFILTER_MIN, safeLimit * FULLTEXT_PREFILTER_FACTOR))
 }
+
+// 标量与数组均使用现有 JSONB 包含索引；混入 ->> 等值比较会使整个 OR 回退逐行扫描。
+const PREFERENCE_FILTER = `v.attrs @> '{"tags":["偏好"]}'::jsonb
+  or v.attrs @> '{"tag":["偏好"]}'::jsonb
+  or v.attrs @> '{"标签":["偏好"]}'::jsonb
+  or v.attrs @> '{"标签":"偏好"}'::jsonb
+  or v.attrs @> '{"tag":"偏好"}'::jsonb
+  or v.attrs @> '{"tags":"偏好"}'::jsonb`
 
 /** 标签属性名的取值顺序，与重排先验的标签语义保持一致。 */
 const TAG_ATTRIBUTE_NAMES = ['标签', 'tags', 'tag'] as const
@@ -256,6 +265,7 @@ export class PostgresStore implements Store {
   readonly db: PostgresDb
   /** 唯一写入口：所有业务表写入都经 AttributeWriter（读路径仍在本类）。 */
   private readonly writer: AttributeWriter
+  private readonly lexical = new LexicalStatistics()
   /** 正则触发匹配统一走 QuickJS 安全服务（ReDoS 防线），本类不直接执行用户正则。 */
   private readonly regex = defaultRegexService
   /** pgvector 能力只探测一次；失败不缓存，数据库恢复后下一次查询会重试。 */
@@ -858,12 +868,14 @@ export class PostgresStore implements Store {
     const words = fulltextQueryTerms(options.evidenceTerms ?? []).filter(word => word.length > 1)
     const params = [ids, ...scope.params]
     const windowQuery = words.length ? `to_tsquery('simple', $${params.push(words.join(' | '))})` : undefined
+    const anchors = words.filter(word => options.anchorTerms?.includes(word))
+    const priority = anchors.length ? `(terms @@ to_tsquery('simple', $${params.push(anchors.join(' | '))}))` : 'false'
     const windows = windowQuery === undefined ? 'null' : `case when v.kind = 'memory' then (
       select jsonb_agg(jsonb_build_object('offset', f.start_at,
-        'text', substring(v.attrs->>'body' from f.start_at + 1 for f.span)) order by f.weight desc, f.start_at)
-      from (select start_at, span, ts_rank(terms, ${windowQuery}) as weight
+        'text', substring(v.attrs->>'body' from f.start_at + 1 for f.span)) order by f.priority desc, f.weight desc, f.start_at)
+      from (select start_at, span, ${priority} as priority, ts_rank(terms, ${windowQuery}) as weight
             from omb.recall_fragment where entity_id = v.entity_id and terms @@ ${windowQuery}
-            order by weight desc, start_at limit 4) f
+            order by priority desc, weight desc, start_at limit 4) f
     ) end`
     return this.run(async () => {
       const rows = await this.queryWithinOptional<ViewRow & {
@@ -963,7 +975,8 @@ export class PostgresStore implements Store {
         attrs: Record<string, JsonValue> | null
       }>(
         timeoutMs,
-        `select e.id, e.confidence, e.pinned, e.origin, e.access_count, e.adoption_count, v.attrs,
+        `select e.id, e.confidence, e.pinned, e.origin, e.access_count, e.adoption_count,
+                jsonb_build_object('tags', v.attrs->'tags', 'tag', v.attrs->'tag', '标签', v.attrs->'标签') as attrs,
                 m.opportunities, m.referenced_count, m.utilized_count, m.validated_count, m.refuted_count
          from omb.entity e
          join omb.available_entity_view v on v.entity_id = e.id
@@ -1007,7 +1020,7 @@ export class PostgresStore implements Store {
          join omb.entity e on e.id = v.entity_id
          where v.kind = 'memory' and v.scope = 'global'
            and v.archived_at is null and v.is_current and v.lifecycle = 'active'
-           and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好')
+           and (${PREFERENCE_FILTER})
          order by e.pinned desc, e.salience desc,
                   greatest(
                     case when jsonb_typeof(v.attrs->'tags') = 'array' then jsonb_array_length(v.attrs->'tags') else 0 end,
@@ -1047,7 +1060,7 @@ export class PostgresStore implements Store {
       const rows = await this.db.query<ViewRow & { resident_kind: 'profile' | 'preference' }>(
         `select v.*,
                 case
-                  when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 'profile'
+                  when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs @> '{"标签":"画像"}'::jsonb then 'profile'
                   else 'preference'
                 end as resident_kind
            from omb.available_entity_view v
@@ -1056,15 +1069,15 @@ export class PostgresStore implements Store {
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
             and (
               (v.scope = 'global' and (
-                v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像'
-                or v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好'
+                v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs @> '{"标签":"画像"}'::jsonb
+                or ${PREFERENCE_FILTER}
               ))
               or (v.scope = 'project' and ${sameProjectClause('v.project_key', '$1')} and (
-                v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好'
+                ${PREFERENCE_FILTER}
               ) and not (v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or coalesce(v.attrs->>'标签', '') = '画像'))
             )
           order by (case
-                      when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs->>'标签' = '画像' then 0
+                      when v.attrs @> '{"tags":["画像"]}'::jsonb or v.attrs @> '{"tag":["画像"]}'::jsonb or v.attrs @> '{"标签":["画像"]}'::jsonb or v.attrs @> '{"标签":"画像"}'::jsonb then 0
                       else 1
                     end),
                    e.salience desc, v.updated_at desc, v.entity_id asc
@@ -1171,7 +1184,7 @@ export class PostgresStore implements Store {
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
             and v.archived_at is null and v.is_current and v.lifecycle = 'active'
-            and (v.attrs @> '{"tags":["偏好"]}'::jsonb or v.attrs @> '{"tag":["偏好"]}'::jsonb or v.attrs @> '{"标签":["偏好"]}'::jsonb or v.attrs->>'标签' = '偏好' or v.attrs->>'tag' = '偏好' or v.attrs->>'tags' = '偏好')
+            and (${PREFERENCE_FILTER})
           order by e.pinned desc, e.salience desc,
                    greatest(
                      case when jsonb_typeof(v.attrs->'tags') = 'array' then jsonb_array_length(v.attrs->'tags') else 0 end,
@@ -1752,47 +1765,34 @@ export class PostgresStore implements Store {
     // 改成有界 OR，由 fulltextQueryTerms 负责去重、白名单与词数上限。
     const terms = fulltextQueryTerms(spec.tokens)
     if (terms.length === 0) return []
-    const params: unknown[] = [terms.join(' | ')]
+    const params: unknown[] = []
     const filter = this.scopeClause(spec, params)
     const limit = Math.max(1, Math.min(100, spec.limit))
-    const prefilter = fulltextPrefilterCandidates(limit)
-    params.push(prefilter)
-    const prefilterParam = `$${params.length}`
-    params.push(limit)
-    // 精排函数与改造前一致（短查询 ts_rank_cd 保留邻近度、长查询 ts_rank 控成本），
-    // 保证门控与融合分的量纲不变；粗筛恒用线性成本的 ts_rank。
-    const fineRank = terms.length <= FULLTEXT_FINE_TS_RANK_CD_MAX_TERMS ? 'ts_rank_cd' : 'ts_rank'
-    const limitParam = params.length
-    const entitySql = `select c.entity_id, ${fineRank}(c.search_tsv, q) as raw
-       from (
-         select v.entity_id, v.search_tsv, v.updated_at, ts_rank(v.search_tsv, q) as coarse
-         from omb.available_entity_view v, to_tsquery('simple', $1) q
-         where v.search_tsv @@ q ${filter}
-         order by coarse desc, v.updated_at desc, v.entity_id asc
-         limit ${prefilterParam}
-       ) as c, to_tsquery('simple', $1) q
-       order by raw desc, c.updated_at desc, c.entity_id asc
-       limit $${limitParam}`
-    const words = terms.filter(word => word.length > 1)
-    // 片段和整篇共用一个全文通道，同一原件取最强局部匹配，不因篇幅或交叠重复投票。
-    const sql = words.length === 0 ? entitySql : `with documents as (${entitySql}),
-      passages as (
-        select f.entity_id, max(ts_rank(f.terms, q)) as raw
-        from omb.recall_fragment f join omb.available_entity_view v on v.entity_id = f.entity_id,
-             to_tsquery('simple', $${params.push(words.join(' | '))}) q
-        where f.terms @@ q ${filter}
-        group by f.entity_id order by raw desc, f.entity_id limit $${limitParam}
-      )
-      select entity_id, max(raw) as raw from (
-        select * from documents union all select * from passages
-      ) combined group by entity_id order by raw desc, entity_id limit $${limitParam}`
-    // 大量命中时让数据库按自身并行配置规划粗排。保留 Windows 宿主上规避
-    // worker 启动长尾的旧策略，且设置只影响当前事务。
-    const rows = await this.db.transaction(async client => {
-      if (process.platform === 'win32') await client.query('set local max_parallel_workers_per_gather = 0')
-      await this.applyStatementTimeout(client, spec.timeoutMs)
+    const size = fulltextPrefilterCandidates(limit)
+    const anchors = terms.filter(term => term.length > 1 && spec.anchorTerms?.includes(term))
+    const started = performance.now()
+    const remaining = (): number | undefined => spec.timeoutMs === undefined ? undefined
+      : Math.max(1, spec.timeoutMs - (performance.now() - started))
+    const route = !spec.includeArchived && !spec.includeHistory
+    const run = async (client: PoolClient) => {
+      let hints = route ? this.lexical.select(terms, size) : []
+      const refresh = hints === undefined
+      if (refresh) {
+        await this.lexical.refresh(client)
+        hints = this.lexical.select(terms, size)
+      }
+      const hot = (hints ?? []).filter(term => !anchors.includes(term))
+      const sql = frontierSql({ terms, filter, params, size, limit, anchors, hot,
+        fine: terms.length <= FULLTEXT_FINE_TS_RANK_CD_MAX_TERMS ? 'ts_rank_cd' : 'ts_rank' })
+      // 即使回退分支没有行，Gather Merge 也可能先启动进程。命中有界前沿时不为冷分支付费。
+      if (hot.length || process.platform === 'win32') {
+        await client.query(`select set_config('max_parallel_workers_per_gather', '0', true),
+          set_config('statement_timeout', coalesce($1, current_setting('statement_timeout')), true)`,
+        [spec.timeoutMs === undefined ? null : String(Math.floor(remaining()!))])
+      } else if (refresh) await this.applyStatementTimeout(client, remaining())
       return client.query<{ entity_id: string; raw: number }>(sql, params)
-    })
+    }
+    const rows = spec.timeoutMs === undefined ? await this.db.transaction(run) : await this.db.transactionWithin(spec.timeoutMs, run)
     return rows.rows.map((row, index) => ({ entityId: row.entity_id, rank: index + 1, rawScore: Number(row.raw), channel: 'fulltext' }))
   }
 

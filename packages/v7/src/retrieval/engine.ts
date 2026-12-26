@@ -28,7 +28,7 @@ import { gateCandidates } from './gate.js'
 import { filterManual, hasManualEvidence } from './manual.js'
 import { runExpansionProviders, type ExpansionRunResult } from './providers/index.js'
 import { rerankPrior, type PriorResult } from './rerank.js'
-import { locateEvidence } from './local-evidence.js'
+import { anchorTerms, locateEvidence } from './local-evidence.js'
 import { facetLabel, type AspectAssessment } from './strict.js'
 import type {
   EmptyReason,
@@ -288,9 +288,21 @@ export class RecallEngine {
     })
   }
 
-  async recall(request: RecallRequest): Promise<RecallResult> {
+  async recall(request: RecallRequest, mode?: 'injection'): Promise<RecallResult> {
+    const plan = this.compilePlan(request)
+    const { strict } = plan
+    // 仅投递路径可以使用不可达证明。诊断与计划重放保留逐候选 whyNot，不虚构通道命中。
+    if (mode === 'injection' && strict.enabled && [strict, ...(strict.alternatives ?? [])].every(group =>
+      !group.facets.length || (!group.facets.some(f => f.anchor) && group.facets.length < strict.settings.minContentFacets))) {
+      return {
+        traceId: traceIdOf(request), configVersion: this.config.version, scenario: plan.scenario, query: plan.query,
+        hits: [], channelErrors: [], channels: [], warnings: [], expansion: { seeds: 0, expanded: 0, chains: 0 },
+        emptyReason: { code: 'insufficient-aspect-coverage', message: '各意图均缺少锚点且内容切面不足，未运行检索通道' },
+        timings: { stageOneMs: 0, postMs: 0, totalMs: 0 },
+      }
+    }
     return this.execute({
-      plan: this.compilePlan(request),
+      plan,
       traceId: traceIdOf(request),
       ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
       ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
@@ -367,7 +379,7 @@ export class RecallEngine {
     }
 
     if (expansion.expansions.length > 0) {
-      const applied = applyExpansions(candidates, expansion.expansions, seedSet, expansion.chains, scenario.weights, this.config)
+      const applied = applyExpansions(candidates, expansion.expansions, seedSet, expansion.chains, scenario.weights, seedConfig)
       if (applied.unresolved > 0) {
         warnings.push(
           `图扩展有 ${applied.unresolved} 条路径无法归因到阶段一种子（2 跳截断或思维链组超出上限），已跳过：不伪造全局最强种子。`,
@@ -460,7 +472,7 @@ export class RecallEngine {
     const summaryIds = gate.passed.map(candidate => candidate.entityId)
     if (deadline.remainingMs() < MIN_POST_READ_MS) return deadlineEmpty('实体摘要读取')
     try {
-      const step = await runWithinDeadline(deadline, '实体摘要读取', timeoutMs => this.store.summaries(summaryIds, timeoutMs, { ...plan.filters, evidenceTerms }))
+      const step = await runWithinDeadline(deadline, '实体摘要读取', timeoutMs => this.store.summaries(summaryIds, timeoutMs, { ...plan.filters, evidenceTerms, ...anchorTerms(plan.strict, evidenceTerms) }))
       if (step.status === 'deadline') {
         warnings.push(step.message)
         return deadlineEmpty('实体摘要读取')

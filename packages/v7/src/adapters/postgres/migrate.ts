@@ -152,9 +152,12 @@ export async function assertTransferSchema(db: PostgresDb): Promise<void> {
     and to_regclass('omb.available_entity_view') is not null
     and to_regclass('omb.recall_fragment') is not null
     and to_regclass('omb.fragment_pending') is not null
-    and to_regclass('omb.recall_arc') is not null as ready`)
+    and to_regclass('omb.recall_arc') is not null
+    and to_regclass('omb.adoption_receipt_association_window') is not null
+    and to_regclass('omb.link_co_recalled_history') is not null
+    and to_regclass('omb.entity_view_recall_frontier') is not null as ready`)
   if (result.rows[0]?.ready !== true) {
-    throw new Error('OMB 数据库需要升级到迁移 029；用迁移角色运行 scripts/v7-db-setup.mjs --check 检查，再执行升级')
+    throw new Error('OMB 数据库需要升级到迁移 031；用迁移角色运行 scripts/v7-db-setup.mjs --check 检查，再执行升级')
   }
 }
 

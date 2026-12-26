@@ -35,6 +35,8 @@ export interface SearchBase {
 export interface TextSearchSpec extends SearchBase {
   readonly query: string
   readonly tokens: readonly string[]
+  /** 仅排序，不能作为严格门通过的依据。 */
+  readonly anchorTerms?: readonly string[]
 }
 
 export interface TriggerSearchSpec extends SearchBase {

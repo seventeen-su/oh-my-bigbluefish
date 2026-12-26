@@ -47,6 +47,15 @@ describe('证据定位、目录与轨迹层', () => {
     expect(local).toEqual([])
   })
 
+  it('前四段高覆盖内容没有错误码，保留尾部独立满足严格门的锚点窗口', async () => {
+    const crowded = ('超时 连接池 断开 ' + '丙丁。'.repeat(100)).repeat(12)
+    const id = await write(memory(crowded + 'ECONNRESET 超时：启用备用探针。'))
+    const result = await engine.recall({ query: 'ECONNRESET 超时 连接池', strict: true })
+    expect(result.channelErrors).toEqual([])
+    expect(result.hits[0]?.entityId).toBe(id)
+    expect(result.hits[0]?.snippet).toContain('ECONNRESET')
+  })
+
   it('兼容字符展开和表情不改变原文引文起点', async () => {
     const body = '🌿ﬃ'.repeat(115) + ' ＺＸ４７８１２ 结束'
     const id = await write(memory(body))
@@ -97,7 +106,15 @@ describe('证据定位、目录与轨迹层', () => {
       return data
     }
     const before = await snapshot()
-    // 只在受 prepareDatabase + truncateAll 保护的独占测试库还原 028；业务对象不动。
+    // 只在受 prepareDatabase + truncateAll 保护的独占测试库还原 029 和 028；业务对象不动。
+    const fragments = await counts()
+    await db.db.transaction(async client => {
+      await client.query(`drop index omb.adoption_receipt_association_window, omb.link_co_recalled_history, omb.entity_view_recall_frontier;
+        delete from omb.schema_migrations where name in ('030_association_window.sql','031_recall_frontier.sql')`)
+    })
+    expect((await migrateDatabase(TEST_DATABASE_URL)).applied).toEqual(['030_association_window.sql', '031_recall_frontier.sql'])
+    expect(await counts()).toEqual(fragments)
+    expect(await snapshot()).toEqual(before)
     await db.db.transaction(async client => {
       await client.query(`drop function omb.invalidate_fragment() cascade;
         drop view omb.recall_arc; drop index omb.entity_trajectory;

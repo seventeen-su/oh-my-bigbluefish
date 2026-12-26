@@ -2,6 +2,7 @@ import { toOmbError } from '../../domain/errors.js'
 import { normalizeText, tokenize } from '../../domain/text.js'
 import type { ChannelHit } from '../../ports/search.js'
 import type { RetrievalPlan } from '../compiler.js'
+import { anchorTerms } from '../local-evidence.js'
 import { providerLimit, searchBase } from './run.js'
 import type { IndexProvider, ProviderContext, ProviderIssue, ProviderResult } from './types.js'
 
@@ -83,10 +84,11 @@ export class FulltextProvider implements IndexProvider {
 
   async search(plan: RetrievalPlan, context: ProviderContext): Promise<ProviderResult> {
     if (plan.terms.length === 0) return skipped('查询为空，没有全文词')
+    const tokens = plan.terms.map(term => term.term)
     const hits = await context.store.fulltext({
       ...searchBase(plan, providerLimit(plan, 'fulltext'), context.timeoutMs),
       query: plan.queries.fulltext,
-      tokens: plan.terms.map(term => term.term),
+      tokens, ...anchorTerms(plan.strict, tokens),
     })
     return { status: 'ok', hits }
   }

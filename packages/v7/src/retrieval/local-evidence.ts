@@ -1,7 +1,24 @@
-import { normalizeText } from '../domain/text.js'
+import { normalizeText, tokenize } from '../domain/text.js'
 import type { EntitySummary, EvidenceWindow } from '../ports/search.js'
 import type { PlanStrict } from './compiler.js'
 import { assessAspects, type AspectAssessment } from './strict.js'
+
+/** 对含有强制单词锚点的所有意图做同一层候选保留。不能用路径的一部分冒充完整锚点。 */
+export function anchorTerms(strict: PlanStrict, terms: readonly string[]): { anchorTerms?: string[] } {
+  if (!strict.enabled) return {}
+  const result = new Set<string>()
+  for (const group of [strict, ...(strict.alternatives ?? [])]) {
+    const anchors = group.facets.filter(facet => facet.anchor)
+    if (!anchors.length) return {}
+    for (const facet of anchors) {
+      const tokens = tokenize(facet.text, 2)
+      const word = tokens[0]
+      if (!word || tokens.length !== 1 || word !== normalizeText(facet.text) || word.length < 2 || !terms.includes(word)) return {}
+      result.add(word)
+    }
+  }
+  return { anchorTerms: [...result] }
+}
 
 interface Located {
   readonly summary: EntitySummary
@@ -10,7 +27,7 @@ interface Located {
 }
 
 /** 最小覆盖窗：保留原件的连续引文，不从相距很远的段落拼接一句话。 */
-function excerpt(window: EvidenceWindow, needles: readonly string[]): { offset: number; snippet: string; gain: number } {
+function excerpt(window: EvidenceWindow, needles: readonly string[], anchors: ReadonlySet<string>): { offset: number; snippet: string; gain: number } {
   const chars = Array.from(window.text)
   const tokens = [...new Set(needles.map(normalizeText).filter(term => term.length > 1))].slice(0, 48)
   // 兼容字符可能展开成多个 UTF-16 单元，保留从匹配位置到原文码点的映射。
@@ -28,11 +45,12 @@ function excerpt(window: EvidenceWindow, needles: readonly string[]): { offset: 
     }
   }
   occurrences.sort((a, b) => a.start - b.start || a.end - b.end)
-  let best = { start: 0, end: 0, gain: 0 }
+  let best = { start: 0, end: 0, gain: 0, anchored: false }
   // 在有限窗口上枚举左端点，奖励不同词覆盖、惩罚跨度；重复出现同一个词不涨分。
   for (let i = 0; i < occurrences.length; i++) {
     const start = occurrences[i]!.start
     const seen = new Set<string>()
+    let anchored = false
     let weight = 0
     let end = start
     for (let j = i; j < occurrences.length; j++) {
@@ -40,10 +58,11 @@ function excerpt(window: EvidenceWindow, needles: readonly string[]): { offset: 
       if (next.start - start > 92) break
       if (next.end - start > 92 || seen.has(next.term)) continue
       seen.add(next.term)
+      anchored ||= anchors.has(next.term)
       end = Math.max(end, next.end)
       weight += 1 + Math.min(1, next.term.length / 12)
       const gain = weight / (1 + (end - start) / 360)
-      if (gain > best.gain) best = { start, end, gain }
+      if (anchored !== best.anchored ? anchored : gain > best.gain) best = { start, end, gain, anchored }
     }
   }
   const left = Math.max(0, Math.min(chars.length - 96, best.start - Math.floor((96 - best.end + best.start) / 3)))
@@ -63,12 +82,20 @@ export function locateEvidence(summary: EntitySummary, strict: PlanStrict | unde
   }
   let best: Located | undefined
   let utility = -1
+  const { searchText: _whole, evidenceWindows: _windows, ...metadata } = summary
   for (const window of windows) {
-    const { searchText: _whole, evidenceWindows: _windows, ...metadata } = summary
     const assessment = evaluate({ ...metadata, snippet: window.text })
+    // 没有通过严格门的窗口只需提供最接近的失败原因，不需要算引文。
+    if (assessment && !assessment.passed) {
+      if (utility < 0 && (!best || assessment.matched.length > (best.assessment?.matched.length ?? 0))) {
+        best = { summary, assessment }
+      }
+      continue
+    }
     const needles = assessment ? assessment.matched.map(item => item.facet.text) : terms
-    const focus = excerpt(window, needles)
-    const score = (assessment?.passed === false ? 0 : 1000) + (assessment?.matched.length ?? 0) * 4 + focus.gain
+    const anchors = new Set(assessment?.matched.filter(item => item.facet.anchor).map(item => normalizeText(item.facet.text)))
+    const focus = excerpt(window, needles, anchors)
+    const score = (assessment?.matched.length ?? 0) * 4 + focus.gain
     if (score <= utility) continue
     utility = score
     best = { summary: { ...metadata, snippet: focus.snippet }, offset: focus.offset, ...(assessment ? { assessment } : {}) }

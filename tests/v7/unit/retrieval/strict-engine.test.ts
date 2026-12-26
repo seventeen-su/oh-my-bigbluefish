@@ -52,6 +52,18 @@ const T1: Doc = {
 }
 
 describe('严格自动召回（T1 多切面）', () => {
+  it('自动投递无可达切面时零查询；多意图有一个可达就继续检索', async () => {
+    const store = storeWith({ mem_deploy: DEPLOY, mem_post: POSTMORTEM })
+    const engine = makeEngine(store)
+    expect(await buildEventRecallText(engine, CONTEXT, 'xxx 项目', 'session-start')).toBe('')
+    expect(Object.values(store.calls).flat()).toHaveLength(0)
+    expect(store.expandCalls).toHaveLength(0)
+    expect(store.summaryCalls).toHaveLength(0)
+    const text = await buildEventRecallText(engine, CONTEXT, 'xxx 项目；ECONNRESET', 'session-start')
+    expect(store.calls.fulltext).toHaveLength(1)
+    expect(text).toContain('ECONNRESET')
+  })
+
   it('给定只提项目名当严格召回则空，且原因是 insufficient-aspect-coverage', async () => {
     const store = storeWith({ mem_deploy: DEPLOY, mem_t1: T1 })
 

@@ -211,6 +211,7 @@ export interface ChainRoute {
 export interface GraphScope {
   /** 仅摘要查询使用：同一数据库快照下重取最相关的少量原文窗口。 */
   readonly evidenceTerms?: readonly string[]
+  readonly anchorTerms?: readonly string[]
   readonly scope?: 'global' | 'project'
   readonly projectKey?: string
 }

@@ -479,22 +479,20 @@ function isLatinWord(text: string): boolean {
   return /^[\p{L}\p{N}][\p{L}\p{N}_.-]*$/u.test(text) && !isCjkText(text)
 }
 
-/** 最长公共连续子串长度（只用于 facet ≤ 40 字符与 raw 原文，规模有界）。 */
-function longestSharedRun(facet: readonly string[], raw: readonly string[]): number {
+/** 只关心达到门槛的最长连续子串；子串存在性对长度单调。用原生查找，避免为每个
+ * 切面把整条原文展开成码点与 O(正文长度) 的动态规划行。汉字切面按码点切边界。 */
+function longestSharedRun(text: string, raw: string, need: number): number {
+  const chars = Array.from(text)
+  let low = need
+  let high = chars.length - 1 // 完整短语已优先检查
   let best = 0
-  const previous = new Array<number>(raw.length + 1).fill(0)
-  for (let i = 1; i <= facet.length; i += 1) {
-    let diagonal = 0
-    for (let j = 1; j <= raw.length; j += 1) {
-      const saved = previous[j] ?? 0
-      if (facet[i - 1] === raw[j - 1]) {
-        previous[j] = diagonal + 1
-        if ((previous[j] ?? 0) > best) best = previous[j] ?? 0
-      } else {
-        previous[j] = 0
-      }
-      diagonal = saved
+  while (low <= high) {
+    const length = (low + high) >>> 1
+    let found = false
+    for (let i = 0; i + length <= chars.length; i++) {
+      if (raw.includes(chars.slice(i, i + length).join(''))) { found = true; break }
     }
+    if (found) { best = length; low = length + 1 } else high = length - 1
   }
   return best
 }
@@ -532,8 +530,8 @@ function matchContent(facet: RecallFacet, searchable: Searchable, config: Strict
   }
   // 3) 长短语的连续子串兜底：共享 ≥4 个连续字（或短语长度的一半）也算命中。
   if (isCjkText(text) && text.length >= 4) {
-    const shared = longestSharedRun([...text], [...searchable.raw])
     const need = Math.max(config.minSharedChars, Math.ceil(text.length / 2))
+    const shared = longestSharedRun(text, searchable.raw, need)
     if (shared >= need) return { facet, score: shared / text.length, via: 'text' }
   }
   return undefined
