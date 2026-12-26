@@ -21,11 +21,16 @@ import { createHash } from 'node:crypto'
 import { scanInjectionRisk } from '../../packages/v7/src/security/trust.js'
 import {
   DURABLE_SIGNAL_LABELS,
+  assistantAssertion,
+  assistantIdentity,
   assistantSignalAlreadyWritten,
+  checkpointWindow,
   detectAssistantSignals,
   detectConfirmationSignal,
   detectDurableSignals,
+  looksLikeAssistantProposal,
   matchWrittenSignal,
+  signalExcerpt,
   type DurableSignal,
   type DurableSignalKind,
   type DurableSignalSource,
@@ -34,6 +39,14 @@ import type {
   CheckpointEventInput,
   CheckpointJournal,
 } from '../../packages/v7/src/ports/checkpoints.js'
+
+import {
+  EXPIRY_TURNS as CHECKPOINT_EXPIRY_TURNS,
+  EXPIRY_STEPS as CHECKPOINT_EXPIRY_STEPS,
+  evictionIndex,
+  scheduleCheckpoints,
+  type ForcedReason,
+} from './checkpoint-policy.js'
 
 export interface MemoryPosition {
   readonly turn?: number
@@ -95,7 +108,6 @@ interface PendingSignal extends DurableSignal {
   renders: number
 }
 
-type ForcedReason = 'compaction' | 'task-completed' | 'subagent-settled'
 /** 强制检查点来源比普通信号多一个宿主系统事件（压缩）。 */
 type ForcedSource = DurableSignalSource | 'system'
 
@@ -123,6 +135,8 @@ interface ForcedCheckpoint {
 interface SessionMemory {
   readonly sessionId: string
   readonly pending: PendingSignal[]
+  /** 恢复完成前暂存有限条观察。只在进程内，绝不进入快照或事件。 */
+  deferred?: (() => void)[]
   /** 仅会话内短暂比对，不把写入正文复制到检查点快照或事件。 */
   recentWrites: (MemoryPosition & { readonly text: string })[]
   lastUserHash?: string
@@ -179,14 +193,6 @@ const HYDRATE_WAIT_MS = 300
 /** 数据库长时间不可用时，待写事件不能无限占内存；保留最近一批，旧事件由失败日志暴露。 */
 const PENDING_EVENT_LIMIT = 512
 /**
- * 提醒时效只按会话位置，不按墙钟：3 轮 / 12 步先到者过期。
- * 与 T1 的 7 轮/90 步、检查点二次升级的 12 步参考同一量纲；没有位置时靠只展示一次兜底。
- */
-const CHECKPOINT_EXPIRY_TURNS = 3
-const CHECKPOINT_EXPIRY_STEPS = 12
-const CHECKPOINT_BUDGET_CHARS = 800
-
-/**
  * 会话能力卡：只在会话第一次 pre-step 与压缩后第一次 pre-step 注入。
  *
  * 它回答三件事：OMB 是什么、一次工作有哪几种形状、每种形状用什么工具与字段。
@@ -218,28 +224,11 @@ function unsafeCheckpoint(input: string): boolean {
 }
 
 function excerpt(input: string, limit = MAX_EXCERPT): string {
-  if (unsafeCheckpoint(input)) return '[已隔离]'
-
-  const text = compact(input)
-  if (text.length <= limit) return text
-  let end = limit
-  const last = text.charCodeAt(end - 1)
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1
-  return `${text.slice(0, end)}…`
+  return unsafeCheckpoint(input) ? '[已隔离]' : signalExcerpt(input, limit)
 }
 
 function hash(input: string): string {
   return createHash('sha256').update(input).digest('hex').slice(0, 32)
-}
-
-function kindLabel(kind: DurableSignalKind): string {
-  return DURABLE_SIGNAL_LABELS[kind]
-}
-
-function forcedLabel(reason: ForcedReason): string {
-  if (reason === 'compaction') return '压缩前'
-  if (reason === 'task-completed') return '阶段完成'
-  return '子代理完成'
 }
 
 /** DSH 结算消息把管理器摘要放在收尾消息之前；检查点优先展示收尾消息里的实际发现。 */
@@ -256,7 +245,8 @@ function subagentDetail(input: string): string {
 }
 
 function signalKey(signal: DurableSignal): string {
-  return `${signal.kind}:${hash(compact(signal.text).replace(/…$/u, ''))}`
+  const text = signal.source === 'assistant' ? assistantIdentity(signal.text) : compact(signal.text)
+  return `${signal.kind}:${hash(text.replace(/…$/u, ''))}`
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -286,7 +276,7 @@ function sameTurn(itemTurn: number | undefined, writeTurn: number | undefined): 
 }
 
 function isDurableKind(value: unknown): value is DurableSignalKind {
-  return typeof value === 'string' && value in DURABLE_SIGNAL_LABELS
+  return typeof value === 'string' && Object.hasOwn(DURABLE_SIGNAL_LABELS, value)
 }
 
 function isSource(value: unknown): value is DurableSignalSource {
@@ -323,24 +313,26 @@ export class MemoryCheckpointLedger {
 
   /** 观察一条**真实用户**消息；同一 turn 的同一文本只处理一次。 */
   observeUserMessage(sessionId: string, text: string, position: MemoryPosition = {}): void {
-    const trimmed = text.trim()
-    if (trimmed.length === 0 || unsafeCheckpoint(trimmed)) return
-    this.hydrateLater(sessionId)
-    const state = this.stateOf(sessionId)
-    const digest = hash(trimmed)
-    if (state.lastUserHash === digest && state.lastUserTurn === position.turn) return
-    state.lastUserHash = digest
-    state.lastUserTurn = position.turn
-    // 只提醒 strong 信号。weak 结果保留给诊断，但不能进入检查点；
-    // 否则“默认”“必须完成这个任务”这类当前指令会被当成长期偏好。
-    const signals = detectDurableSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT)
-      .filter(signal => signal.strength === 'strong')
-    // 短确认只有在上一条助手消息确实在提方案/计划/步骤时才算决定；普通“好”不触发。
-    const confirmation = detectConfirmationSignal(trimmed, state.lastAssistantText)
-    if (confirmation !== undefined) signals.push(confirmation)
-    if (signals.length === 0) return
-    this.pushSignals(state, signals, position, trimmed.slice(0, MAX_ORIGIN_CHARS))
-    this.scheduleSave(sessionId)
+    const trimmed = checkpointWindow(text).trim()
+    if (trimmed.length === 0 || isOmbEcho(trimmed) || unsafeCheckpoint(trimmed)) return
+    this.observe(sessionId, state => {
+      const digest = hash(trimmed)
+      if (state.lastUserHash === digest && state.lastUserTurn === position.turn) return
+      state.lastUserHash = digest
+      state.lastUserTurn = position.turn
+      // 只提醒 strong 信号。weak 结果保留给诊断，但不能进入检查点；
+      // 否则“默认”“必须完成这个任务”这类当前指令会被当成长期偏好。
+      const signals = detectDurableSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT)
+        .filter(signal => signal.strength === 'strong')
+      // 短确认只有在上一条助手消息确实在提方案/计划/步骤时才算决定；普通“好”不触发。
+      const confirmation = detectConfirmationSignal(trimmed, state.lastAssistantText)
+      if (confirmation !== undefined) signals.push(confirmation)
+      // 仅紧挨方案的首条用户消息可以确认，后续的“好”不能隔轮确认已失效的提议。
+      const hadProposal = state.lastAssistantText !== undefined
+      state.lastAssistantText = undefined
+      if (signals.length) this.pushSignals(state, signals, position, trimmed.slice(0, MAX_ORIGIN_CHARS))
+      if (signals.length || hadProposal) this.scheduleSave(sessionId)
+    })
   }
 
   /**
@@ -349,25 +341,27 @@ export class MemoryCheckpointLedger {
    * 同一内容只观察一次；同一结论在后续步骤重复出现时不再入队（按 kind+内容哈希）。
    */
   observeAssistantMessage(sessionId: string, text: string, position: MemoryPosition = {}): void {
-    const trimmed = text.trim()
+    const trimmed = checkpointWindow(text).trim()
     if (trimmed.length === 0) return
     // OMB 自己的注入/工具结果被模型原样转述时，不能当成新结论。
     if (isOmbEcho(trimmed) || unsafeCheckpoint(trimmed)) return
-    this.hydrateLater(sessionId)
-    const state = this.stateOf(sessionId)
-    const digest = hash(compact(trimmed))
-    if (state.assistantHash === digest) return
-    state.assistantHash = digest
-    state.lastAssistantText = compact(trimmed).slice(0, LAST_ASSISTANT_LIMIT)
-    // 复述和已展示过的内容都不占本条消息的新提醒名额。用户侧纠正不经过写前去重。
-    const writes = state.recentWrites.filter(write => isRecent(write, position))
-    const fresh = detectAssistantSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT, signal =>
-      state.seenAssistant.includes(signalKey(signal))
-      || writes.some(write => assistantSignalAlreadyWritten(signal, write.text)))
-    state.seenAssistant.push(...fresh.map(signalKey))
-    while (state.seenAssistant.length > SEEN_ASSISTANT_LIMIT) state.seenAssistant.shift()
-    if (fresh.length > 0) this.pushSignals(state, fresh, position)
-    this.scheduleSave(sessionId)
+    this.observe(sessionId, state => {
+      const content = compact(trimmed)
+      const digest = hash(content)
+      if (state.assistantHash === digest) return
+      state.assistantHash = digest
+      const previous = content.slice(0, LAST_ASSISTANT_LIMIT)
+      state.lastAssistantText = looksLikeAssistantProposal(previous) ? previous : undefined
+      // 复述和已展示过的内容都不占本条消息的新提醒名额。用户侧纠正不经过写前去重。
+      const writes = state.recentWrites.filter(write => isRecent(write, position))
+      const fresh = detectAssistantSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT, signal =>
+        state.seenAssistant.includes(signalKey(signal))
+        || writes.some(write => assistantSignalAlreadyWritten(signal, write.text)))
+      state.seenAssistant.push(...fresh.map(signalKey))
+      while (state.seenAssistant.length > SEEN_ASSISTANT_LIMIT) state.seenAssistant.shift()
+      if (fresh.length > 0) this.pushSignals(state, fresh, position)
+      this.scheduleSave(sessionId)
+    })
   }
 
   /**
@@ -381,37 +375,38 @@ export class MemoryCheckpointLedger {
     compactionId?: string,
     position: MemoryPosition = {},
   ): void {
-    this.hydrateLater(sessionId)
-    const state = this.stateOf(sessionId)
-    this.expireBefore(state, position)
-    const id = stringOrUndefined(compactionId)
-    const cycles = state.forced.filter(item => item.reason === 'compaction').reverse()
-    // prune 没有事务 ID 时只在同一个待展示窗口合并，不可把两个已知的不同事务合为一条。
-    const identified = id === undefined ? undefined : cycles.find(item =>
-      item.compactionId === id || item.key === `compaction:${id}`)
-    const existing = identified ?? cycles.find(item => item.renders === 0 && (id === undefined || item.compactionId === undefined))
-    const text = `宿主压缩了上下文（${kind}）。压缩已发生；关键结论/错误/版本/链接/未决问题没落库就先补写。`
-    if (existing !== undefined) {
-      existing.compactionId ??= id
-      if (kind !== 'compaction/prune') existing.text = text
-      this.scheduleSave(sessionId)
-      return
-    }
-    // 压缩换了一个上下文窗口：同一事务只重置一次能力卡与近期写入。
-    state.onboarded = false
-    state.recentWrites = []
-    if (id === undefined) state.seq += 1
-    this.pushForced(state, {
-      key: id === undefined ? `compaction-anon:${state.seq}` : `compaction:${id}`,
-      compactionId: id,
-      reason: 'compaction',
-      source: 'system',
-      text,
-      ...(position.turn === undefined ? {} : { turn: position.turn }),
-      ...(position.step === undefined ? {} : { step: position.step }),
-      ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
-      ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
-      renders: 0,
+    this.observe(sessionId, state => {
+      this.expireBefore(state, position)
+      const id = stringOrUndefined(compactionId?.slice(0, 128))
+      const cycles = state.forced.filter(item => item.reason === 'compaction').reverse()
+      // prune 没有事务 ID 时只在同一个待展示窗口合并，不可把两个已知的不同事务合为一条。
+      const identified = id === undefined ? undefined : cycles.find(item =>
+        item.compactionId === id || item.key === `compaction:${id}`)
+      const existing = identified ?? cycles.find(item => item.renders === 0 && (id === undefined || item.compactionId === undefined))
+      const text = `压缩已发生（${excerpt(kind.slice(0, 64))}）；关键结论/错误/版本/链接/未决问题没落库再补写。`
+      if (existing !== undefined) {
+        existing.compactionId ??= id
+        if (kind !== 'compaction/prune') existing.text = text
+        this.scheduleSave(sessionId)
+        return
+      }
+      // 压缩换了一个上下文窗口：同一事务只重置一次能力卡与近期写入。
+      state.onboarded = false
+      state.recentWrites = []
+      state.lastAssistantText = undefined
+      if (id === undefined) state.seq += 1
+      this.pushForced(state, {
+        key: id === undefined ? `compaction-anon:${state.seq}` : `compaction:${id}`,
+        compactionId: id,
+        reason: 'compaction',
+        source: 'system',
+        text,
+        ...(position.turn === undefined ? {} : { turn: position.turn }),
+        ...(position.step === undefined ? {} : { step: position.step }),
+        ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
+        ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
+        renders: 0,
+      })
     })
   }
 
@@ -421,29 +416,28 @@ export class MemoryCheckpointLedger {
     observation: TaskCompletionObservation,
     position: MemoryPosition = {},
   ): void {
-    if (observation.taskId.trim().length === 0) return
-    this.hydrateLater(sessionId)
-    const state = this.stateOf(sessionId)
-    state.seq += 1
-    const detail = excerpt(observation.text)
-    // goal/change 的目标用“目标”而不是“任务”，避免把长期目标说成一次性任务。
-    const subject = observation.taskId.startsWith('goal:')
-      ? `目标 ${observation.taskId.slice('goal:'.length)}`
-      : `任务 ${observation.taskId}`
-    const text = detail.length === 0
-      ? `${subject} 已完成。请写本阶段结论、证据（测试/命令/文件）与未决问题；并判断是否出现稳定的工作区约定（架构/目录/命令/流程）或可复用的用户偏好。`
-      : `${subject} 已完成：${detail}。请写本阶段结论、证据（测试/命令/文件）与未决问题；并判断是否出现稳定的工作区约定（架构/目录/命令/流程）或可复用的用户偏好。`
-    this.pushForced(state, {
-      key: `task:${observation.taskId}:${state.seq}`,
-      reason: 'task-completed',
-      source: 'task',
-      text,
-      matchText: `${observation.taskId} ${detail}`,
-      ...(position.turn === undefined ? {} : { turn: position.turn }),
-      ...(position.step === undefined ? {} : { step: position.step }),
-      ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
-      ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
-      renders: 0,
+    const taskId = excerpt(observation.taskId.slice(0, 128))
+    if (!taskId) return
+    const detail = excerpt(checkpointWindow(observation.text))
+    this.observe(sessionId, state => {
+      state.seq += 1
+      // goal/change 的目标用“目标”而不是“任务”，避免把长期目标说成一次性任务。
+      const subject = taskId.startsWith('goal:')
+        ? `目标 ${taskId.slice('goal:'.length)}`
+        : `任务 ${taskId}`
+      const text = `${subject} 已完成${detail ? `：${detail}` : ''}`
+      this.pushForced(state, {
+        key: `task:${taskId}:${state.seq}`,
+        reason: 'task-completed',
+        source: 'task',
+        text,
+        matchText: `${taskId} ${detail}`,
+        ...(position.turn === undefined ? {} : { turn: position.turn }),
+        ...(position.step === undefined ? {} : { step: position.step }),
+        ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
+        ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
+        renders: 0,
+      })
     })
   }
 
@@ -458,34 +452,32 @@ export class MemoryCheckpointLedger {
     observation: SubagentSettlementObservation,
     position: MemoryPosition = {},
   ): void {
-    const text = compact(observation.text)
-    const who = observation.childSessionId === undefined
+    const text = compact(checkpointWindow(observation.text))
+    const childId = observation.childSessionId === undefined ? undefined : excerpt(observation.childSessionId.slice(0, 128))
+    const stop = observation.stopReason === undefined ? '' : `（${excerpt(observation.stopReason.slice(0, 64))}）`
+    const who = childId === undefined
       ? '子代理'
-      : `子代理 ${observation.childSessionId}`
+      : `子代理 ${childId}`
     const detail = excerpt(subagentDetail(text))
-    const key = `subagent:${observation.childSessionId ?? 'unknown'}:${hash(detail)}`
-    this.hydrateLater(sessionId)
-    const state = this.stateOf(sessionId)
-    if (state.seenSettlements.includes(key)) return
-    state.seenSettlements.push(key)
-    while (state.seenSettlements.length > SEEN_SETTLEMENT_LIMIT) state.seenSettlements.shift()
-    state.seq += 1
-    const stop = observation.stopReason === undefined ? '' : `（${observation.stopReason}）`
-    const body = [
-      `${who} 已结束${stop}${detail.length === 0 ? '' : `：${detail}`}`,
-      '子代理会话没有 omb_* 工具，请父会话代写结论、证据与未决问题。',
-    ].join(' ')
-    this.pushForced(state, {
-      key: `subagent:${state.seq}`,
-      reason: 'subagent-settled',
-      source: 'subagent',
-      text: body,
-      matchText: `${observation.childSessionId ?? ''} ${detail}`,
-      ...(position.turn === undefined ? {} : { turn: position.turn }),
-      ...(position.step === undefined ? {} : { step: position.step }),
-      ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
-      ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
-      renders: 0,
+    const key = `subagent:${childId ?? 'unknown'}:${hash(detail)}`
+    this.observe(sessionId, state => {
+      if (state.seenSettlements.includes(key)) return
+      state.seenSettlements.push(key)
+      while (state.seenSettlements.length > SEEN_SETTLEMENT_LIMIT) state.seenSettlements.shift()
+      state.seq += 1
+      const body = `${who} 已结束${stop}${detail ? `：${detail}` : ''}`
+      this.pushForced(state, {
+        key: `subagent:${state.seq}`,
+        reason: 'subagent-settled',
+        source: 'subagent',
+        text: body,
+        matchText: `${childId ?? ''} ${detail}`,
+        ...(position.turn === undefined ? {} : { turn: position.turn }),
+        ...(position.step === undefined ? {} : { step: position.step }),
+        ...(position.turn === undefined ? {} : { expiresTurn: position.turn + CHECKPOINT_EXPIRY_TURNS }),
+        ...(position.step === undefined ? {} : { expiresStep: position.step + CHECKPOINT_EXPIRY_STEPS }),
+        renders: 0,
+      })
     })
   }
 
@@ -499,7 +491,7 @@ export class MemoryCheckpointLedger {
     if (this.disposed) {
       return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 }
     }
-    this.hydrateLater(sessionId)
+    void this.ensureHydrated(sessionId)
     return this.applyWrite(this.stateOf(sessionId), position, write)
   }
 
@@ -524,7 +516,7 @@ export class MemoryCheckpointLedger {
    * 生成本次 pre-step 的检查点文本；空串表示不显示，并应覆盖写空以清掉旧文本。
    *
    * 显示策略：每个检查点只展示一次；过期只清理未展示项，不做二次催促。
-   * 强制检查点（压缩/任务完成/子代理结算）首次立即显示，最多再显示一次。
+   * 强制检查点与普通信号共享总预算；放不下的留到下步，只有实际展示才记回执。
    *
    * 同步版本不等待持久化恢复；生产 pre-step 用 `renderAsync`。
    */
@@ -555,6 +547,7 @@ export class MemoryCheckpointLedger {
     if (state !== undefined && expire) {
       // 清空时也要把未处理项记成 expired；先阻止新保存链，最终由 clear 的保存统一落库。
       this.clearing.add(sessionId)
+      this.drain(state)
       for (const item of state.pending) this.emitExpired(state, item, 'signal')
       for (const item of state.forced) this.emitExpired(state, item, 'forced')
     }
@@ -628,6 +621,7 @@ export class MemoryCheckpointLedger {
     position: MemoryPosition,
     originText?: string,
   ): void {
+    this.expireBefore(state, position)
     for (const signal of signals) {
       const key = signalKey(signal)
       if (state.pending.some(item => item.key === key)) continue
@@ -661,12 +655,13 @@ export class MemoryCheckpointLedger {
       })
     }
     while (state.pending.length > PENDING_LIMIT) {
-      const dropped = state.pending.shift()
-      if (dropped !== undefined) this.emitExpired(state, dropped, 'signal')
+      const [dropped] = state.pending.splice(evictionIndex(state.pending, position), 1)
+      if (dropped !== undefined) this.emitExpired(state, dropped, 'signal', position)
     }
   }
 
   private pushForced(state: SessionMemory, entry: ForcedCheckpoint): void {
+    this.expireBefore(state, entry)
     const existing = state.forced.find(item => item.key === entry.key)
     if (existing !== undefined) return
     state.forced.push(entry)
@@ -682,8 +677,8 @@ export class MemoryCheckpointLedger {
       excerptHash: hash(compact(entry.matchText ?? entry.text)),
     })
     while (state.forced.length > FORCED_LIMIT) {
-      const dropped = state.forced.shift()
-      if (dropped !== undefined) this.emitExpired(state, dropped, 'forced')
+      const [dropped] = state.forced.splice(evictionIndex(state.forced, entry), 1)
+      if (dropped !== undefined) this.emitExpired(state, dropped, 'forced', entry)
     }
     this.scheduleSave(state.sessionId)
   }
@@ -693,9 +688,11 @@ export class MemoryCheckpointLedger {
     position: MemoryPosition,
     write?: WrittenMemory,
   ): NoteWriteResult {
+    this.drain(state)
     const writeTurn = position.turn ?? state.lastUserTurn
     state.lastWriteTurn = writeTurn
-    const writeText = write?.text.trim() ?? ''
+    this.expireBefore(state, position)
+    const writeText = checkpointWindow(write?.text ?? '').trim()
     if (writeText.length === 0) {
       return {
         matchedSignals: 0,
@@ -704,12 +701,12 @@ export class MemoryCheckpointLedger {
         remainingForced: state.forced.length,
       }
     }
-    this.expireBefore(state, position)
     if (position.turn !== undefined || position.step !== undefined) {
       state.recentWrites.push({ ...position, text: writeText.slice(0, MAX_ORIGIN_CHARS) })
       while (state.recentWrites.length > RECENT_WRITE_LIMIT) state.recentWrites.shift()
     }
     const writtenEntityId = write?.entityIds?.[0]
+    const writtenAt = { turn: writeTurn, step: position.step }
     let matchedSignals = 0
     const keptSignals: PendingSignal[] = []
     for (const item of state.pending) {
@@ -719,7 +716,7 @@ export class MemoryCheckpointLedger {
         continue
       }
       matchedSignals += 1
-      this.emitWrite(state, item, 'signal', writeTurn, writtenEntityId, match.score)
+      this.emitWrite(state, item, 'signal', writtenAt, writtenEntityId, match.score)
     }
     state.pending.splice(0, state.pending.length, ...keptSignals)
 
@@ -732,7 +729,7 @@ export class MemoryCheckpointLedger {
         continue
       }
       matchedForced += 1
-      this.emitWrite(state, item, 'forced', writeTurn, writtenEntityId, match.score)
+      this.emitWrite(state, item, 'forced', writtenAt, writtenEntityId, match.score)
     }
     state.forced.splice(0, state.forced.length, ...keptForced)
     this.scheduleSave(state.sessionId)
@@ -748,17 +745,17 @@ export class MemoryCheckpointLedger {
     state: SessionMemory,
     item: PendingSignal | ForcedCheckpoint,
     itemClass: 'signal' | 'forced',
-    writeTurn: number | undefined,
+    writtenAt: MemoryPosition,
     writtenEntityId: string | undefined,
     score: number,
   ): void {
-    const same = sameTurn(item.turn, writeTurn)
+    const same = sameTurn(item.turn, writtenAt.turn)
     const base = {
       checkpointKey: itemClass === 'signal' ? (item as PendingSignal).eventKey : item.key,
       itemClass,
       kind: itemClass === 'signal' ? (item as PendingSignal).kind : (item as ForcedCheckpoint).reason,
       source: item.source,
-      ...(writeTurn === undefined ? {} : { turn: writeTurn }),
+      ...writtenAt,
       excerpt: excerpt('matchText' in item ? (item.matchText ?? item.text) : item.text),
       excerptHash: hash(compact(item.text)),
       ...(writtenEntityId === undefined ? {} : { writtenEntityId }),
@@ -777,12 +774,15 @@ export class MemoryCheckpointLedger {
       // 压缩检查点没有具体正文；只有足够长的“结论/证据”写入才可能覆盖它。
       // 短小无关写入不再销账，避免吞掉子代理/阶段结论提醒。
       if (compact(writeText).length < COMPACTION_SUBSTANTIVE_CHARS) return { matched: false, score: 0 }
-      const categories = /(结论|证据|测试|命令|文件|未决|根因|commit|版本|链接|错误|失败|修复|发布|tag)/iu
-      return categories.test(writeText) ? { matched: true, score: 1 } : { matched: false, score: 0 }
+      const result = /(?:结论|根因|已(?:完成|解决|修复|发布|验证)|测试(?:通过|失败)|验证(?:通过|失败))/u
+      const support = /(?:证据|未决|测试|验证|commit|版本|链接|\btag\b)/iu
+      return result.test(writeText) && support.test(writeText)
+        ? { matched: true, score: 1 } : { matched: false, score: 0 }
     }
     // matchText 首段是宿主路由 ID，不是结论的一部分。只有 ID 而没有正文不能销账。
     const target = item.matchText ?? ''
     const detail = target.slice(target.indexOf(' ') + 1).trim()
+    if (!detail || detail === '[已隔离]') return { matched: false, score: 0 }
     const match = matchWrittenSignal(detail, writeText)
     return { matched: match.via !== undefined, score: match.score }
   }
@@ -791,6 +791,7 @@ export class MemoryCheckpointLedger {
     state: SessionMemory,
     item: PendingSignal | ForcedCheckpoint,
     itemClass: 'signal' | 'forced',
+    position: MemoryPosition = item,
   ): void {
     this.emit(state, {
       checkpointKey: itemClass === 'signal' ? (item as PendingSignal).eventKey : item.key,
@@ -798,8 +799,8 @@ export class MemoryCheckpointLedger {
       kind: itemClass === 'signal' ? (item as PendingSignal).kind : (item as ForcedCheckpoint).reason,
       source: item.source,
       event: 'expired',
-      ...(item.turn === undefined ? {} : { turn: item.turn }),
-      ...(item.step === undefined ? {} : { step: item.step }),
+      ...(position.turn === undefined ? {} : { turn: position.turn }),
+      ...(position.step === undefined ? {} : { step: position.step }),
       excerpt: excerpt('matchText' in item ? (item.matchText ?? item.text) : item.text),
       excerptHash: hash(compact(item.text)),
     })
@@ -812,106 +813,50 @@ export class MemoryCheckpointLedger {
       || (item.expiresStep !== undefined && position.step !== undefined && position.step >= item.expiresStep)
     const keptPending: PendingSignal[] = []
     for (const item of state.pending) {
-      if (expired(item)) this.emitExpired(state, item, 'signal')
+      if (expired(item)) this.emitExpired(state, item, 'signal', position)
       else keptPending.push(item)
     }
     state.pending.splice(0, state.pending.length, ...keptPending)
     const keptForced: ForcedCheckpoint[] = []
     for (const item of state.forced) {
-      if (expired(item)) this.emitExpired(state, item, 'forced')
+      if (expired(item)) this.emitExpired(state, item, 'forced', position)
       else keptForced.push(item)
     }
     state.forced.splice(0, state.forced.length, ...keptForced)
-    state.recentWrites = state.recentWrites.filter(write => isRecent(write, position))
+    if (position.turn !== undefined || position.step !== undefined) {
+      state.recentWrites = state.recentWrites.filter(write => isRecent(write, position))
+    }
   }
 
   private renderNow(sessionId: string, position: MemoryPosition): string {
     // 即使这个会话还没有任何信号，首次 pre-step 也要拿到能力卡。
     const state = this.stateOf(sessionId)
+    this.drain(state)
     this.expireBefore(state, position)
     const card = state.onboarded === true ? '' : ONBOARDING_TEXT
     if (card.length > 0) state.onboarded = true
-    const pendingText = this.pendingText(state, position)
-    const forcedText = this.forcedText(state, position)
-    this.scheduleSave(sessionId)
-    return [card, pendingText, forcedText].filter(part => part.length > 0).join('\n\n')
-  }
-
-  private forcedText(state: SessionMemory, position: MemoryPosition): string {
-    const lines: string[] = []
-    for (const entry of state.forced) {
-      // 每个强制检查点只展示一次；不再隔步/跨轮二次提醒。
-      if (lines.length >= 4) break
-      if (entry.renders > 0) continue
-      entry.renders += 1
-      entry.lastRenderTurn = position.turn
-      entry.lastRenderStep = position.step
-      this.emit(state, {
-        checkpointKey: entry.key,
-        itemClass: 'forced',
-        kind: entry.reason,
-        source: entry.source,
-        event: 'shown',
-        ...(position.turn === undefined ? {} : { turn: position.turn }),
-        ...(position.step === undefined ? {} : { step: position.step }),
-        excerpt: excerpt(entry.text),
-        excerptHash: hash(compact(entry.text)),
-      })
-      lines.push(`[OMB 记忆检查点｜${forcedLabel(entry.reason)}]`, entry.text)
-    }
-    return lines.join('\n')
-  }
-
-  /**
-   * 待记录信号：只展示从未展示过的项。
-   *
-   * 这样同一轮不重复、跨轮不重复；新信号到达时只补报新增项，不重播旧项。
-   * 过期后由 `renderNow` 记 expired，不再催促。
-   */
-  private pendingText(state: SessionMemory, position: MemoryPosition): string {
-    // 纠正优先于待核实的旧说法；未选中的项不记 shown，仍可在有效期内补位。
-    const priority = (item: PendingSignal): number => item.kind === 'correction' ? 2 : item.kind === 'constraint' ? 1 : 0
-    const fresh = state.pending.filter(item => item.renders === 0)
-      .sort((a, b) => priority(b) - priority(a)).slice(0, 3)
-    if (fresh.length === 0) return ''
-    for (const item of fresh) {
+    const { selected, text } = scheduleCheckpoints([...state.pending, ...state.forced], position, card)
+    for (const item of selected) {
       item.renders += 1
+      if ('reason' in item) {
+        item.lastRenderTurn = position.turn
+        item.lastRenderStep = position.step
+      }
       this.emit(state, {
-        checkpointKey: item.eventKey,
-        itemClass: 'signal',
-        kind: item.kind,
+        checkpointKey: 'kind' in item ? item.eventKey : item.key,
+        itemClass: 'kind' in item ? 'signal' : 'forced',
+        kind: 'kind' in item ? item.kind : item.reason,
         source: item.source,
         event: 'shown',
         ...(position.turn === undefined ? {} : { turn: position.turn }),
         ...(position.step === undefined ? {} : { step: position.step }),
-        excerpt: excerpt(item.text),
+        // 与模型看到的受限行一致，不能再二次前缀截断掉结尾锚点。
+        excerpt: item.text,
         excerptHash: hash(compact(item.text)),
       })
     }
-    return this.textOf(fresh)
-  }
-
-  private textOf(items: readonly PendingSignal[]): string {
-    const kinds = new Set(items.map(item => item.kind))
-    const followup = kinds.has('stage') || kinds.has('finding') || kinds.has('project-state')
-      ? '用 omb_remember 写结论/证据/未决；施工中先把当前链骨架建好并追加，不要留到最后再补。同时检查：稳定的项目约定/工作方式 → 更新工作区画像；项目事实/决定写普通 memory；反复出现的用户选择 → 偏好（带证据）。'
-      : kinds.has('profile')
-        ? '画像写进绑定的画像链；工作区画像只放当前项目的稳定约定，项目事实/决定不要混入任何画像（用户/工作区）。'
-        : kinds.has('preference')
-          ? '偏好用 tags=["偏好"] 并写推断证据；偏好跨项目读取，只对当前项目有效的规则写项目 memory，不要加偏好标签。'
-          : kinds.has('constraint') || kinds.has('correction')
-            ? '稳定的写记忆或链成员；只适用当前项目的写 project。'
-            : '问题记问题，过程边做边记；有结论再写结论+证据。'
-    const lines = [
-      '[OMB 记忆检查点]',
-      `新增 ${items.length} 条可记录内容（问题也算，不只写事实）：`,
-      ...items.map((item, index) => `${index + 1}. ${kindLabel(item.kind)}：${excerpt(item.text)}`),
-      followup,
-    ]
-    const text = lines.join('\n')
-    return text.length <= CHECKPOINT_BUDGET_CHARS
-      ? text
-      : `${text.slice(0, CHECKPOINT_BUDGET_CHARS - 1)}…`
+    if (card || selected.length) this.scheduleSave(sessionId)
+    return text
   }
 
   private stateOf(sessionId: string): SessionMemory {
@@ -919,6 +864,7 @@ export class MemoryCheckpointLedger {
     if (existing !== undefined) return existing
     const state: SessionMemory = {
       sessionId,
+      deferred: this.journal ? [] : undefined,
       pending: [],
       recentWrites: [],
       seq: 0,
@@ -954,12 +900,27 @@ export class MemoryCheckpointLedger {
     }
   }
 
-  private hydrateLater(sessionId: string): void {
-    if (this.journal === undefined) {
-      this.loaded.add(sessionId)
+  /**
+   * 宿主在首次 renderAsync 之前就送达本步消息。先恢复，再做序号分配、短确认和去重；
+   * 否则本地相同消息会覆盖已展示项，甚至覆盖刚销账的快照。慢加载下到上限即退回本地。
+   */
+  private observe(sessionId: string, apply: (state: SessionMemory) => void): void {
+    if (this.disposed) return
+    const state = this.stateOf(sessionId)
+    if (state.deferred && state.deferred.length < 16) {
+      state.deferred.push(() => apply(state))
+      void this.ensureHydrated(sessionId)
       return
     }
-    void this.ensureHydrated(sessionId)
+    this.drain(state)
+    apply(state)
+  }
+
+  private drain(state: SessionMemory): void {
+    const deferred = state.deferred
+    if (!deferred) return
+    delete state.deferred
+    for (const apply of deferred) apply()
   }
 
   private async ensureHydrated(sessionId: string): Promise<void> {
@@ -978,10 +939,13 @@ export class MemoryCheckpointLedger {
         const persisted = this.parsePersisted(raw)
         if (persisted !== undefined) this.merge(local, persisted)
         this.loaded.add(sessionId)
+        this.drain(local)
         this.scheduleSave(sessionId)
       } catch (error) {
         // 恢复失败不阻塞提醒：保留本地状态，下一次写入再尝试；错误可见。
+        if (this.sessions.get(sessionId) !== local) return
         this.loaded.add(sessionId)
+        this.drain(local)
         this.reportError('恢复检查点状态失败', error)
       }
     })()
@@ -989,7 +953,7 @@ export class MemoryCheckpointLedger {
     try {
       await promise
     } finally {
-      this.loadPromises.delete(sessionId)
+      if (this.loadPromises.get(sessionId) === promise) this.loadPromises.delete(sessionId)
     }
   }
 
@@ -1000,16 +964,19 @@ export class MemoryCheckpointLedger {
 
   private merge(local: SessionMemory, saved: PersistedSession): void {
     const pendingByKey = new Map<string, PendingSignal>()
-    for (const raw of saved.pending ?? []) {
+    for (const raw of Array.isArray(saved.pending) ? saved.pending.slice(-PENDING_LIMIT) : []) {
       const item = this.pendingOf(raw)
-      if (item !== undefined) pendingByKey.set(item.key, item)
+      if (!item) continue
+      // 升级前已误入队的纯计划退出旧生命周期，不能在首次恢复时再次当作证据展示。
+      if (item.source === 'assistant' && !assistantAssertion(item.text)) this.emitExpired(local, item, 'signal')
+      else pendingByKey.set(item.key, item)
     }
     for (const item of local.pending) pendingByKey.set(item.key, item)
     local.pending.splice(0, local.pending.length, ...[...pendingByKey.values()]
       .sort((left, right) => left.seq - right.seq)
       .slice(-PENDING_LIMIT))
     const forcedByKey = new Map<string, ForcedCheckpoint>()
-    for (const raw of saved.forced ?? []) {
+    for (const raw of Array.isArray(saved.forced) ? saved.forced.slice(-FORCED_LIMIT) : []) {
       const item = this.forcedOf(raw)
       if (item !== undefined) forcedByKey.set(item.key, item)
     }
@@ -1021,14 +988,15 @@ export class MemoryCheckpointLedger {
     local.lastUserHash ??= stringOrUndefined(saved.lastUserHash)
     local.lastUserTurn ??= numberOrUndefined(saved.lastUserTurn)
     local.lastWriteTurn ??= numberOrUndefined(saved.lastWriteTurn)
-    local.lastAssistantText ??= stringOrUndefined(saved.lastAssistantText)
+    const previous = stringOrUndefined(saved.lastAssistantText)?.slice(0, LAST_ASSISTANT_LIMIT)
+    if (previous && !unsafeCheckpoint(previous) && !isOmbEcho(previous)) local.lastAssistantText ??= previous
     local.assistantHash ??= stringOrUndefined(saved.assistantHash)
     if (local.onboarded === undefined) local.onboarded = saved.onboarded === true
-    for (const value of saved.seenAssistant ?? []) {
+    for (const value of Array.isArray(saved.seenAssistant) ? saved.seenAssistant.slice(-SEEN_ASSISTANT_LIMIT) : []) {
       if (typeof value === 'string' && !local.seenAssistant.includes(value)) local.seenAssistant.push(value)
     }
     while (local.seenAssistant.length > SEEN_ASSISTANT_LIMIT) local.seenAssistant.shift()
-    for (const value of saved.seenSettlements ?? []) {
+    for (const value of Array.isArray(saved.seenSettlements) ? saved.seenSettlements.slice(-SEEN_SETTLEMENT_LIMIT) : []) {
       if (typeof value === 'string' && !local.seenSettlements.includes(value)) local.seenSettlements.push(value)
     }
     while (local.seenSettlements.length > SEEN_SETTLEMENT_LIMIT) local.seenSettlements.shift()
@@ -1036,10 +1004,11 @@ export class MemoryCheckpointLedger {
 
   private pendingOf(raw: unknown): PendingSignal | undefined {
     if (!isRecord(raw) || !isDurableKind(raw.kind) || typeof raw.text !== 'string') return undefined
+    if (raw.text.length > 181 || !raw.text || unsafeCheckpoint(raw.text) || isOmbEcho(raw.text)) return undefined
     const key = stringOrUndefined(raw.key) ?? signalKey({ kind: raw.kind, text: raw.text, strength: 'strong' })
     return {
       kind: raw.kind,
-      text: raw.text.slice(0, MAX_EXCERPT + 1),
+      text: raw.text,
       strength: raw.strength === 'weak' ? 'weak' : 'strong',
       source: isSource(raw.source) ? raw.source : 'user',
       key,
@@ -1058,6 +1027,7 @@ export class MemoryCheckpointLedger {
 
   private forcedOf(raw: unknown): ForcedCheckpoint | undefined {
     if (!isRecord(raw) || typeof raw.key !== 'string' || typeof raw.text !== 'string') return undefined
+    if (!raw.text || raw.text.length > 512 || unsafeCheckpoint(raw.text)) return undefined
     const reason = raw.reason
     if (reason !== 'compaction' && reason !== 'task-completed' && reason !== 'subagent-settled') return undefined
     return {
@@ -1066,7 +1036,7 @@ export class MemoryCheckpointLedger {
       compactionId: stringOrUndefined(raw.compactionId) ?? (raw.key.startsWith('compaction:') ? raw.key.slice('compaction:'.length) : undefined),
       source: isSource(raw.source) ? raw.source : reason === 'compaction' ? 'system' : 'task',
       text: raw.text,
-      ...(stringOrUndefined(raw.matchText) === undefined ? {} : { matchText: stringOrUndefined(raw.matchText) }),
+      matchText: stringOrUndefined(raw.matchText)?.slice(0, 512),
       ...(numberOrUndefined(raw.turn) === undefined ? {} : { turn: numberOrUndefined(raw.turn) }),
       ...(numberOrUndefined(raw.step) === undefined ? {} : { step: numberOrUndefined(raw.step) }),
       ...(numberOrUndefined(raw.expiresTurn) === undefined ? {} : { expiresTurn: numberOrUndefined(raw.expiresTurn) }),
@@ -1082,8 +1052,8 @@ export class MemoryCheckpointLedger {
     if (state === undefined) return this.emptySnapshot()
     return {
       version: 1,
-      pending: state.pending,
-      forced: state.forced,
+      pending: state.pending.map(item => ({ ...item })),
+      forced: state.forced.map(item => ({ ...item })),
       seq: state.seq,
       ...(state.lastUserHash === undefined ? {} : { lastUserHash: state.lastUserHash }),
       ...(state.lastUserTurn === undefined ? {} : { lastUserTurn: state.lastUserTurn }),
@@ -1091,8 +1061,8 @@ export class MemoryCheckpointLedger {
       ...(state.onboarded === undefined ? {} : { onboarded: state.onboarded }),
       ...(state.lastAssistantText === undefined ? {} : { lastAssistantText: state.lastAssistantText }),
       ...(state.assistantHash === undefined ? {} : { assistantHash: state.assistantHash }),
-      seenAssistant: state.seenAssistant,
-      seenSettlements: state.seenSettlements,
+      seenAssistant: [...state.seenAssistant],
+      seenSettlements: [...state.seenSettlements],
     }
   }
 
@@ -1118,7 +1088,8 @@ export class MemoryCheckpointLedger {
     if (!this.sessions.has(sessionId)) return
     this.dirty.add(sessionId)
     if (this.savePromises.has(sessionId)) return
-    const run = (async (): Promise<void> => {
+    // 同一同步操作先完成状态变更，再一并冻结快照与事件，避免保存到展示/销账的半成品。
+    const run = Promise.resolve().then(async () => {
       while (this.dirty.has(sessionId)) {
         this.dirty.delete(sessionId)
         const state = this.snapshot(sessionId)
@@ -1133,9 +1104,11 @@ export class MemoryCheckpointLedger {
           break
         }
         const remaining = this.pendingEvents.get(sessionId) ?? []
-        this.pendingEvents.set(sessionId, remaining.slice(batch.length))
+        // 在途保存时队列可能达到上限并丢弃旧前缀；只移走本批仍存在的事件。
+        const last = batch.at(-1)
+        if (last) this.pendingEvents.set(sessionId, remaining.slice(remaining.indexOf(last) + 1))
       }
-    })()
+    })
     const tracked = run.finally(() => {
       this.savePromises.delete(sessionId)
     })
