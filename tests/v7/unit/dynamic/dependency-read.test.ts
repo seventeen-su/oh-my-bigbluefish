@@ -107,6 +107,9 @@ class FakeDynamicStore {
     cachedAt: string,
     error?: string,
   ): Promise<void> {
+    if (error === undefined && this.marksOf(_entityId).some(item => item.attrName === name && item.ordinal === ordinal)) {
+      await this.clearDependencyMarks(_entityId, [{ name, ordinal }])
+    }
     this.cacheWrites.push({ name, ordinal, value, ...(error !== undefined ? { error } : {}) })
     const index = this.entity.attributes.findIndex(item => item.name === name && item.ordinal === ordinal)
     const attribute = index < 0 ? undefined : this.entity.attributes[index]
@@ -166,6 +169,32 @@ function service(store: FakeDynamicStore, resolver: DynamicResolver): DynamicSer
 }
 
 describe('动态属性读取的依赖失效', () => {
+  it('不能把调用会话根借给其它项目，整组引用也不转发跨项目宿主绑定', async () => {
+    const scope = (projectKey: string): Attribute => ({ name: 'scope', required: true, source: 'model', ordinal: 1,
+      value: { kind: 'static', value: { kind: 'project', projectKey } } })
+    const file = dynamicAttribute('file', { kind: 'file', path: 'status.txt' })
+    const source = entityOf([scope('/source'), file])
+    const target = entityOf([scope('/other'), file, { name: 'title', required: false, ordinal: 2,
+      source: 'model', value: { kind: 'static', value: '可跨项目读取' } }])
+    const store = { get: async (id: string) => id === 'target' ? target : source,
+      dependencyMarks: async () => [], setAttributeCache: async () => {} }
+    let root: string | undefined
+    let field: JsonValue | undefined
+    let all: JsonValue | undefined
+    const resolver = new RecordingResolver(async (_, context) => {
+      root = context.projectRoot
+      field = await context.getAttribute('target', 'file')
+      all = await context.getAttribute('target')
+      return 'resolved'
+    })
+    await new DynamicService({ store: store as unknown as Store, resolver, clock })
+      .refreshEntity(source, { projectRoot: '/caller' })
+    expect(root).toBe('/source')
+    expect(field).toBeUndefined()
+    expect(all).not.toHaveProperty('file')
+    expect(all).toHaveProperty('title', '可跨项目读取')
+  })
+
   it('给定依赖标记当解析成功则立即刷新并清除标记', async () => {
     const store = new FakeDynamicStore(entityOf([
       dynamicAttribute('mirror', { kind: 'ref', entityId: 'mem_b', attr: 'title' }, { cachedValue: '旧值', cachedAt: NOW }),

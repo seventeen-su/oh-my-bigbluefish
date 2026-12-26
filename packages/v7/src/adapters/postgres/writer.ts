@@ -1,3 +1,4 @@
+import type { DynamicCacheGuard } from '../../domain/dependency.js'
 import type { PoolClient } from 'pg'
 import type { Attribute, Entity, PatchEntityInput, StateStatus, StateVersion } from '../../domain/entity.js'
 import type { AuditAuthorization } from '../../domain/audit.js'
@@ -6,17 +7,21 @@ import { OmbFailure, conflict, internal, invalid, notFound } from '../../domain/
 import { newId } from '../../domain/ids.js'
 import { isPlainObject, type JsonValue } from '../../domain/json.js'
 import type { EntityLifecycle, RetractResult, SupersedeResult } from '../../domain/lifecycle.js'
-import { deriveReferences, deriveSearchText, deriveTriggers, type NormalizedWrite } from '../../domain/validation.js'
+import { deriveReferences, deriveSearchText, deriveTriggers, normalizeWrite, type NormalizedWrite } from '../../domain/validation.js'
 import type { AuditEntry, RollbackResult } from '../../ports/observability.js'
 import {
   duplicateCommandFailure,
   patchConflictFields,
+  systemCommandMeta,
   type CommandMeta,
   type CommandOutcome,
   type CommandWriter,
   type DomainEvent,
   type PreparedCommand,
 } from '../../app/commands/index.js'
+import { missingMergeAttributes, preparePatchWrite } from '../../app/commands/patch.js'
+import type { MergeTarget } from '../../ports/maintenance.js'
+import { embeddingBody } from '../../app/embedding.js'
 import type { ProjectionName } from '../../app/projections/types.js'
 import type { ProjectionTaskStore } from '../../app/projections/tasks.js'
 import type { DependencyInvalidationResult } from '../../app/dependency.js'
@@ -48,6 +53,7 @@ import {
   asAttributeQuery,
   assertChainMemberKinds,
   buildViewFromRows,
+  findActiveByAttribute,
   insertAttributes,
   insertChainMembers,
   insertTriggers,
@@ -103,7 +109,7 @@ function dependencyPayload(result: DependencyInvalidationResult): Record<string,
  *   → 对已注册看板投影 upsert `projection_task` → 追加审计事件（含 stream/command 元数据）
  *   → 追加 outbox。（同事务、短事务）
  *
- * 事务内不做相似查询、不嵌入、不调用 LLM；相似建议/嵌入/看板由 outbox 之后的异步投影负责。
+ * 事务内不做相似查询、不嵌入、不调用 LLM；相似建议在提交后查询，嵌入/看板由异步任务负责。
  * `Store` 只保留读路径与计数器，写方法全部委托到这里。
  *
  * 唯一的业务表写入例外（review Task 7b 的直写点清单，均不写 attribute/entity_view/link/chain_member）：
@@ -282,6 +288,16 @@ export class AttributeWriter implements CommandWriter {
 
   private async createEntity(client: PoolClient, input: NormalizedWrite, meta: CommandMeta): Promise<CommandOutcome> {
     const now = nowIso()
+    // 不同 artifact 有不同 commandId，不能靠命令重放阻止同一任务的双首次创建。
+    if (input.kind === 'state' && input.scope.kind === 'project' && meta.actor.id === 'job:extract') {
+      const key = input.attributes.find(attr => attr.name === 'goalId' || attr.name === 'taskId')
+      if (key?.value.kind === 'static' && typeof key.value.value === 'string') {
+        const identity = [input.scope.projectKey, key.name, key.value.value]
+        await client.query('select pg_advisory_xact_lock(hashtext($1))', [`omb:extract:${JSON.stringify(identity)}`])
+        const existing = await findActiveByAttribute(asAttributeQuery(client), key.name, key.value.value, 'state', input.scope.projectKey)
+        if (existing !== undefined) throw new OmbFailure(conflict('抽取目标已创建', { extractTargetCreated: true }))
+      }
+    }
     // 内容级幂等（第二层）：同 scope/category/关键属性/时间的内容复用原实体，新证据并入证据集。
     // 并发同内容写入用事务级 advisory lock 串行化（只有 memory 参与；归档行不参与，遗忘后可重写）。
     // 被取代/被证伪的历史条目也不参与：同一内容重新断言必须落成新的当前事实，不能把证据
@@ -398,6 +414,48 @@ export class AttributeWriter implements CommandWriter {
     }
   }
 
+  /** 同一合并使用一个事务与关联号，保留每条命令的独立审计和逆操作。 */
+  async mergeMemories(canonical: MergeTarget, duplicate: MergeTarget): Promise<boolean> {
+    if (canonical.id === duplicate.id) return false
+    try {
+      return await this.db.transaction(async client => {
+        const ids = [canonical.id, duplicate.id]
+        const locked = await client.query<EntityRow>(
+          'select * from omb.entity where id = any($1::text[]) order by id for update', [ids],
+        )
+        if (locked.rowCount !== 2 || (await pendingTransferIds(client, ids)).size > 0) return false
+        const entities = new Map<string, Entity>()
+        for (const row of locked.rows) {
+          const expected = row.id === canonical.id ? canonical.revision : duplicate.revision
+          if (Number(row.revision) !== expected) throw new OmbFailure(conflict(`合并对象已更新：${row.id}`))
+          if (row.kind !== 'memory' || row.pinned || row.archived_at !== null || !row.is_current || row.lifecycle !== 'active') return false
+          entities.set(row.id, mapEntity(row, await selectAttributes(asAttributeQuery(client), row.id)))
+        }
+        const keep = entities.get(canonical.id)
+        const remove = entities.get(duplicate.id)
+        if (keep === undefined || remove === undefined) return false
+        const attrs = missingMergeAttributes(keep, remove)
+        if (attrs === undefined) return false
+        const archive = systemCommandMeta('job:dedupe')
+        const meta = () => systemCommandMeta('job:dedupe', 'job:dedupe', { correlationId: archive.correlationId })
+        if (Object.keys(attrs).length > 0) {
+          const patch = { id: keep.id, expectedRevision: keep.revision, attrs }
+          // 普通 patch 的 null 表示删除；复制属性时必须保留原始 JSON null。
+          const base = preparePatchWrite(keep, { id: keep.id, expectedRevision: keep.revision })
+          const input = normalizeWrite({ ...base, attrs: { ...base.attrs, ...attrs } })
+          if (!input.ok) return false
+          await this.patchEntity(client, input.value, patch, meta())
+        }
+        await createLinkCommand(client, { fromId: remove.id, toId: keep.id, relation: 'merged_into', source: 'job', origin: 'job' }, meta())
+        await createLinkCommand(client, { fromId: keep.id, toId: remove.id, relation: 'merged_from', source: 'job', origin: 'job' }, meta())
+        await this.archiveEntity(client, remove.id, 'merged', { ...archive, expectedRevision: remove.revision })
+        return true
+      })
+    } catch (error) {
+      throw mapPgError(error)
+    }
+  }
+
   private async patchEntity(
     client: PoolClient,
     input: NormalizedWrite,
@@ -508,6 +566,9 @@ export class AttributeWriter implements CommandWriter {
     }
     const { view } = buildViewFromRows(updated, persisted, now, archivedAt)
     await upsertView(client, view)
+    if (embeddingBody(input.kind, oldAttributes) !== embeddingBody(input.kind, persisted)) {
+      await client.query('delete from omb.embedding where entity_id = $1', [input.id])
+    }
     // 引用依赖失效：只沿 target 入边标记直接依赖并做有界级联，与本次写入同事务。
     const invalidation = await invalidateDependencies(client, input.id, 'patch')
     // 更新也可以携带证据（如晋升时的系统验证结论）；内容哈希按更新后的属性重算，
@@ -566,7 +627,7 @@ export class AttributeWriter implements CommandWriter {
       events: [event],
       revision,
       projectionToken: projectionToken(input.id, revision, event),
-      entity: mapEntity(updated, input.attributes),
+      entity: mapEntity(updated, persisted),
       ...(history !== undefined ? { history } : {}),
     }
   }
@@ -1062,48 +1123,51 @@ export class AttributeWriter implements CommandWriter {
     const affected = await client.query<{ entity_id: string }>(
       `select e.id as entity_id from omb.entity e
        join omb.available_entity_view v on v.entity_id = e.id
-       where exists (select 1 from omb.attribute a where a.entity_id = e.id and a.name = $1)
+       where e.archived_at is null and e.is_current and e.lifecycle = 'active'
+         and exists (select 1 from omb.attribute a where a.entity_id = e.id and a.name = $1 and not a.is_required)
        order by e.id for update of e`,
       [from],
     )
     const candidates = affected.rows.map(row => row.entity_id)
     // 等待区可能在取得锁之前刚提交；锁后复查，所有写和 inverse 都只使用同一组可用实体。
     const pending = await pendingTransferIds(client, candidates)
-    const entityIds = candidates.filter(id => !pending.has(id))
+    const available = candidates.filter(id => !pending.has(id))
+    if (available.length === 0) return noopOutcome(from)
+    // 锁后读取最新属性。已有目标值时跳过整个实体，不能用删除来源属性来解决冲突。
+    const before = await client.query<{ entity_id: string }>(
+      `select a.entity_id, a.name, a.ordinal, a.value_kind, a.value, a.expr, a.cached_value, a.cached_at,
+              a.stale_after_ms, a.last_error, a.is_required, a.confidence, a.source
+       from omb.attribute a where a.name = $1 and not a.is_required and a.entity_id = any($3::text[])
+         and not exists (select 1 from omb.attribute b where b.entity_id = a.entity_id and b.name = $2)
+       order by a.entity_id, a.ordinal`,
+      [from, to, available],
+    )
+    const entityIds = [...new Set(before.rows.map(row => row.entity_id))]
     if (entityIds.length === 0) return noopOutcome(from)
-    const before = await client.query<Record<string, unknown>>(
-      `select entity_id, name, ordinal, value_kind, value, expr, cached_value, cached_at,
-              stale_after_ms, last_error, is_required, confidence, source
-       from omb.attribute where name in ($1, $2) and entity_id = any($3::text[])
-       order by entity_id, name, ordinal`,
-      [from, to, entityIds],
-    )
-    await client.query(
-      `delete from omb.attribute f
-       using omb.attribute t
-       where f.entity_id = t.entity_id and f.name = $1 and t.name = $2 and f.entity_id = any($3::text[])`,
-      [from, to, entityIds],
-    )
     await client.query(
       'update omb.attribute set name = $2, updated_at = now() where name = $1 and entity_id = any($3::text[])',
       [from, to, entityIds],
     )
-    const canonical = await client.query('select 1 from omb.attr_registry where name = $1', [to])
-    if (canonical.rowCount === 0) {
-      await client.query('update omb.attr_registry set name = $2, last_seen = now() where name = $1', [from, to])
-      await client.query('update omb.attr_registry set aliases = array_append(aliases, $1) where name = $2', [from, to])
-    } else {
-      // check:ignore-next-line sec-sql-concat -- name 走 $1 参数，模板是常量 SQL
-      await client.query(
-        `update omb.attr_registry
-         set aliases = array_append(aliases, $1),
-             usage_count = usage_count + coalesce((select usage_count from omb.attr_registry where name = $1), 0),
-             last_seen = now()
-         where name = $2`,
-        [from, to],
-      )
-      await client.query('delete from omb.attr_registry where name = $1', [from])
-    }
+    // 只撤销本次新建的别名；不能把改名前已存在的注册信息一起回滚掉。
+    const registry = await client.query<{ name: string; aliases: string[] }>(
+      'select name, aliases from omb.attr_registry where name = any($1::text[]) order by name for update', [[from, to]],
+    )
+    const target = registry.rows.find(row => row.name === to)
+    // 跳过的冲突、历史或待分配行仍在使用旧名，保留其注册项。
+    await client.query(
+      `insert into omb.attr_registry (name, value_kind, aliases, usage_count)
+       select $2, value_kind, array[$1::text], $3 from omb.attr_registry where name = $1
+       on conflict (name) do update set
+         aliases = case when $1 = any(omb.attr_registry.aliases) then omb.attr_registry.aliases
+                        else array_append(omb.attr_registry.aliases, $1) end,
+         usage_count = omb.attr_registry.usage_count + excluded.usage_count, last_seen = now()`,
+      [from, to, before.rows.length],
+    )
+    await client.query(
+      `delete from omb.attr_registry where name = $1 and cardinality(aliases) = 0
+         and not exists (select 1 from omb.attribute where name = $1)`, [from],
+    )
+    await client.query('delete from omb.embedding where entity_id = any($1::text[])', [entityIds])
     const now = nowIso()
     // 改名会 bump 每个受影响实体的 revision；把“改名后的版本”记进 inverse，
     // 回滚时就能做逐实体 CAS：改名之后又发生的写入不会被旧快照覆盖。
@@ -1116,8 +1180,11 @@ export class AttributeWriter implements CommandWriter {
       if (current === undefined) continue
       const attributes = await selectAttributes(asAttributeQuery(client), entityId)
       const updatedResult = await client.query<EntityRow>(
-        'update omb.entity set revision = revision + 1, updated_at = now() where id = $1 returning *',
-        [entityId],
+        'update omb.entity set revision = revision + 1, content_key = $2, updated_at = now() where id = $1 returning *',
+        [entityId, current.kind === 'memory' ? contentHashOf({
+          id: entityId, kind: 'memory', attributes, scope: scopeOf(mapEntity(current, attributes)),
+          pinned: current.pinned, origin: current.origin,
+        }) : null],
       )
       const updated = updatedResult.rows[0] ?? current
       renamedRevisions.set(entityId, Number(updated.revision))
@@ -1127,6 +1194,8 @@ export class AttributeWriter implements CommandWriter {
       await client.query('delete from omb.trigger_key where entity_id = $1', [entityId])
       await insertTriggers(client, entityId, triggers)
       await upsertView(client, view)
+      await pruneDependencyMarks(client, entityId)
+      await invalidateDependencies(client, entityId, 'patch')
       if (updated.is_current && updated.archived_at === null) {
         const projections = boardProjectionsForRename(from, to, updated.kind, {
           legacyPreferenceBoard: this.legacyPreferenceBoard,
@@ -1160,6 +1229,8 @@ export class AttributeWriter implements CommandWriter {
         from,
         to,
         rows: before.rows,
+        addedAlias: !target?.aliases.includes(from),
+        createdTarget: target === undefined,
         revisions: Object.fromEntries(renamedRevisions),
       }),
     })
@@ -1222,25 +1293,50 @@ export class AttributeWriter implements CommandWriter {
     value: JsonValue | undefined,
     cachedAt: string,
     error?: string,
+    guard?: DynamicCacheGuard,
   ): Promise<void> {
     try {
       await this.db.transaction(async client => {
-        if ((await this.lockAvailableEntity(client, entityId)) === undefined) return
+        const row = await this.lockAvailableEntity(client, entityId)
+        if (row === undefined) return
+        if (guard !== undefined) {
+          if (Number(row.revision) !== guard.revision || row.archived_at !== null || !row.is_current || row.lifecycle !== 'active') return
+          // marked_at 是首次失效时间；同一依赖反复写入时，只有行版本随每次合并变化。
+          const mark = await client.query<{ token: string }>(
+            `select xmin::text as token from omb.dynamic_stale
+             where entity_id = $1 and attr_name = $2 and ordinal = $3 for update`,
+            [entityId, name, ordinal],
+          )
+          if (mark.rows[0]?.token !== guard.markToken) return
+        }
         // 成功但解析结果为空（undefined）必须清掉旧缓存：依赖失效后“没有值”也是新结果，
         // 不能因为 coalesce 把旧值留下。失败（error）才保留旧缓存并写 last_error。
-        const updated = await client.query(
+        // 不能以分词投影判断原文是否变化：标点、大小写等差异可能被分词器抹掉。
+        const updated = await client.query<{ changed: boolean }>(
           `update omb.attribute
            set cached_value = case when $6::text is null then $4::jsonb else coalesce($4::jsonb, cached_value) end,
                cached_at = $5,
                last_error = $6
+           from (select cached_value as prior_value from omb.attribute
+                  where entity_id = $1 and name = $2 and ordinal = $3) prior
            where entity_id = $1 and name = $2 and ordinal = $3
-             and value_kind = 'dynamic' and expr->>'kind' is distinct from 'migrated'`,
-          [entityId, name, ordinal, value === undefined ? null : JSON.stringify(value), cachedAt, error ?? null],
+             and value_kind = 'dynamic' and expr->>'kind' is distinct from 'migrated'
+             and (not $7::boolean or date_trunc('milliseconds', cached_at) is not distinct from $8::timestamptz)
+           returning prior.prior_value is distinct from cached_value as changed`,
+          [entityId, name, ordinal, value === undefined ? null : JSON.stringify(value), cachedAt, error ?? null,
+            guard !== undefined, guard?.cachedAt ?? null],
         )
         if (updated.rowCount === 0) return
         if (error === undefined) {
+          if (guard?.markToken !== undefined) {
+            await client.query(
+              'delete from omb.dynamic_stale where entity_id = $1 and attr_name = $2 and ordinal = $3 and xmin::text = $4',
+              [entityId, name, ordinal, guard.markToken],
+            )
+          }
           // 动态缓存值是检索文本的一部分：与属性行同事务重建 search_text/chars/snippet 与触发键。
-          await rebuildViewFromRows(client, entityId, cachedAt)
+          if (updated.rows[0]?.changed) await client.query('delete from omb.embedding where entity_id = $1', [entityId])
+          await rebuildViewFromRows(client, row, cachedAt)
         } else {
           await client.query('update omb.entity_view set updated_at = now() where entity_id = $1', [entityId])
         }

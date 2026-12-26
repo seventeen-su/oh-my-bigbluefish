@@ -1,3 +1,4 @@
+import { WorkerWake } from '../outbox/worker-wake.js'
 import { isJsonValue } from '../../domain/json.js'
 import type { JsonValue } from '../../domain/json.js'
 import type { Clock } from '../../ports/clock.js'
@@ -18,7 +19,6 @@ import type {
   WorkflowWakeSource,
 } from './store.js'
 
-const MAX_SLEEP_MS = 2_000_000_000
 const DB_RETRY_DELAY_MS = 1_000
 /** 单个 run 在一次 tick 内的最大 step 跳数：防止 `next` 指回前面的步骤造成死循环。 */
 const MAX_STEPS_PER_RUN = 1_000
@@ -138,10 +138,8 @@ export class WorkflowRuntime {
   private unsubscribe: (() => void) | undefined
   private loop: Promise<void> | undefined
   private tail: Promise<void> = Promise.resolve()
-  private readonly waiters = new Set<() => void>()
-  private readonly idleWaiters = new Set<() => void>()
+  private readonly waiter = new WorkerWake()
   private readonly active = new Map<string, { readonly abort: AbortController; readonly done: Promise<void> }>()
-  private wakePending = false
   private lastError: string | undefined
   private readonly totals = {
     claimed: 0,
@@ -193,7 +191,6 @@ export class WorkflowRuntime {
     if (this.started) return
     this.started = true
     this.stopping = false
-    this.wakePending = false
     if (this.deps.wake !== undefined) {
       try {
         this.unsubscribe = this.deps.wake.subscribe(() => this.wake())
@@ -209,7 +206,7 @@ export class WorkflowRuntime {
     this.stopping = true
     this.unsubscribe?.()
     this.unsubscribe = undefined
-    this.resolveWaiters()
+    this.waiter.stop()
     const loop = this.loop
     this.loop = undefined
     if (loop !== undefined) await loop
@@ -219,17 +216,13 @@ export class WorkflowRuntime {
 
   /** 叫醒事件循环；可重复、可早于 start 调用。 */
   wake(): void {
-    if (this.waiters.size > 0) this.resolveWaiters()
-    else this.wakePending = true
+    this.waiter.wake()
   }
 
   /** 当前是否已完全空闲（循环在等待下一次 wake）。测试与 teardown 用来对齐时序。 */
   whenIdle(): Promise<void> {
     if (!this.started || this.stopping) return Promise.resolve()
-    if (this.waiters.size > 0) return Promise.resolve()
-    return new Promise<void>(resolve => {
-      this.idleWaiters.add(resolve)
-    })
+    return this.waiter.whenIdle()
   }
 
   /**
@@ -354,59 +347,14 @@ export class WorkflowRuntime {
         if (this.stopping) break
         // 本批领满就继续 drain；否则等 wake 或下一个到期时刻。
         if (summary.claimed > 0) continue
-        await this.waitForNext()
+        await this.waiter.waitForNext(this.deps.store, this.deps.clock)
       } catch (error) {
         this.lastError = errorMessage(error)
         this.deps.logger?.error('workflow runtime 批处理失败', this.lastError)
         if (this.stopping) break
-        try {
-          await this.waitForNext()
-        } catch (waitError) {
-          // DB 不可用：退避一次再试，不把宿主打成 uncaughtException，也不是队列轮询。
-          this.lastError = errorMessage(waitError)
-          await sleep(DB_RETRY_DELAY_MS)
-        }
+        await this.waiter.wait(DB_RETRY_DELAY_MS)
       }
     }
-  }
-
-  private async waitForNext(): Promise<void> {
-    if (this.wakePending) {
-      this.wakePending = false
-      return
-    }
-    const delay = await this.nextWakeDelayMs()
-    const resumed = new Promise<void>(resolve => {
-      this.waiters.add(resolve)
-    })
-    let timer: ReturnType<typeof setTimeout> | undefined
-    if (delay !== undefined) {
-      timer = setTimeout(() => this.resolveWaiters(), Math.min(delay, MAX_SLEEP_MS))
-      // 单次定时器只是“到点再看一眼”，不会周期性重查；unref 让宿主退出不被它拖住。
-      timer.unref?.()
-    }
-    for (const resolve of [...this.idleWaiters]) resolve()
-    this.idleWaiters.clear()
-    await resumed
-    if (timer !== undefined) clearTimeout(timer)
-  }
-
-  /** 距下一个到期 run 还有多久；没有待执行 run 时返回 undefined（无限等待 wake）。 */
-  private async nextWakeDelayMs(): Promise<number | undefined> {
-    const due = await this.deps.store.nextDueAt()
-    if (due === undefined) return undefined
-    const at = Date.parse(due)
-    if (Number.isNaN(at)) return undefined
-    return Math.max(0, at - this.deps.clock.now().getTime())
-  }
-
-  private resolveWaiters(): void {
-    const waiters = [...this.waiters]
-    this.waiters.clear()
-    for (const resolve of waiters) resolve()
-    const idle = [...this.idleWaiters]
-    this.idleWaiters.clear()
-    for (const resolve of idle) resolve()
   }
 
   private async runBatch(): Promise<WorkflowTickSummary> {
@@ -706,13 +654,6 @@ function stateOfOutput(output: JsonValue | undefined): JsonValue | undefined {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.trunc(value)))
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
 }
 
 function accumulate(target: MutableTotals, summary: WorkflowTickSummary): void {

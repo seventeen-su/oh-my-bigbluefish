@@ -7,22 +7,23 @@ import {
   type QuickJSRuntime,
   type QuickJSWASMModule,
 } from 'quickjs-emscripten'
+import { MAX_CODE_BYTES, MAX_CODE_CPU_MS, MAX_CODE_MEMORY_MB } from '../../domain/dynamic-spec.js'
 import { fail, internal, type OmbError } from '../../domain/errors.js'
 import { isJsonValue, isPlainObject, type JsonValue } from '../../domain/json.js'
 import type { CodeSandbox, SandboxResult } from '../../ports/dynamic.js'
 
 /** 默认 CPU 时间上限（毫秒）。 */
-export const SANDBOX_DEFAULT_CPU_MS = 100
+export const SANDBOX_DEFAULT_CPU_MS = MAX_CODE_CPU_MS
 /** 默认内存上限（MB）。 */
-export const SANDBOX_DEFAULT_MEMORY_MB = 16
+export const SANDBOX_DEFAULT_MEMORY_MB = MAX_CODE_MEMORY_MB
 /** 输出上限：32KB（字节，UTF-8）。 */
 export const SANDBOX_OUTPUT_BYTES = 32 * 1024
 /** CPU 时间上限的最大可配置值；再大就不是"小段代码"了。 */
-export const SANDBOX_MAX_CPU_MS = 1000
+export const SANDBOX_MAX_CPU_MS = MAX_CODE_CPU_MS
 /** 内存上限的最大可配置值。 */
-export const SANDBOX_MAX_MEMORY_MB = 64
+export const SANDBOX_MAX_MEMORY_MB = MAX_CODE_MEMORY_MB
 /** 沙箱源码上限，与 domain 的 MAX_CODE_BYTES 对齐。 */
-export const SANDBOX_MAX_SOURCE_BYTES = 32 * 1024
+export const SANDBOX_MAX_SOURCE_BYTES = MAX_CODE_BYTES
 /** 预加载引用载荷上限；超过说明引用太大，应改用 task/file 等通道。 */
 export const SANDBOX_MAX_INPUT_BYTES = 1024 * 1024
 /** QuickJS 栈上限；递归深的代码会得到 stack overflow 而不是进程崩溃。 */
@@ -45,7 +46,7 @@ const SANDBOX_INTRINSICS = { ...DefaultIntrinsics, Date: false, Promise: false, 
  * （例如做代码文本分析）是合法内容，不能一刀切拒绝。
  * 正则字面量里的 `import\(` 带反斜杠，不会被误判。
  */
-function containsDynamicImport(source: string): boolean {
+function unsupportedSyntax(source: string): 'import' | 'async' | undefined {
   let index = 0
   while (index < source.length) {
     const char = source[index] as string
@@ -74,18 +75,21 @@ function containsDynamicImport(source: string): boolean {
       }
       continue
     }
+    // 禁用 Promise 内置对象后直接创建 async 函数会令部分 QuickJS 版本释放失败。
+    if (char === 'a' && source.startsWith('async', index) && !/[\w$.]/u.test(source[index - 1] ?? '')
+      && /^async\s+(?:function\b|[a-z_$][\w$]*\s*=>)|^async\s*\([^()]*\)\s*=>/iu.test(source.slice(index))) return 'async'
     if (char === 'i' && source.startsWith('import', index)) {
       const before = index === 0 ? '' : (source[index - 1] as string)
       const isIdentifierChar = /[A-Za-z0-9_$]/u.test(before)
       if (!isIdentifierChar) {
         let cursor = index + 'import'.length
         while (cursor < source.length && /\s/u.test(source[cursor] as string)) cursor += 1
-        if (source[cursor] === '(') return true
+        if (source[cursor] === '(') return 'import'
       }
     }
     index += 1
   }
-  return false
+  return undefined
 }
 
 interface SandboxFailure {
@@ -105,19 +109,17 @@ type EvaluateResult = { readonly ok: true; readonly text: string } | { readonly 
  * 共享 WASM 模块：runtime 之间彼此隔离，模块实例可以复用（否则每次求值都要重新编译 WASM）。
  * 一旦某个 runtime 因残留对象无法释放而污染模块，就丢弃模块，下次重新创建。
  */
-let sharedModule: QuickJSWASMModule | undefined
-let moduleGeneration = 0
+let sharedModule: Promise<QuickJSWASMModule> | undefined
 
-async function acquireModule(): Promise<QuickJSWASMModule> {
-  if (sharedModule !== undefined) return sharedModule
-  const generation = moduleGeneration
-  const module = await newQuickJSWASMModule()
-  if (generation === moduleGeneration) sharedModule = module
-  return module
+function acquireModule(): Promise<QuickJSWASMModule> {
+  // 并发冷启动共享一次 WASM 编译；失败后允许下一次调用重新加载。
+  return sharedModule ??= newQuickJSWASMModule().catch((error: unknown) => {
+    sharedModule = undefined
+    throw error
+  })
 }
 
 function invalidateModule(): void {
-  moduleGeneration += 1
   sharedModule = undefined
 }
 
@@ -244,13 +246,13 @@ function decodeEnvelope(text: string, memoryMb: number): JsonValue {
  */
 function normalizeInput(input: JsonValue): SandboxPayload {
   if (!isPlainObject(input)) fail({ code: 'invalid-input', message: '沙箱输入必须是 JSON 对象' })
-  const refs: Record<string, Record<string, JsonValue | null>> = {}
+  const refs: Record<string, Record<string, JsonValue | null>> = Object.create(null)
   const rawRefs = input['refs']
   if (rawRefs !== undefined) {
     if (!isPlainObject(rawRefs)) fail({ code: 'invalid-input', message: '沙箱输入 refs 必须是对象' })
     for (const [entityId, perEntity] of Object.entries(rawRefs)) {
       if (!isPlainObject(perEntity)) fail({ code: 'invalid-input', message: `沙箱输入 refs.${entityId} 必须是对象` })
-      const attrs: Record<string, JsonValue | null> = {}
+      const attrs: Record<string, JsonValue | null> = Object.create(null)
       for (const [attr, value] of Object.entries(perEntity)) {
         if (!isJsonValue(value)) fail({ code: 'invalid-input', message: `沙箱输入 refs.${entityId}.${attr} 必须是 JSON` })
         attrs[attr] = value
@@ -278,7 +280,7 @@ function bootstrapProgram(payloadJson: string): string {
   function ref(id, attr) {
     var entity = payload.refs[id]
     var key = (attr === undefined || attr === null) ? "" : String(attr)
-    if (!entity || !hasOwn.call(entity, key)) {
+    if (!hasOwn.call(payload.refs, id) || !hasOwn.call(entity, key)) {
       throw new Error("ctx.ref 未预加载：" + String(id) + (key === "" ? "" : "." + key) + "；动态代码只能引用字面量 id/attr")
     }
     return entity[key]
@@ -396,7 +398,9 @@ export class QuickJsSandbox implements CodeSandbox {
     if (utf8ByteLength(source) > SANDBOX_MAX_SOURCE_BYTES) {
       fail({ code: 'invalid-input', message: `动态代码超过 ${SANDBOX_MAX_SOURCE_BYTES} 字节` })
     }
-    if (containsDynamicImport(source)) {
+    const unsupported = unsupportedSyntax(source)
+    if (unsupported === 'async') fail({ code: 'sandbox-error', message: '沙箱不提供 Promise/async 异步能力', retryable: false })
+    if (unsupported === 'import') {
       fail({ code: 'sandbox-error', message: '动态代码禁止使用 import()：沙箱没有模块加载器', retryable: false })
     }
     if (!isJsonValue(input)) fail({ code: 'invalid-input', message: '沙箱输入必须是 JSON' })

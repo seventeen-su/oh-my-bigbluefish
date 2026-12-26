@@ -1,5 +1,7 @@
 import type { PoolClient } from 'pg'
-import type { Attribute } from '../../domain/entity.js'
+import type { JsonValue } from '../../domain/json.js'
+import { sameProjectClause } from './project-key-sql.js'
+import type { Attribute, EntityKind } from '../../domain/entity.js'
 import { scopeOf } from '../../domain/entity-access.js'
 import { OmbFailure, notFound } from '../../domain/errors.js'
 import { deriveReferences, deriveSearchText, deriveTriggers, type NormalizedWrite } from '../../domain/validation.js'
@@ -25,6 +27,29 @@ import { canonicalJson } from './writer-support.js'
 
 /** 允许在事务内直接 query 的最小接口（Pool 与 PoolClient 都满足）。 */
 export type AttributeQuery = { query: PostgresDb['query'] }
+
+/** 抽取的预查与锁内复核必须采用相同的可见性和历史项目键。 */
+export async function findActiveByAttribute(
+  db: AttributeQuery, name: string, value: JsonValue, kind?: EntityKind, projectKey?: string,
+): Promise<string | undefined> {
+  const params: unknown[] = [name, JSON.stringify(value)]
+  const kindClause = kind === undefined ? '' : `and e.kind = $3`
+  if (kind !== undefined) params.push(kind)
+  const projectClause = projectKey === undefined ? ''
+    : `and v.scope = 'project' and ${sameProjectClause('v.project_key', `$${params.push(projectKey)}`)}`
+  const rows = await db.query<{ id: string }>(
+    `select e.id
+     from omb.entity e
+     join omb.available_entity_view v on v.entity_id = e.id
+     join omb.attribute a on a.entity_id = e.id
+     where e.archived_at is null and e.is_current and e.lifecycle = 'active'
+       and a.name = $1 and a.value = $2::jsonb ${kindClause} ${projectClause}
+     order by e.updated_at desc, e.id
+     limit 1`,
+    params,
+  )
+  return rows.rows[0]?.id
+}
 
 /**
  * 把一批写入行序列化成单个 jsonb 数组参数。
@@ -239,10 +264,8 @@ export function buildViewFromRows(
  * 动态缓存值写回后重建视图与触发键（同事务）。引用只由 spec 决定，缓存变化不影响，
  * 因此这里不重写 reference；触发器则可能来自缓存文本里的路径/错误签名，必须重建。
  */
-export async function rebuildViewFromRows(client: PoolClient, entityId: string, now: string): Promise<void> {
-  const entityResult = await client.query<EntityRow>('select * from omb.entity where id = $1', [entityId])
-  const row = entityResult.rows[0]
-  if (row === undefined) return
+export async function rebuildViewFromRows(client: PoolClient, row: EntityRow, now: string): Promise<void> {
+  const entityId = row.id
   const attributes = await selectAttributes(asAttributeQuery(client), entityId)
   const { view, triggers } = buildViewFromRows(row, attributes, now, iso(row.archived_at) ?? null)
   await client.query('delete from omb.trigger_key where entity_id = $1', [entityId])

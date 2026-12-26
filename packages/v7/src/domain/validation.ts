@@ -11,6 +11,7 @@ import {
   type WriteEntityInput,
 } from './entity.js'
 import {
+  MAX_ATTRIBUTE_BYTES, MAX_CODE_BYTES, MAX_CODE_CPU_MS, MAX_CODE_MEMORY_MB,
   isMigratedDynamicSpec,
   isPortableDynamicKind,
   isPortableDynamicMetadata,
@@ -33,13 +34,11 @@ import { scanCodeRefs } from './code-ref.js'
 // 校验上限是 normalizeWrite 的内部细节；只有入口层需要同一预算时才导出（MAX_TITLE）。
 const MAX_ATTRIBUTES = 128
 const MAX_ATTRIBUTE_NAME = 120
-const MAX_ATTRIBUTE_BYTES = 256 * 1024
 const MAX_TOTAL_ATTRIBUTE_BYTES = 1024 * 1024
 export const MAX_TITLE = 500
-const MAX_CODE_BYTES = 32 * 1024
 const MAX_TEMPLATE_BYTES = 16 * 1024
-// 快照的正则还会派生数据库索引键，按编码后的字节数限制，超限原样暂停。
-const MAX_PORTABLE_REGEX_KEY_BYTES = 2 * 1024
+// 正则还会派生数据库索引键，按编码后的字节数限制；导入超限时原样暂停。
+const MAX_REGEX_KEY_BYTES = 2 * 1024
 
 export interface NormalizedWrite {
   readonly id: string
@@ -86,13 +85,13 @@ function normalizeTitle(input: unknown): string | undefined {
 function normalizeGroup(input: unknown, selfId: string): string[] | undefined {
   if (!Array.isArray(input)) return undefined
   if (input.length > MAX_CHAIN_MEMBERS) return undefined
-  const unique: string[] = []
+  const unique = new Set<string>()
   for (const item of input) {
     if (typeof item !== 'string' || !isId(item)) return undefined
     if (item === selfId) return undefined
-    if (!unique.includes(item)) unique.push(item)
+    unique.add(item)
   }
-  return unique
+  return [...unique]
 }
 
 function isPortableRef(input: unknown, needsKind: boolean): boolean {
@@ -102,6 +101,23 @@ function isPortableRef(input: unknown, needsKind: boolean): boolean {
     && (input['attr'] === undefined
       || (typeof input['attr'] === 'string' && input['attr'].length <= MAX_ATTRIBUTE_NAME
         && (!needsKind || input['attr'].trim().length > 0)))
+}
+
+function validPattern(spec: Record<string, unknown>): spec is Record<string, unknown> & {
+  source: string; flags?: string; group?: number
+} {
+  const { source, flags, group } = spec
+  if (typeof source !== 'string' || !source || source.length > MAX_REGEX_KEY_BYTES
+    || (flags !== undefined && (typeof flags !== 'string' || flags.length > 8))
+    || (group !== undefined && (typeof group !== 'number' || !Number.isSafeInteger(group) || group < 0))) return false
+  if (new TextEncoder().encode(encodeRegexTriggerKey(source, flags)).length > MAX_REGEX_KEY_BYTES) return false
+  try {
+    // 宿主只验证语法，匹配在带中断预算的 QuickJS 中执行。
+    new RegExp(source, flags)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** 快照只恢复明确匹配的纯表达式；不猜测缺失的 kind，也不剥离任何原始字段。 */
@@ -122,21 +138,9 @@ export function parsePortableDynamicSpec(spec: unknown): PortableDynamicSpec | u
       ))) return undefined
       break
     case 'regex': {
-      const source = spec['source']
-      const flags = spec['flags']
-      const group = spec['group']
-      if (typeof source !== 'string' || source.length === 0 || source.length > MAX_PORTABLE_REGEX_KEY_BYTES
-        || (flags !== undefined && (typeof flags !== 'string' || flags.length > 8))
-        || (group !== undefined && (typeof group !== 'number' || !Number.isInteger(group) || group < 0))) return undefined
-      if (new TextEncoder().encode(encodeRegexTriggerKey(source, flags)).length > MAX_PORTABLE_REGEX_KEY_BYTES) return undefined
+      if (!validPattern(spec)) return undefined
       const input = spec['input']
       if (!isPlainObject(input) || (input['kind'] === 'literal' ? typeof input['value'] !== 'string' : !isPortableRef(input, true))) {
-        return undefined
-      }
-      try {
-        // 这里只验证语法；导入正则的匹配在沙箱中执行。
-        new RegExp(source, flags)
-      } catch {
         return undefined
       }
       break
@@ -227,31 +231,23 @@ function normalizeDynamicSpec(spec: unknown, path: string, errors: ValidationIss
       return undefined
     }
     const extract = spec['extract']
-    if (extract !== undefined && !isPlainObject(extract)) {
-      errors.push(issue(`${path}.extract`, '必须是对象'))
-      return undefined
-    }
-    if (isPlainObject(extract) && extract['kind'] === 'regex') {
-      if (typeof extract['source'] !== 'string' || extract['source'].length === 0) {
-        errors.push(issue(`${path}.extract.source`, '正则不能为空'))
-        return undefined
+    const file = { kind, path: spec['path'] } as const
+    if (extract === undefined) return file
+    if (isPlainObject(extract)) {
+      if (extract.kind === 'text') return { ...file, extract: { kind: 'text' } }
+      if (extract.kind === 'json' && (extract.pointer === undefined || typeof extract.pointer === 'string')) {
+        return { ...file, extract: { kind: 'json', ...(extract.pointer === undefined ? {} : { pointer: extract.pointer }) } }
+      }
+      if (extract.kind === 'regex' && validPattern(extract)) {
+        return { ...file, extract: { ...extract, kind: 'regex' } }
       }
     }
-    return {
-      kind: 'file',
-      path: spec['path'],
-      ...(isPlainObject(extract) ? { extract: extract as never } : {}),
-    }
+    errors.push(issue(`${path}.extract`, '提取器必须是 text、json 或合法的 regex'))
+    return undefined
   }
   if (kind === 'regex') {
-    if (typeof spec['source'] !== 'string' || spec['source'].length === 0) {
-      errors.push(issue(`${path}.source`, '正则不能为空'))
-      return undefined
-    }
-    try {
-      new RegExp(spec['source'], typeof spec['flags'] === 'string' ? spec['flags'] : undefined)
-    } catch (error) {
-      errors.push(issue(`${path}.source`, `正则非法：${error instanceof Error ? error.message : String(error)}`))
+    if (!validPattern(spec)) {
+      errors.push(issue(`${path}.source`, `正则非法、捕获组无效或索引键超过 ${MAX_REGEX_KEY_BYTES} 字节`))
       return undefined
     }
     const input = spec['input']
@@ -264,8 +260,8 @@ function normalizeDynamicSpec(spec: unknown, path: string, errors: ValidationIss
         input: { kind: 'literal', value: input['value'] },
       }
     }
-    if (isPlainObject(input)) {
-      const ref = normalizeDynamicSpec({ ...input, kind: 'ref' }, `${path}.input`, errors, depth + 1)
+    if (isPlainObject(input) && input['kind'] === 'ref') {
+      const ref = normalizeDynamicSpec(input, `${path}.input`, errors, depth + 1)
       if (ref?.kind !== 'ref') return undefined
       return {
         kind: 'regex',
@@ -290,8 +286,8 @@ function normalizeDynamicSpec(spec: unknown, path: string, errors: ValidationIss
     return {
       kind: 'code',
       source: spec['source'],
-      ...(typeof spec['timeoutMs'] === 'number' ? { timeoutMs: Math.max(1, Math.min(1000, spec['timeoutMs'])) } : {}),
-      ...(typeof spec['memoryMb'] === 'number' ? { memoryMb: Math.max(1, Math.min(64, spec['memoryMb'])) } : {}),
+      ...(typeof spec['timeoutMs'] === 'number' ? { timeoutMs: Math.max(1, Math.min(MAX_CODE_CPU_MS, spec['timeoutMs'])) } : {}),
+      ...(typeof spec['memoryMb'] === 'number' ? { memoryMb: Math.max(1, Math.min(MAX_CODE_MEMORY_MB, spec['memoryMb'])) } : {}),
     }
   }
   if (kind === 'task') {
@@ -462,14 +458,14 @@ export function normalizeWrite(input: WriteEntityInput, generatedId?: string): V
     if (group === undefined) errors.push(issue('group', '必须是去重、合法的实体 id 列表（允许空数组），且不能包含自己'))
   }
 
-  if (input.confidence !== undefined && (typeof input.confidence !== 'number' || input.confidence < 0 || input.confidence > 1)) {
+  if (input.confidence !== undefined && (!Number.isFinite(input.confidence) || input.confidence < 0 || input.confidence > 1)) {
     errors.push(issue('confidence', '必须在 0 到 1 之间'))
   }
   if (input.origin !== undefined && (typeof input.origin !== 'string' || input.origin.trim().length === 0)) {
     errors.push(issue('origin', '必须是非空字符串'))
   }
 
-  const requiredValues = requiredAttributes({ ...input, scope, ...(title !== undefined ? { title } : {}), ...(status !== undefined ? { status } : {}), ...(time !== undefined ? { time } : {}) } as WriteEntityInput, id)
+  const requiredValues = requiredAttributes({ ...input, scope, ...(title !== undefined ? { title } : {}), ...(status !== undefined ? { status } : {}), ...(time !== undefined ? { time } : {}), ...(group !== undefined ? { group } : {}) } as WriteEntityInput, id)
   const attributes: Attribute[] = requiredValues.map((item, index) => ({
     name: item.name,
     ordinal: index,
@@ -490,6 +486,7 @@ export function normalizeWrite(input: WriteEntityInput, generatedId?: string): V
       ? new Set(['id', 'scope', 'title', 'status', 'time'])
       : new Set(['id', 'scope', 'title', 'group'])
 
+  const optionalSeen = new Set<string>()
   for (const name of optionalNames.sort()) {
     const trimmed = name.trim()
     if (trimmed.length === 0 || trimmed.length > MAX_ATTRIBUTE_NAME) {
@@ -503,6 +500,11 @@ export function normalizeWrite(input: WriteEntityInput, generatedId?: string): V
       ))
       continue
     }
+    if (trimmed === '__proto__' || trimmed.includes('\0') || optionalSeen.has(trimmed)) {
+      errors.push(issue(`attrs.${name}`, '属性名非法或去掉首尾空白后重复'))
+      continue
+    }
+    optionalSeen.add(trimmed)
     if (trimmed.startsWith('$')) {
       errors.push(issue(`attrs.${name}`, '属性名不能以 $ 开头'))
       continue
@@ -526,7 +528,11 @@ export function normalizeWrite(input: WriteEntityInput, generatedId?: string): V
     nextOrdinal += 1
   }
 
-  if (kind === 'chain') validateProfileChain(input, scope, errors)
+  if (kind === 'chain') {
+    // 画像校验与最终持久化使用同一组规范化属性名，空白不能绕开角色/作用域检查。
+    const attrs = Object.fromEntries(Object.entries(optional).map(([name, value]) => [name.trim(), value]))
+    validateProfileChain({ ...input, attrs }, scope, errors)
+  }
   if (totalBytes > MAX_TOTAL_ATTRIBUTE_BYTES) errors.push(issue('attrs', `属性总量超过 ${MAX_TOTAL_ATTRIBUTE_BYTES} 字节`))
   if (kind === 'memory' && nonEmpty === 0) errors.push(issue('attrs', '记忆至少需要一个非空可选属性'))
 

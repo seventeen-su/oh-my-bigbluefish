@@ -61,6 +61,28 @@ afterEach(() => {
 })
 
 describe('createDisposer 分阶段收尾', () => {
+  it('同步注销路由，捕获排空后才停队列，等待路由结束后才关库', async () => {
+    let finishCapture!: () => void
+    let finishRoute!: () => void
+    const gate = new Promise<void>(resolve => { finishCapture = resolve })
+    const route = new Promise<void>(resolve => { finishRoute = resolve })
+    const { options, events } = harness({
+      capture: { dispose: noop, drain: () => gate },
+      transferRoutes: { dispose: () => { events.push('unregister') }, drain: () => route },
+    })
+    const task = createDisposer(options)()
+    expect(events).toContain('unregister')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events).not.toContain('queue')
+    finishCapture()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events).toContain('queue')
+    expect(events).not.toContain('store')
+    finishRoute()
+    await task
+    expect(events).toContain('store')
+  })
+
   it('给定 drain 阶段挂起当收尾则 DB release 仍有独立预算并执行', async () => {
     const hanging = new Promise<void>(() => {})
     const { options, events } = harness({

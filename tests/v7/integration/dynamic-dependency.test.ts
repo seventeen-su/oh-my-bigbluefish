@@ -4,6 +4,7 @@ import { PostgresMaintenance } from '../../../packages/v7/src/adapters/postgres/
 import { DynamicService } from '../../../packages/v7/src/app/dynamic.js'
 import { UpdateService } from '../../../packages/v7/src/app/update.js'
 import { DEFAULT_MAX_DEPENDENCY_DEPTH } from '../../../packages/v7/src/domain/dependency.js'
+import { deriveSearchText } from '../../../packages/v7/src/domain/validation.js'
 import type { WriteEntityInput } from '../../../packages/v7/src/domain/entity.js'
 import { handleRefresh } from '../../../packages/v7/src/jobs/consolidate.js'
 import type { ConsolidationDeps } from '../../../packages/v7/src/jobs/consolidate.js'
@@ -442,5 +443,86 @@ describe('引用依赖失效（写事务 + 事件驱动刷新）', () => {
     expect(recoveredMirror?.kind === 'dynamic' ? recoveredMirror.cachedValue : undefined).toBe('新标题')
     expect(await marksOf(db, source.entity.id)).toEqual([])
     await db.close()
+  })
+})
+
+
+describe('动态缓存的并发提交边界', () => {
+  it('动态缓存改变正文但不推进用户版本，旧向量仍失效且不能回填', async () => {
+    const db = store()
+    try {
+      const { entity } = await write(db, { kind: 'memory', category: 'fact', scope: { kind: 'global' },
+        attrs: { title: '刷新向量', note: { $dynamic: { kind: 'template', template: 'new-content' } } } })
+      const save = () => db.upsertEmbedding(entity.id, 'test', 512, Array(512).fill(1), entity.revision, deriveSearchText(entity.attributes))
+      const count = async () => (await db.db.query('select 1 from omb.embedding where entity_id = $1', [entity.id])).rowCount
+      await save()
+      expect(await count()).toBe(1)
+      const fresh = await dynamicService(db).refreshById(entity.id)
+      expect(fresh?.revision).toBe(entity.revision)
+      expect(await count()).toBe(0)
+      await save()
+      expect(await count()).toBe(0)
+    } finally { await db.close() }
+  })
+
+  it('动态原文变化但分词相同也要失效，重复刷新同值则保留向量', async () => {
+    const db = store()
+    try {
+      const { entity } = await write(db, { kind: 'memory', category: 'fact', scope: { kind: 'global' },
+        attrs: { title: '等分词', note: { $dynamic: { kind: 'template', template: 'same' } } } })
+      const id = entity.id
+      const ordinal = entity.attributes.find(attribute => attribute.name === 'note')!.ordinal
+      const refresh = (text: string) => db.setAttributeCache(id, 'note', ordinal, text, new Date().toISOString())
+      const snapshot = async () => (await db.db.query(
+        `select search_text, exists(select 1 from omb.embedding where entity_id = $1) as embedded
+           from omb.entity_view where entity_id = $1`, [id],
+      )).rows[0]
+      await refresh('same!')
+      await db.upsertEmbedding(id, 'test', 512, Array(512).fill(1))
+      await refresh('same!')
+      const prior = await snapshot()
+      if (prior === undefined) throw new Error('缺少动态缓存投影')
+      expect(prior.embedded).toBe(true)
+      await refresh('same?')
+      expect(await snapshot()).toEqual({ search_text: prior.search_text, embedded: false })
+    } finally { await db.close() }
+  })
+
+  it('求值时上游再次修改，不消费较新的失效标记，下一轮刷新得到最新值', async () => {
+    const db = store()
+    try {
+      const base = { kind: 'memory', category: 'fact', scope: { kind: 'global' } } as const
+      const target = await write(db, { ...base, attrs: { title: '初始' } })
+      const source = await write(db, { ...base, attrs: { title: '引用', mirror: refSpec(target.entity.id) } })
+      const rename = (title: string) => applyPatch(db, { ...base, id: target.entity.id, attrs: { title } })
+      await rename('第一次')
+      const slow = dynamicService(db, { resolve: async () => {
+        await rename('第二次')
+        return '第一次'
+      } })
+      const observed = await slow.refreshById(source.entity.id)
+      expect(observed?.attributes.find(a => a.name === 'mirror')?.value).toMatchObject({ stale: true })
+      expect(await db.dependencyMarks(source.entity.id)).toHaveLength(1)
+      const latest = await dynamicService(db).refreshById(source.entity.id)
+      expect(latest?.attributes.find(a => a.name === 'mirror')?.value).toMatchObject({ cachedValue: '第二次' })
+      expect(await db.dependencyMarks(source.entity.id)).toHaveLength(0)
+    } finally { await db.close() }
+  })
+
+  it('求值时用户替换同名表达式，迟到结果和旧版向量均不写入', async () => {
+    const db = store()
+    try {
+      const input = (template: string) => ({ kind: 'memory', category: 'fact', scope: { kind: 'global' },
+        attrs: { title: '修改表达式', note: { $dynamic: { kind: 'template', template } } } } as const)
+      const { entity } = await write(db, input('旧值'))
+      const slow = dynamicService(db, { resolve: async () => {
+        await applyPatch(db, { id: entity.id, ...input('新值') })
+        return '旧值'
+      } })
+      const observed = await slow.refreshById(entity.id)
+      expect(observed?.attributes.find(a => a.name === 'note')?.value).not.toHaveProperty('cachedValue')
+      await db.upsertEmbedding(entity.id, 'test', 512, Array(512).fill(1), entity.revision)
+      expect((await db.db.query('select 1 from omb.embedding where entity_id = $1', [entity.id])).rowCount).toBe(0)
+    } finally { await db.close() }
   })
 })

@@ -1,5 +1,11 @@
 import { isJsonValue, isPlainObject, type JsonValue } from './json.js'
 
+/** 写入校验与执行器共用硬上限；旧库中的配置也只能收紧预算。 */
+export const MAX_CODE_CPU_MS = 100
+export const MAX_CODE_MEMORY_MB = 16
+export const MAX_CODE_BYTES = 32 * 1024
+export const MAX_ATTRIBUTE_BYTES = 256 * 1024
+
 /**
  * 动态属性值的 spec 形状（ARCHITECTURE-PLAN §3.2、SPEC §7）。
  *

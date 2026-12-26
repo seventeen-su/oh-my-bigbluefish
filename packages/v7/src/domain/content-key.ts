@@ -60,7 +60,13 @@ export function contentFingerprint(input: NormalizedWrite): string | undefined {
     `kind:${input.kind}`,
     `scope:${input.scope.kind}:${scopeKey(input.scope)}`,
   ]
-  for (const attribute of input.attributes) {
+  // 改名保留原 ordinal；按写入规范恢复必填在前、可选名排序，不能让改名历史影响去重。
+  const ordered = [...input.attributes].sort((a, b) => {
+    if (a.required !== b.required) return a.required ? -1 : 1
+    if (a.required || a.name === b.name) return a.ordinal - b.ordinal
+    return a.name < b.name ? -1 : 1
+  })
+  for (const attribute of ordered) {
     if (attribute.name === 'id' || attribute.name === 'scope' || attribute.name === 'group') continue
     if (VOLATILE_ATTRIBUTES.has(attribute.name)) continue
     parts.push(`${attribute.name}=${attributeCanonical(attribute)}`)

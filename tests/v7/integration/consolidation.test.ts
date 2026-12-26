@@ -13,9 +13,12 @@ import type { WriteOptions } from '../../../packages/v7/src/ports/store.js'
 import {
   handleAttrAlias,
   handleCluePromote,
+  handleCluePromoteFor,
   handleConflict,
   handleDedupe,
+  handleDedupeFor,
   handleExtract,
+  handleExtractArtifact,
   handleForget,
   handleLinkSuggest,
   handleReferenceRot,
@@ -134,6 +137,50 @@ describe('background consolidation', () => {
     )
     expect(rows.rows[0]?.count).toBe('1')
     expect(rows.rows[0]?.title).toContain('目标 B')
+    await db.close()
+  })
+
+  it('同一项目的两个首次任务事件均预查为空时，锁内重查收敛到一个状态机', async () => {
+    const { db, deps: context } = await deps()
+    try {
+      const ids = ['art_race_a', 'art_race_b']
+      for (const id of ids) await db.recordArtifact({
+        id, kind: 'team/task', metadata: { projectKey: PROJECT },
+        content: JSON.stringify({ task: { id: 'race-1', subject: id, status: 'in_progress' } }),
+      })
+      const lookup = db.findByAttribute.bind(db)
+      let initial = 2
+      db.findByAttribute = async (...args) => args[0] === 'taskId' && initial-- > 0 ? undefined : lookup(...args)
+      const results = await Promise.all(ids.map(id => handleExtractArtifact(context, id)))
+      expect(results.map(result => result.written)).toEqual([1, 1])
+      const rows = await db.db.query(
+        `select e.revision::int as revision from omb.entity e join omb.entity_view v on v.entity_id = e.id
+          where e.kind = 'state' and v.attrs->>'taskId' = 'race-1'`,
+      )
+      expect(rows.rows).toEqual([{ revision: 2 }])
+      expect(await db.listArtifacts(10)).toHaveLength(0)
+    } finally { await db.close() }
+  })
+
+  it('相同 taskId 按项目隔离，已提交但未标记 processed 的事件重放不新增历史', async () => {
+    const { db, deps: context } = await deps()
+    const projects = [PROJECT, join(PROJECT, 'sibling')]
+    for (const [index, projectKey] of projects.entries()) {
+      const id = `art_task_${index}`
+      await db.recordArtifact({
+        id, kind: 'team/task', metadata: { projectKey },
+        content: JSON.stringify({ task: { id: 'task-1', subject: `子任务 ${index}`, status: 'in_progress' } }),
+      })
+      expect((await handleExtract(context)).written).toBe(1)
+      await db.db.query('update omb.artifact set processed_at = null where id = $1', [id])
+      await handleExtract(context)
+    }
+    const rows = await db.db.query<{ project_key: string; revision: string }>(
+      `select v.project_key, e.revision::text from omb.entity e join omb.entity_view v on v.entity_id = e.id
+       where e.kind = 'state' and v.attrs->>'taskId' = 'task-1'`,
+    )
+    expect(rows.rows.map(row => row.project_key).sort()).toEqual(projects.sort())
+    expect(rows.rows.map(row => row.revision)).toEqual(['1', '1'])
     await db.close()
   })
 
@@ -274,6 +321,18 @@ describe('background consolidation', () => {
     await db.close()
   })
 
+  it('相似记忆遇到置顶近邻、不同项目或分类时不合并', async () => {
+    const { db, deps: context } = await deps()
+    const scope = { kind: 'project', projectKey: PROJECT } as const
+    const attrs = { title: 'Postgres 配置', body: '连接串与迁移说明' }
+    const base = await write(db, { kind: 'memory', category: 'fact', scope, attrs })
+    await write(db, { kind: 'memory', category: 'fact', scope, pinned: true, attrs: { ...attrs, body: `${attrs.body}。` } })
+    await write(db, { kind: 'memory', category: 'clue', scope, attrs })
+    await write(db, { kind: 'memory', category: 'fact', scope: { kind: 'global' }, attrs })
+    expect(await handleDedupeFor(context, base.entity.id)).toEqual({ merged: 0 })
+    await db.close()
+  })
+
   it('冲突检测写双向 possible_conflict，且手工取消后不再标记', async () => {
     const { db, deps: context } = await deps()
     const a = await write(db, {
@@ -325,6 +384,23 @@ describe('background consolidation', () => {
       [single.entity.id],
     )
     expect(Number(verification.rows[0]?.count)).toBe(1)
+    await db.close()
+  })
+
+  it('已核实但动态属性引用缺失的线索，定向和周期入口都拒绝晋升', async () => {
+    const { db, deps: context } = await deps()
+    const target = await write(db, {
+      kind: 'memory', category: 'fact', scope: { kind: 'global' }, attrs: { title: '不含引用字段' },
+    })
+    const clue = await write(db, {
+      kind: 'memory', category: 'clue', scope: { kind: 'global' },
+      attrs: { title: '坏引用', mirror: { $dynamic: { kind: 'ref', entityId: target.entity.id, attr: 'missing' } } },
+    }, { evidence: [{
+      sourceType: 'verification', sourceId: 'verify-mirror', verificationStatus: 'verified', observedAt: context.clock.iso(),
+    }] })
+    expect(await handleCluePromoteFor(context, clue.entity.id)).toEqual({ promoted: 0 })
+    expect(await handleCluePromote(context)).toEqual({ promoted: 0 })
+    expect(attributeValue((await db.get(clue.entity.id))!, 'category')).toBe('clue')
     await db.close()
   })
 
@@ -432,7 +508,7 @@ describe('background consolidation', () => {
       await db.recordRecall(ids.map((entityId, index) => ({
         traceId: trace, sessionId: 'session-co', entityId, channel: 'fulltext', rank: index + 1, injected: true,
       })))
-      for (const id of ids) await db.markAdopted(trace, id, 'text')
+      await db.recordAdoptionReceipt({ traceId: trace, sessionId: 'session-co', kind: 't1', injected: true, keptIds: ids })
     }
     const first = await handleLinkSuggest(context)
     expect(first.linked).toBeGreaterThan(0)
@@ -463,7 +539,7 @@ describe('background consolidation', () => {
       await db.recordRecall(recalled.map((entityId, index) => ({
         traceId: trace, sessionId: 'session-chain-co', entityId, channel: 'fulltext', rank: index + 1, injected: true,
       })))
-      for (const id of recalled) await db.markAdopted(trace, id, 'text')
+      await db.recordAdoptionReceipt({ traceId: trace, sessionId: 'session-chain-co', kind: 't2', injected: true, keptIds: recalled })
     }
 
     const result = await handleLinkSuggest(context)
@@ -512,11 +588,33 @@ describe('background consolidation', () => {
       kind: 'memory', category: 'fact', scope: { kind: 'global' },
       attrs: { title: '可回滚归并', topic: 'alpha', topics: 'beta' },
     })
-    await context.queries.renameAttribute('topic', 'topics')
+    const candidate = await write(db, {
+      kind: 'memory', category: 'fact', scope: { kind: 'global' },
+      attrs: { title: '单独改名', topic: 'gamma' },
+    })
+    const key = async () => (await db.db.query<{ content_key: string }>(
+      'select content_key from omb.entity where id = $1', [candidate.entity.id],
+    )).rows[0]?.content_key
+    const originalKey = await key()
+    await db.db.query("update omb.attr_registry set aliases = array['topic'] where name = 'topics'")
+    expect(await context.queries.renameAttribute('topic', 'topics')).toEqual([candidate.entity.id])
+    expect(await key()).not.toEqual(originalKey)
+    const skipped = await db.get(entity.entity.id)
+    expect(skipped?.revision).toBe(entity.entity.revision)
+    expect(attributeValue(skipped!, 'topic')).toBe('alpha')
+    expect(attributeValue(skipped!, 'topics')).toBe('beta')
+    const renamed = await db.get(candidate.entity.id)
+    expect(attributeValue(renamed!, 'topics')).toBe('gamma')
+    expect(attributeValue(renamed!, 'topic')).toBeUndefined()
     const audit = await db.db.query<{ id: string }>(
       "select id::text from omb.audit_log where action = 'attr-alias' order by id desc limit 1",
     )
     await db.rollback(Number(audit.rows[0]?.id), 'test')
+    const restored = await db.get(candidate.entity.id)
+    expect(await key()).toEqual(originalKey)
+    expect((await db.db.query("select aliases from omb.attr_registry where name = 'topics'")).rows).toEqual([{ aliases: ['topic'] }])
+    expect(attributeValue(restored!, 'topic')).toBe('gamma')
+    expect(attributeValue(restored!, 'topics')).toBeUndefined()
     const loaded = await db.get(entity.entity.id)
     expect(attributeValue(loaded!, 'topic')).toBe('alpha')
     expect(attributeValue(loaded!, 'topics')).toBe('beta')

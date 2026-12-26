@@ -48,10 +48,10 @@ export function assertUrlAllowed(spec: UrlSpec, policy: UrlFetchPolicy | undefin
   try {
     url = new URL(spec.url)
   } catch {
-    throw fail(invalid(`url 不是合法 URL：${spec.url}`))
+    throw fail(invalid(`url 不是合法 URL`))
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw fail(invalid(`url 只允许 http(s)：${spec.url}`))
+    throw fail(invalid(`url 只允许 http(s)`))
   }
   if (url.username !== '' || url.password !== '') {
     throw fail(invalid('url 不能携带账号或密码（凭据不应写入属性）'))

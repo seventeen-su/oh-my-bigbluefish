@@ -130,13 +130,18 @@ describe('QuickJsSandbox 限额与隔离', () => {
 
   it('给定超内存代码则按显式内存上限终止', async () => {
     await expectOmbError(
-      sandbox.run('const list = []; for (let i = 0; i < 100000; i += 1) list.push(new Array(100).fill(i))', input(), {
+      sandbox.run('new ArrayBuffer(2 * 1024 * 1024)', input(), {
         memoryMb: 1,
         timeoutMs: 1_000,
       }),
       'sandbox-error',
       /1MB 内存上限/,
     )
+  })
+
+  it('旧配置不能放宽 CPU 与内存硬上限', async () => {
+    await expectOmbError(sandbox.run('while (true) {}', input(), { timeoutMs: 1000 }), 'sandbox-timeout', /100ms/)
+    await expectOmbError(sandbox.run('new ArrayBuffer(17 * 1024 * 1024)', input(), { memoryMb: 64 }), 'sandbox-error', /16MB/)
   })
 
   it('给定非对象输入则报 invalid-input', async () => {

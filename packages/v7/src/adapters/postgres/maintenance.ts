@@ -9,12 +9,21 @@ import type {
   EntityEvidence,
   Forgettable,
   MaintenanceQueries,
+  MergeTarget,
   RecentEntity,
+  RecentFilter,
 } from '../../ports/maintenance.js'
 import type { DependencyStaleTarget } from '../../ports/dependency.js'
 import { iso, PostgresDb } from './db.js'
 import { readDependencyTargets } from './dependency.js'
 import { AttributeWriter } from './writer.js'
+
+/** 自动归并不能改写结构、来源、画像绑定以及后台用作身份的字段。 */
+const PROTECTED_ATTRIBUTES = [
+  'id', 'category', 'scope', 'title', 'status', 'time', 'group', 'body', 'summary', 'tags', 'tag',
+  'chainRole', 'profileOwner', 'profileKey', 'statusRule', 'autoGroupKey', 'goalId', 'taskId',
+  'source', 'artifactId', 'evidence', 'promotedFrom', 'promotedAt', 'userConfirmed', 'assertedBy', 'verified',
+]
 
 interface RecentRow {
   entity_id: string
@@ -34,23 +43,31 @@ interface RecentRow {
 }
 
 export class PostgresMaintenance implements MaintenanceQueries {
-  /** 属性改名的唯一写者；维护查询本身只读。 */
+  /** 维护写操作只委托给统一写者。 */
   private readonly writer: AttributeWriter
 
   constructor(private readonly db: PostgresDb) {
     this.writer = new AttributeWriter(db)
   }
 
+  mergeMemories(canonical: MergeTarget, duplicate: MergeTarget): Promise<boolean> {
+    return this.writer.mergeMemories(canonical, duplicate)
+  }
+
   async staleDynamic(limit: number): Promise<string[]> {
     const rows = await this.db.query<{ entity_id: string }>(
-      `select distinct a.entity_id
+      `select a.entity_id
        from omb.attribute a
        join omb.available_entity_view v on v.entity_id = a.entity_id
-       where a.value_kind = 'dynamic' and v.archived_at is null and v.lifecycle = 'active'
+       where a.value_kind = 'dynamic' and v.archived_at is null and v.is_current and v.lifecycle = 'active'
          and a.expr->>'kind' is distinct from 'migrated'
          and (a.cached_at is null
               or a.last_error is not null
+              or exists (select 1 from omb.dynamic_stale s where s.entity_id = a.entity_id
+                           and s.attr_name = a.name and s.ordinal = a.ordinal)
               or a.cached_at + (coalesce(a.stale_after_ms, 300000) * interval '1 millisecond') <= now())
+       group by a.entity_id
+       order by min(coalesce(a.cached_at, '-infinity'::timestamptz)), a.entity_id
        limit $1`,
       [Math.max(1, Math.min(200, limit))],
     )
@@ -62,29 +79,33 @@ export class PostgresMaintenance implements MaintenanceQueries {
     return readDependencyTargets(this.db, rootEntityId, limit)
   }
 
-  async missingEmbeddings(limit: number): Promise<string[]> {
+  async missingEmbeddings(limit: number, model?: string): Promise<string[]> {
     const rows = await this.db.query<{ entity_id: string }>(
       `select v.entity_id
        from omb.available_entity_view v
        left join omb.embedding e on e.entity_id = v.entity_id
-       where v.archived_at is null and v.is_current and v.lifecycle = 'active' and e.entity_id is null
+       where v.archived_at is null and v.is_current and v.lifecycle = 'active'
+         and (e.entity_id is null or ($2::text is not null and e.model <> $2))
        order by v.updated_at desc
        limit $1`,
-      [Math.max(1, Math.min(200, limit))],
+      [Math.max(1, Math.min(200, limit)), model ?? null],
     )
     return rows.rows.map(row => row.entity_id)
   }
 
-  async recent(limit: number): Promise<RecentEntity[]> {
+  async recent(limit: number, filter: RecentFilter = {}): Promise<RecentEntity[]> {
     const rows = await this.db.query<RecentRow>(
       `select v.entity_id, v.kind, v.category, v.status, v.title, v.snippet, v.attrs,
               e.origin, e.confidence, e.pinned, e.salience, e.adoption_count, e.access_count, v.updated_at
        from omb.available_entity_view v
        join omb.entity e on e.id = v.entity_id
        where v.archived_at is null and v.is_current and v.lifecycle = 'active'
-       order by v.updated_at desc
+         and ($2::text is null or v.kind = $2)
+         and ($3::text is null or v.category = $3)
+         and (not $4::boolean or not e.pinned)
+       order by v.updated_at desc, v.entity_id
        limit $1`,
-      [Math.max(1, Math.min(200, limit))],
+      [Math.max(1, Math.min(200, limit)), filter.kind ?? null, filter.category ?? null, filter.excludePinned === true],
     )
     return rows.rows.map(row => ({
       id: row.entity_id,
@@ -106,18 +127,17 @@ export class PostgresMaintenance implements MaintenanceQueries {
 
   async coRecallPairs(limit: number): Promise<CoRecallPair[]> {
     const rows = await this.db.query<{ a: string; b: string; count: string }>(
-      // RET-14：recall_event 每个 (entity, channel) 一行，直接 join 会把同一 trace 的
-      // 通道组合放大成 N×M 对（3 通道 × 3 通道 = 9），把“共同召回 2 次”虚报成 18 次。
-      // 先按 distinct (trace_id, entity_id) 收敛成“这一次召回看到了哪些实体”，再按 pair 计数：
-      // count = 两个实体被同一次召回、且都产生采用证据的 trace 数。
-      `with adopted as (
-         select distinct trace_id, entity_id
-           from omb.recall_event
-          where adopted_at is not null
+      // 只看真正一起展示的检索结果。逐实体回执的主键已按 (trace_id, entity_id) 去重；
+      // 隔离项、T0 常驻共现、单纯通道审计都不构成共同召回，更不代表已被采用。
+      `with shown as (
+         select h.trace_id, h.entity_id
+           from omb.adoption_receipt_hit h
+           join omb.adoption_receipt r on r.trace_id = h.trace_id
+          where r.injected and r.kind in ('t1', 't2') and h.disposition = 'kept'
        )
        select a.entity_id as a, b.entity_id as b, count(*)::text as count
-       from adopted a
-       join adopted b
+       from shown a
+       join shown b
          on a.trace_id = b.trace_id and a.entity_id < b.entity_id
        join omb.available_entity_view av on av.entity_id = a.entity_id
          and av.archived_at is null and av.is_current and av.lifecycle = 'active'
@@ -126,7 +146,7 @@ export class PostgresMaintenance implements MaintenanceQueries {
        where av.kind in ('memory', 'state', 'state_version')
          and bv.kind in ('memory', 'state', 'state_version')
        group by a.entity_id, b.entity_id
-       order by count(*) desc
+       order by count(*) desc, a.entity_id, b.entity_id
        limit $1`,
       [Math.max(1, Math.min(200, limit))],
     )
@@ -228,16 +248,21 @@ export class PostgresMaintenance implements MaintenanceQueries {
       similarity: number
       usage: number
     }>(
-      `select a.name, b.name as alias, similarity(a.name, b.name) as similarity,
-              greatest(a.usage_count, b.usage_count) as usage
-       from omb.attr_registry a
-       join omb.attr_registry b on a.name < b.name
+      `with active as (
+         select a.name, count(distinct a.entity_id)::int as usage_count
+           from omb.attribute a join omb.available_entity_view v on v.entity_id = a.entity_id
+          where not a.is_required and v.archived_at is null and v.is_current and v.lifecycle = 'active'
+            and a.name <> all($2::text[]) and octet_length(a.name) = length(a.name)
+          group by a.name
+       )
+       select case when a.usage_count > b.usage_count then a.name else b.name end as name,
+              case when a.usage_count > b.usage_count then b.name else a.name end as alias,
+              similarity(a.name, b.name) as similarity, greatest(a.usage_count, b.usage_count) as usage
+       from active a join active b on a.name < b.name
        where similarity(a.name, b.name) >= 0.5
-         and a.name not in ('id','category','scope','title','status','time','group')
-         and b.name not in ('id','category','scope','title','status','time','group')
-       order by similarity desc, usage desc
+       order by similarity desc, usage desc, a.name, b.name
        limit $1`,
-      [Math.max(1, Math.min(100, limit))],
+      [Math.max(1, Math.min(100, limit)), PROTECTED_ATTRIBUTES],
     )
     return rows.rows.map(row => ({
       name: row.name,
@@ -267,17 +292,27 @@ export class PostgresMaintenance implements MaintenanceQueries {
       source_entity_id: string
       source_attr_name: string
       source_ordinal: number
+      revision: string
+      cached_at: Date | string | null
+      mark_token: string | null
       target_entity_id: string
       target_attr_name: string
       kind: string
     }>(
       // check:ignore-next-line sec-sql-concat -- extra 是内部常量片段（''/target/source 三种），不是外部输入
       `select r.source_entity_id, r.source_attr_name, r.source_ordinal,
-              r.target_entity_id, r.target_attr_name, r.kind
+              r.target_entity_id, r.target_attr_name, r.kind, e.revision, src.cached_at, mark.xmin::text as mark_token
        from omb.reference r
        join omb.available_entity_view source on source.entity_id = r.source_entity_id
+       join omb.entity e on e.id = source.entity_id
        join omb.available_entity_view target on target.entity_id = r.target_entity_id
-       where r.target_attr_name <> '' and not exists (
+       join omb.attribute src on src.entity_id = r.source_entity_id
+         and src.name = r.source_attr_name and src.ordinal = r.source_ordinal
+       left join omb.dynamic_stale mark on mark.entity_id = src.entity_id
+         and mark.attr_name = src.name and mark.ordinal = src.ordinal
+       where source.archived_at is null and source.is_current and source.lifecycle = 'active'
+         and src.value_kind = 'dynamic' and src.expr->>'kind' is distinct from 'migrated'
+         and r.target_attr_name <> '' and not exists (
                select 1 from omb.attribute a
                where a.entity_id = r.target_entity_id and a.name = r.target_attr_name
              ) ${extra}
@@ -285,6 +320,11 @@ export class PostgresMaintenance implements MaintenanceQueries {
       params,
     )
     return rows.rows.map(row => ({
+      guard: {
+        revision: Number(row.revision),
+        ...(row.cached_at === null ? {} : { cachedAt: iso(row.cached_at) as string }),
+        ...(row.mark_token === null ? {} : { markToken: row.mark_token }),
+      },
       sourceId: row.source_entity_id,
       sourceAttr: row.source_attr_name,
       sourceOrdinal: row.source_ordinal,
@@ -324,10 +364,12 @@ export class PostgresMaintenance implements MaintenanceQueries {
               ev.confidence, ev.verification_status, ev.subject_key, ev.detail, ev.created_at
        from omb.evidence ev
        join omb.available_entity_view v on v.entity_id = ev.entity_id
-       where ev.entity_id = $1
-       order by ev.observed_at asc, ev.id asc
+       where ev.entity_id = $1 and ev.content_hash = $2
+       order by (ev.source_type = 'verification' and ev.verification_status = 'refuted') desc,
+                (ev.source_type = 'verification' or ev.source_type = 'user' and ev.confidence >= 0.8) desc,
+                ev.observed_at desc, ev.id desc
        limit 200`,
-      [entityId],
+      [entityId, entity.rows[0]?.content_key ?? null],
     )
     const evidence: EvidenceRecord[] = []
     for (const row of records.rows) {
@@ -364,8 +406,7 @@ export class PostgresMaintenance implements MaintenanceQueries {
   async renameAttribute(from: string, to: string): Promise<string[]> {
     if (from === to || from.trim().length === 0 || to.trim().length === 0) return []
     // 必填属性改名会直接破坏 entity_view 的列语义；即使相似度命中也不允许。
-    const required = new Set(['id', 'category', 'scope', 'title', 'status', 'time', 'group'])
-    if (required.has(from) || required.has(to)) return []
+    if (PROTECTED_ATTRIBUTES.includes(from) || PROTECTED_ATTRIBUTES.includes(to)) return []
     const outcome = await this.writer.execute(
       { type: 'RenameAttribute', from, to, reason: 'attr-alias', auditAction: 'attr-alias' },
       systemCommandMeta('job:attr-alias', 'job:attr-alias'),

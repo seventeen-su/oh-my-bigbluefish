@@ -389,7 +389,14 @@ describe('outbox PostgreSQL 适配器', () => {
     expect(reclaimed).toHaveLength(1)
     expect(reclaimed[0]?.attempts).toBe(0)
     const id = reclaimed[0]?.id ?? 0
-    expect(await store.complete(id, 0)).toBe(true)
+    const oldToken = first[0]?.leaseToken
+    if (oldToken === undefined) throw new Error('缺少租约栅栏')
+    expect(await store.nextDueAt()).toBe(reclaimed[0]?.availableAt)
+    expect(await store.complete(id, 0, oldToken)).toBe(false)
+    expect(await store.release(id, 0, oldToken)).toBe(false)
+    expect(await store.fail({ id, expectedAttempts: 0, leaseToken: oldToken, error: 'late' })).toBe(false)
+    expect(await store.complete(id, 0, reclaimed[0]?.leaseToken)).toBe(true)
+    expect(await store.nextDueAt()).toBeUndefined()
   })
 
   it('给定 attempts 已变化当旧 worker 用旧 attempts complete 则 CAS 失败', async () => {

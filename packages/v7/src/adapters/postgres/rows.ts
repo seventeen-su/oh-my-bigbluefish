@@ -252,7 +252,7 @@ export function buildViewValues(
     : null
   const title = typeof titleValue === 'string' && titleValue.trim().length > 0 ? titleValue.trim() : null
 
-  const attrs: Record<string, JsonValue> = {}
+  const attrs = Object.create(null) as Record<string, JsonValue>
   for (const attribute of attributes) {
     if (attribute.required) continue
     if (attribute.value.kind === 'static') {

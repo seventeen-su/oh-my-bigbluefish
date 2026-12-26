@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   findSimilar,
   similarCandidateQuery,
@@ -61,6 +61,16 @@ describe('写后相似建议（有界候选窗口，真实 PostgreSQL）', () =>
       await db.write(normalized(input), derived(input))
     }
   }
+
+  it('相似建议读失败时写入仍成功，并明确标明建议不可用', async () => {
+    const probe = memory('已提交的记忆', '独立建议查询')
+    const timeout = vi.spyOn(db.db, 'transactionWithin').mockRejectedValueOnce(new Error('statement timeout'))
+    try {
+      const result = await db.write(normalized(probe), derived(probe))
+      expect(result.suggestionsUnavailable).toBe(true)
+      expect(await db.get(result.entity.id)).toBeDefined()
+    } finally { timeout.mockRestore() }
+  })
 
   it('给定只有单字可选文本当构造相似查询则返回 undefined（不拼空 tsquery）', () => {
     const input = normalized(memory('雨', '雨'))

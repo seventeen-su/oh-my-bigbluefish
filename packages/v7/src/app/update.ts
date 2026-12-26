@@ -26,8 +26,7 @@ export interface UpdateServiceDeps {
   readonly clock?: Clock
   readonly logger?: Logger
   /**
-   * 队列重建前失效旧向量。schema 没有 stale 列（`omb.embedding` 只有 model/dims/embedding），
-   * 装配层注入「删除旧行」；不提供时只入队，旧行由重建任务原地覆盖。
+   * 仅供未在写事务内清理旧向量的适配器使用。PostgreSQL 在正文变更时同步失效。
    */
   readonly invalidateEmbedding?: (entityId: string) => Promise<void>
 }
@@ -59,7 +58,7 @@ export class UpdateService {
       const entity = await this.deps.store.get(patch.id, { includeArchived: false })
       if (entity === undefined) return err(notFound(`实体不存在或已归档：${patch.id}`))
       if (isArchived(entity)) return err({ code: 'archived', message: `实体已归档：${patch.id}` })
-      // 正文要在 patch 前取：patch 返回的实体是入参属性（动态缓存值已丢），不能当权威文本。
+      // 正文要在 patch 前取，与写后属性做比较。
       const bodyBefore = embeddingBody(entity.kind, entity.attributes)
       const normalized = normalizeWrite(preparePatchWrite(entity, patch))
       if (!normalized.ok) return err(validationError(normalized.errors))
@@ -102,6 +101,7 @@ export class UpdateService {
     if (embeddingBody(kind, fresh.attributes) === bodyBefore) return undefined
     return populateEmbedding(this.deps, entityId, embeddingText(fresh.attributes), {
       invalidate: this.deps.invalidateEmbedding,
+      expectedRevision: fresh.revision,
     })
   }
 }

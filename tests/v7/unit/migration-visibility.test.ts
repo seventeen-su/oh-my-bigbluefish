@@ -40,13 +40,14 @@ describe('迁移等待区可见性', () => {
       await store.expand([entityId], 2, { includeArchived: true })
       await store.chainIdsFor([entityId])
       const [link, chain, parents] = query.mock.calls.map(([sql]) => sql)
-      expect(link).toContain(`join ${view} seed`)
-      expect(link).toContain(`join ${view} next`)
-      expect(chain).toContain(`join ${view} seed`)
-      expect(chain).toContain(`join ${view} parent`)
-      expect(chain?.match(/join omb\.available_entity_view member/g)).toHaveLength(2)
-      expect(parents).toContain(`join ${view} seed`)
-      expect(parents).toContain(`join ${view} parent`)
+      for (const statement of [link, chain, parents]) {
+        expect(statement).toContain(`visible as not materialized (select * from ${view} v`)
+        expect(statement).toContain('join visible seed')
+      }
+      expect(link).toContain('join visible next')
+      expect(chain).toContain('join visible parent')
+      expect(chain?.match(/join visible member/g)).toHaveLength(2)
+      expect(parents).toContain('join visible parent')
     } finally {
       await store.close()
     }

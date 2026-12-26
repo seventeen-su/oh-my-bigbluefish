@@ -42,7 +42,7 @@ export class RememberService {
     // 内容复用没有新文本/新实体：原实体已有向量，不重复入队嵌入。
     const embedding: EmbeddingStatus = written.deduped !== undefined
       ? 'reused'
-      : await populateEmbedding(this.deps, normalized.value.id, derived.searchText)
+      : await populateEmbedding(this.deps, written.entity.id, derived.searchText, { expectedRevision: written.entity.revision })
     return ok({ ...written, embedding })
   }
 }

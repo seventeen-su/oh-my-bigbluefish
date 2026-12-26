@@ -29,7 +29,9 @@ import {
   replaceReferences,
   selectAttributes,
   upsertView,
+  upsertRegistry,
 } from './writer-tables.js'
+import { contentHashOf } from './writer-evidence.js'
 import { nowIso, revisionConflict, toJson } from './writer-support.js'
 
 /**
@@ -148,7 +150,13 @@ export async function rollbackAudit(
     )
     for (const link of endpoints.rows) affected.push(link.from_id, link.to_id)
   }
-  await lockTransferTargets(client, affected, 'update')
+  if (inverse.action === 'restore_attr_rows' && row.target_ids.length === 0 && Array.isArray(inverse.rows)) {
+    for (const raw of inverse.rows) {
+      if (isPlainObject(raw) && raw.name === inverse.from && typeof raw.entity_id === 'string') affected.push(raw.entity_id)
+    }
+  }
+  const targetIds = [...new Set(affected)]
+  await lockTransferTargets(client, targetIds, 'update')
   // 越权校验先于 CAS/写数据：跨项目回滚不允许尝试“先改再看结果”。
   await assertRollbackTenantAllowed(
     client,
@@ -158,7 +166,7 @@ export async function rollbackAudit(
       actor: row.actor,
       actorKind: row.actor_kind,
       source: row.source,
-      targetIds: row.target_ids,
+      targetIds,
       rolledBackAt: null,
     }),
     authorization?.tenant,
@@ -369,7 +377,7 @@ export async function rollbackAudit(
     await client.query(
       `update omb.entity
        set revision = $2, confidence = $3, pinned = $4, origin = $5,
-           archived_at = $6, archive_reason = $7, updated_at = now()
+           archived_at = $6, archive_reason = $7, content_key = $8, updated_at = now()
        where id = $1`,
       [
         entityId,
@@ -379,8 +387,10 @@ export async function rollbackAudit(
         origin,
         archivedAt,
         archiveReason,
+        contentHashOf(normalized),
       ],
     )
+    await client.query('delete from omb.embedding where entity_id = $1', [entityId])
     await upsertView(client, view)
     // 回滚属性也是一次内容修改：依赖方按入边标记 stale（无 outbox 事件时由读取兜底）。
     await invalidateDependencies(client, entityId, 'patch')
@@ -409,7 +419,6 @@ export async function rollbackAudit(
       list.push(record)
       grouped.set(entityId, list)
     }
-    if (row.target_ids.length === 0) await lockTransferTargets(client, [...entityIds], 'update')
     for (const entityId of entityIds) {
       await client.query('delete from omb.attribute where entity_id = $1 and name = any($2::text[])', [entityId, names])
       for (const record of grouped.get(entityId) ?? []) {
@@ -428,7 +437,7 @@ export async function rollbackAudit(
             asString(record['name']) ?? from,
             asNumber(record['ordinal']) ?? 0,
             asString(record['value_kind']) ?? 'static',
-            record['value'] === null ? null : JSON.stringify(record['value']),
+            record['value_kind'] === 'static' ? JSON.stringify(record['value']) : null,
             record['expr'] === null ? null : JSON.stringify(record['expr']),
             record['cached_value'] === null ? null : JSON.stringify(record['cached_value']),
             asString(record['cached_at']) ?? null,
@@ -446,13 +455,10 @@ export async function rollbackAudit(
       const current = currentResult.rows[0]
       if (current === undefined) continue
       const attributes = await selectAttributes(asAttributeQuery(client), entityId)
+      await upsertRegistry(client, attributes.filter(attribute => attribute.name === from))
       const restoredEntity = mapEntity(current, attributes)
       // 回滚也是一次修改：bump revision，后续审计的快照 CAS 才判断得出来。
       const restoredRevision = Number(current.revision) + 1
-      await client.query('update omb.entity set revision = $2, updated_at = now() where id = $1', [
-        entityId,
-        restoredRevision,
-      ])
       const normalized: NormalizedWrite = {
         id: entityId,
         kind: (current.kind === 'state_version' ? 'state' : current.kind) as 'memory' | 'state' | 'chain',
@@ -462,6 +468,10 @@ export async function rollbackAudit(
         pinned: current.pinned,
         attributes,
       }
+      await client.query('update omb.entity set revision = $2, content_key = $3, updated_at = now() where id = $1', [
+        entityId, restoredRevision, contentHashOf(normalized),
+      ])
+      await client.query('delete from omb.embedding where entity_id = $1', [entityId])
       const derived = {
         searchText: deriveSearchText(attributes),
         triggers: deriveTriggers(attributes),
@@ -483,6 +493,13 @@ export async function rollbackAudit(
       await invalidateDependencies(client, entityId, 'patch')
       applied.push(`restore_attr_rows:${entityId}`)
     }
+    if (inverse['addedAlias'] === true) {
+      await client.query(`update omb.attr_registry set aliases = array_remove(aliases, $1) where name = $2`, [from, to])
+    }
+    if (inverse['createdTarget'] === true) {
+      await client.query(`delete from omb.attr_registry where name = $1 and cardinality(aliases) = 0
+        and not exists (select 1 from omb.attribute where name = $1)`, [to])
+    }
   } else {
     throw new OmbFailure({ code: 'unsupported', message: `暂不支持回滚 inverse 动作：${String(action)}` })
   }
@@ -492,7 +509,7 @@ export async function rollbackAudit(
     actorKind: actorKindOf(actor),
     ...(authorization?.source === undefined ? {} : { source: authorization.source }),
     action: 'rollback',
-    targetIds: [...row.target_ids],
+    targetIds,
     before: toJson({ auditId }),
     after: toJson({ applied }),
     inverse: toJson({ action: 'rollback-of-rollback', auditId }),

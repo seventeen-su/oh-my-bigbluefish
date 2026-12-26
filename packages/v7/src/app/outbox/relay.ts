@@ -1,3 +1,4 @@
+import { WorkerWake } from './worker-wake.js'
 import type { Clock } from '../../ports/clock.js'
 import type { ReactionRegistry } from './registry.js'
 import { errorMessage } from './registry.js'
@@ -10,6 +11,8 @@ import type {
   OutboxWakeSource,
 } from './events.js'
 import type { ReactionContext, ReactionDispatch, UnknownTopicPolicy } from './reactions.js'
+
+const DB_RETRY_DELAY_MS = 1_000
 
 export interface OutboxTickSummary {
   readonly claimed: number
@@ -66,7 +69,7 @@ export interface OutboxRelayDeps {
  * OutboxRelay：事件驱动的 outbox 派发器。
  *
  * 主路径没有任何 setInterval/固定轮询：
- * - `start()` 后循环先 drain 一次，然后**等待** wake（NOTIFY 的 LISTEN 回调或显式 `wake()`）；
+ * - `start()` 后循环先 drain 一次，然后**等待** wake（NOTIFY、显式 `wake()` 或最早退避/租约到期）；
  * - `tick()` 是一次可观测的 claim+派发，可供测试/运维显式驱动；
  * - `reconcile()` 是安全网，只处理“旧 pending”，节奏由 supervisor/timer 决定，不在 relay 内轮询。
  *
@@ -86,9 +89,7 @@ export class OutboxRelay {
   private unsubscribe: (() => void) | undefined
   private loop: Promise<void> | undefined
   private tail: Promise<void> = Promise.resolve()
-  private readonly waiters = new Set<() => void>()
-  private readonly idleWaiters = new Set<() => void>()
-  private wakePending = false
+  private readonly waiter = new WorkerWake()
   private lastError: string | undefined
   private readonly totals = {
     claimed: 0,
@@ -116,7 +117,6 @@ export class OutboxRelay {
     if (this.started) return
     this.started = true
     this.stopping = false
-    this.wakePending = false
     if (this.deps.wake !== undefined) {
       try {
         this.unsubscribe = this.deps.wake.subscribe(() => this.wake())
@@ -135,7 +135,7 @@ export class OutboxRelay {
     this.stopping = true
     this.unsubscribe?.()
     this.unsubscribe = undefined
-    this.resolveWaiters()
+    this.waiter.stop()
     const loop = this.loop
     this.loop = undefined
     if (loop !== undefined) await loop
@@ -145,17 +145,13 @@ export class OutboxRelay {
 
   /** 叫醒事件循环；可重复、可早于 start 调用。 */
   wake(): void {
-    if (this.waiters.size > 0) this.resolveWaiters()
-    else this.wakePending = true
+    this.waiter.wake()
   }
 
   /** 当前是否已完全空闲（循环在等待下一次 wake）。测试与 teardown 用来对齐时序。 */
   whenIdle(): Promise<void> {
     if (!this.started || this.stopping) return Promise.resolve()
-    if (this.waiters.size > 0) return Promise.resolve()
-    return new Promise<void>(resolve => {
-      this.idleWaiters.add(resolve)
-    })
+    return this.waiter.whenIdle()
   }
 
   /**
@@ -216,38 +212,16 @@ export class OutboxRelay {
       try {
         const summary = await this.tick()
         if (this.stopping) break
-        // 本批领满就继续 drain；否则等 NOTIFY/显式 wake。
+        // 清空到期行后才查询下一次退避/租约到期点。
         if (summary.claimed > 0) continue
-        await this.waitForWake()
+        await this.waiter.waitForNext(this.deps.store, this.deps.clock)
       } catch (error) {
         this.lastError = errorMessage(error)
         this.deps.logger?.error('outbox relay 批处理失败', this.lastError)
         if (this.stopping) break
-        await this.waitForWake()
+        await this.waiter.wait(DB_RETRY_DELAY_MS)
       }
     }
-  }
-
-  private waitForWake(): Promise<void> {
-    if (this.wakePending) {
-      this.wakePending = false
-      return Promise.resolve()
-    }
-    const resumed = new Promise<void>(resolve => {
-      this.waiters.add(resolve)
-    })
-    for (const resolve of [...this.idleWaiters]) resolve()
-    this.idleWaiters.clear()
-    return resumed
-  }
-
-  private resolveWaiters(): void {
-    const waiters = [...this.waiters]
-    this.waiters.clear()
-    for (const resolve of waiters) resolve()
-    const idle = [...this.idleWaiters]
-    this.idleWaiters.clear()
-    for (const resolve of idle) resolve()
   }
 
   private async runBatch(): Promise<OutboxTickSummary> {
@@ -257,7 +231,7 @@ export class OutboxRelay {
     summary.claimed = events.length
     for (const event of events) {
       if (this.stopping) {
-        const released = await this.deps.store.release(event.id, event.attempts)
+        const released = await this.deps.store.release(event.id, event.attempts, event.leaseToken)
         if (released) summary.released += 1
         else summary.lost += 1
         continue
@@ -316,6 +290,7 @@ export class OutboxRelay {
     const applied = await this.deps.store.fail({
       id: event.id,
       expectedAttempts: event.attempts,
+      ...(event.leaseToken === undefined ? {} : { leaseToken: event.leaseToken }),
       error: reason,
       retryAt,
     })
@@ -332,7 +307,7 @@ export class OutboxRelay {
     summary: { delivered: number; skipped: number; lost: number },
     kind: 'delivered' | 'skipped',
   ): Promise<void> {
-    const applied = await this.deps.store.complete(event.id, event.attempts)
+    const applied = await this.deps.store.complete(event.id, event.attempts, event.leaseToken)
     if (!applied) {
       summary.lost += 1
       this.deps.logger?.warn('outbox complete CAS 失败，行已被其它 worker 接管', { id: event.id })
@@ -351,6 +326,7 @@ export class OutboxRelay {
     const applied = await this.deps.store.fail({
       id: event.id,
       expectedAttempts: event.attempts,
+      ...(event.leaseToken === undefined ? {} : { leaseToken: event.leaseToken }),
       error: reason,
       dead: true,
     })

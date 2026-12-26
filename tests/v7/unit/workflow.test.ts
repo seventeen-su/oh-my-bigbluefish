@@ -513,6 +513,23 @@ function probeDefinition(
 }
 
 describe('WorkflowRuntime 注册与 start 幂等', () => {
+  it('查询下一次到期时间时收到 wake 不会丢通知', async () => {
+    const clock = new FakeClock()
+    const store = new MemoryWorkflowStore(clock)
+    const runtime = runtimeOf(store, clock)
+    const next = vi.spyOn(store, 'nextDueAt').mockImplementationOnce(async () => {
+      runtime.wake()
+      return undefined
+    })
+    runtime.start()
+    try {
+      await runtime.whenIdle()
+      expect(next).toHaveBeenCalledTimes(2)
+    } finally {
+      await runtime.stop()
+    }
+  })
+
   it('给定空 steps 或重复 step 名当 register 则立即抛错', () => {
     const clock = new FakeClock()
     const runtime = runtimeOf(new MemoryWorkflowStore(clock), clock)
@@ -968,6 +985,21 @@ describe('TimerWorker 与 TimerStore', () => {
       { batchSize: 10, leaseMs: 5_000, retry: { maxAttempts: 2, baseDelayMs: 100, factor: 2, maxDelayMs: 1_000 } },
     )
   }
+
+  it('stop 在 nextDueAt 查询期间到达，不会在查询返回后永久挂起', async () => {
+    const clock = new FakeClock()
+    const store = new MemoryTimerStore(clock)
+    const worker = workerOf(store, clock, [{ topic: 'probe', run: async () => {} }])
+    let stopping: Promise<void> | undefined
+    vi.spyOn(store, 'nextDueAt').mockImplementationOnce(async () => {
+      stopping = worker.stop()
+      return undefined
+    })
+    worker.start()
+    await worker.whenIdle()
+    expect(stopping).toBeDefined()
+    await stopping
+  })
 
   it('给定 future timer 当 tick 则只派发已到期的 timer', async () => {
     const clock = new FakeClock()

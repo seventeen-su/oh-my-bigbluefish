@@ -101,6 +101,7 @@ export function formatWrite(result: Awaited<ReturnType<RememberService['remember
       ? '；同一调用重试，已返回首次写入结果'
       : ''
   const lines = [`已写入 ${written.entity.kind} ${written.entity.id}（revision ${written.entity.revision}，嵌入 ${written.embedding}${reused}）`]
+  if (written.suggestionsUnavailable) lines.push('相似建议暂不可用，写入已提交，无需重试。')
   if (written.similarAttributes.length > 0) {
     lines.push(`相似属性：${written.similarAttributes.slice(0, 8).map(item => `${item.name}(${item.usageCount})`).join('、')}`)
   }

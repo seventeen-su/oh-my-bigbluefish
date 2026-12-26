@@ -34,6 +34,18 @@ describe('思维链结构契约', () => {
     if (nested.ok) expect(nested.value.group).toEqual([OTHER_ID])
   })
 
+  it('成员去重后的属性真源与成员表输入一致；空白不能绕过画像作用域', () => {
+    const result = normalizeWrite(chain({ group: [OTHER_ID, OTHER_ID] }))
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.value.group).toEqual([OTHER_ID])
+      expect(result.value.attributes.find(attr => attr.name === 'group')?.value).toEqual({ kind: 'static', value: [OTHER_ID] })
+    }
+    expect(normalizeWrite(chain({ attrs: { ' chainRole ': 'profile', ' profileOwner ': 'workspace', ' profileKey ': 'w' } })).ok).toBe(false)
+    expect(normalizeWrite(chain({ attrs: { key: 'first', ' key ': 'second' } })).ok).toBe(false)
+    expect(normalizeWrite(chain({ confidence: Number.NaN })).ok).toBe(false)
+  })
+
   it('拒绝直接自包含，但不在 domain 层拒绝多节点环', () => {
     const self = normalizeWrite(chain({ group: [CHAIN_ID] }))
     expect(self.ok).toBe(false)

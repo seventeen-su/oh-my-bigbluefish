@@ -43,6 +43,8 @@ export interface TriggerSearchSpec extends SearchBase {
 }
 
 export interface VectorSearchSpec extends SearchBase {
+  /** 同维度不同模型的向量不可比较。 */
+  readonly model?: string
   readonly embedding: readonly number[]
 }
 

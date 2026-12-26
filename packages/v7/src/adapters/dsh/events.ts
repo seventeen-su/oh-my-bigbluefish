@@ -16,6 +16,7 @@ export interface EventCaptureHandle {
   readonly captured: number
   readonly errors: number
   dispose(): void
+  drain(): Promise<void>
 }
 
 function sessionIdOf(session: unknown): string | undefined {
@@ -26,6 +27,31 @@ function sessionIdOf(session: unknown): string | undefined {
 
 function eventId(sessionId: string, seq: number): string {
   return `art_${createHash('sha256').update(`${sessionId}:${seq}`).digest('hex').slice(0, 32)}`
+}
+
+/** 先缩减超长事件的可抽取字段，再序列化；截断 JSON 本身会使整条事件无法消费。 */
+function compactContent(data: unknown, raw: string): string {
+  const input = asRecord(data) ?? {}
+  const goal = asRecord(input['goal']) ?? input
+  const task = asRecord(input['task']) ?? input
+  const report = input['lastAssistantMessage'] ?? input['result'] ?? input['content']
+  const body = typeof report === 'string' ? report : JSON.stringify(report)
+  // 不截断项目键和收敛键：截出同一前缀可能把两个任务错误合并。
+  const identity = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
+  for (let limit = MAX_CONTENT; limit >= 128; limit /= 2) {
+    const clip = (value: unknown): string | undefined => typeof value === 'string'
+      ? value.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '') : undefined
+    const content = JSON.stringify({
+      projectKey: identity(input['projectKey']), cwd: identity(input['cwd']),
+      goalId: identity(input['goalId'] ?? goal['id']), objective: clip(goal['objective'] ?? input['objective']),
+      taskId: identity(task['id'] ?? input['taskId']), status: identity(task['status'] ?? goal['status']),
+      title: clip(task['title'] ?? task['subject'] ?? task['name']), description: clip(task['description'] ?? task['body']),
+      content: clip(body),
+      ...(body === undefined && goal['objective'] === undefined && task['title'] === undefined ? { preview: clip(raw) } : {}),
+    })
+    if (content.length <= MAX_CONTENT) return content
+  }
+  return JSON.stringify({ preview: raw.slice(0, 2_000) })
 }
 
 export function createEventCapture(options: {
@@ -44,13 +70,18 @@ export function createEventCapture(options: {
    * 不让后台等下一格 15 分钟兜底。失败只记日志，兜底 timer 仍会补跑。
    */
   onArtifact?: (artifact: { readonly id: string; readonly kind: string; readonly sessionId?: string }) => void
-  /** onArtifact 需要入队时用它；缺省只做本地观察。 */
+  /** 入队与可选观察者独立；组合根只传 queue 也会触发定向抽取。 */
   readonly queue?: JobQueue
 }): EventCaptureHandle {
   let events = 0
   let captured = 0
   let errors = 0
   let disposed = false
+  const pending = new Set<Promise<void>>()
+  const track = (work: Promise<void>): Promise<void> => {
+    pending.add(work)
+    return work.finally(() => { pending.delete(work) })
+  }
   let off: (() => void) | undefined
   const fallbackIdentity = options.resolveIdentity === undefined
     ? projectIdentityResolver()
@@ -76,16 +107,14 @@ export function createEventCapture(options: {
     } catch (error) {
       options.logger?.warn('session/event 观察者失败', error instanceof Error ? error.message : String(error))
     }
-    if (!CAPTURE_PREFIXES.some(prefix => type.startsWith(prefix))) {
-      return observation === undefined
-        ? undefined
-        : observation.catch(error => {
-            options.logger?.warn('session/event 采用证据处理失败', error instanceof Error ? error.message : String(error))
-          })
-    }
-    const raw = JSON.stringify(record['data'] ?? null)
-    const content = raw.length > MAX_CONTENT ? raw.slice(0, MAX_CONTENT) : raw
-    void (async () => {
+    const observed = observation === undefined ? undefined : track(observation.catch(error => {
+      options.logger?.warn('session/event 采用证据处理失败', error instanceof Error ? error.message : String(error))
+    }))
+    if (!CAPTURE_PREFIXES.some(prefix => type.startsWith(prefix))) return observed
+    void track((async () => {
+      const raw = JSON.stringify(record['data'] ?? null)
+      const content = raw.length > MAX_CONTENT ? compactContent(record['data'], raw) : raw
+      const artifactId = eventId(sessionId, seq)
       // 身份必须按「最近的」仓库解析（子模块/嵌套仓库不吞并父仓库），并写成稳定
       // projectId：T0 的当前项目查询和生活周期里的后台抽取都读同一个键。
       // 解析失败时退回旧语义（cwd），保证事件原文仍可检索。
@@ -94,7 +123,7 @@ export function createEventCapture(options: {
         : await resolveIdentity(cwd, sessionId).catch(() => undefined)
       const projectKey = identity?.projectId ?? cwd
       await options.store.recordArtifact({
-        id: eventId(sessionId, seq),
+        id: artifactId,
         sessionId,
         kind: type,
         content,
@@ -116,14 +145,17 @@ export function createEventCapture(options: {
           ...(raw.length > MAX_CONTENT ? { truncated: true, length: raw.length } : {}),
         },
       })
-      const artifactId = eventId(sessionId, seq)
       try {
         options.onArtifact?.({ id: artifactId, kind: type, sessionId })
-        if (options.onArtifact !== undefined && options.queue !== undefined) {
+      } catch (error) {
+        options.logger?.warn('artifact 观察者失败', error instanceof Error ? error.message : String(error))
+      }
+      try {
+        if (options.queue !== undefined) {
           await options.queue.enqueue(
             'omb.extract',
             { trigger: 'artifact-event', artifactId },
-            { singletonKey: 'extract:artifact', retryLimit: 3 },
+            { singletonKey: `extract:artifact:${artifactId}`, retryLimit: 3 },
           )
         }
       } catch (error) {
@@ -134,12 +166,8 @@ export function createEventCapture(options: {
     }).catch(error => {
       errors += 1
       options.logger?.warn('事件原文落盘失败', error instanceof Error ? error.message : String(error))
-    })
-    return observation === undefined
-      ? undefined
-      : observation.catch(error => {
-          options.logger?.warn('session/event 采用证据处理失败', error instanceof Error ? error.message : String(error))
-        })
+    }))
+    return observed
   }
 
   try {
@@ -162,6 +190,9 @@ export function createEventCapture(options: {
     },
     get errors() {
       return errors
+    },
+    async drain() {
+      await Promise.allSettled(pending)
     },
     dispose() {
       if (disposed) return

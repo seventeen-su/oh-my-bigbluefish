@@ -2,7 +2,7 @@
 /**
  * OMB v7 检索/写入基准。
  *
- * 默认在独立库 omb_v7_bench 造 10 万记忆 + 1 万链接 + 10 万向量，再用真实
+ * 在显式指定的隔离基准库造 10 万记忆 + 1 万链接 + 10 万向量，再用真实
  * PostgresStore + RecallEngine 跑检索和写入。可用环境变量缩小夹具调试：
  *   OMB_BENCH_ENTITIES=1000 OMB_BENCH_LINKS=100 OMB_BENCH_ITERATIONS=10
  * 复用已造好的夹具：OMB_BENCH_REUSE=1
@@ -15,7 +15,7 @@ import type { WriteEntityInput } from '../packages/v7/src/domain/entity.js'
 import { newId } from '../packages/v7/src/domain/ids.js'
 import { deriveSearchText, deriveTriggers, normalizeWrite } from '../packages/v7/src/domain/validation.js'
 import { systemCommandMeta } from '../packages/v7/src/app/commands/index.js'
-import { HashEmbedder } from '../packages/v7/src/adapters/embedding/hash.js'
+import { HASH_MODEL, HashEmbedder } from '../packages/v7/src/adapters/embedding/hash.js'
 import { migrateDatabase, truncateAll } from '../packages/v7/src/adapters/postgres/migrate.js'
 import { databaseNameOf, isDisposableDatabaseName } from '../packages/v7/src/security/trust.js'
 import { PostgresDb } from '../packages/v7/src/adapters/postgres/db.js'
@@ -25,13 +25,13 @@ import { RecallEngine } from '../packages/v7/src/retrieval/engine.js'
 import type { Clock } from '../packages/v7/src/ports/clock.js'
 import type { Store } from '../packages/v7/src/ports/store.js'
 
-const URL = process.env.OMB_BENCH_DATABASE_URL ?? 'postgres://omb:omb@127.0.0.1:5432/omb_v7_bench'
-// 显式声明破坏性用途（truncateAll 守卫，ADR-0010）：只有库名命中 test/bench 段才允许；
-// 生产库名（如 omb）即使设置了该 flag 也会在连接前被拒绝。
+const URL = process.env.OMB_BENCH_DATABASE_URL?.trim() ?? ''
+// 在任何建库、迁移、重建索引之前检查；复用夹具也会写入数据。
 const benchDatabaseName = databaseNameOf(URL)
-if (benchDatabaseName !== undefined && isDisposableDatabaseName(benchDatabaseName)) {
-  process.env.OMB_ALLOW_DESTRUCTIVE ??= '1'
+if (benchDatabaseName === undefined || !isDisposableDatabaseName(benchDatabaseName)) {
+  throw new Error('请显式设置 OMB_BENCH_DATABASE_URL，库名须包含独立的 test 或 bench 段')
 }
+process.env.OMB_ALLOW_DESTRUCTIVE ??= '1'
 const ENTITIES = positiveInt(process.env.OMB_BENCH_ENTITIES, 100_000)
 const LINKS = positiveInt(process.env.OMB_BENCH_LINKS, 10_000)
 const ITERATIONS = positiveInt(process.env.OMB_BENCH_ITERATIONS, 100)
@@ -193,12 +193,13 @@ async function seed(): Promise<void> {
       await db.query('drop index if exists omb.embedding_hnsw')
       await db.query(
         `insert into omb.embedding (entity_id, model, dims, embedding)
-         select id, 'bench-hash-512', 512,
+         select id, $1, 512,
                 array_fill(((i % 100)::double precision / 100.0), array[512])::vector(512)
          from (
            select id, row_number() over (order by id) as i
            from omb.entity where id like 'mem_bench_%'
          ) as rows`,
+        [HASH_MODEL],
       )
       await db.query(
         `create index embedding_hnsw on omb.embedding using hnsw (embedding vector_cosine_ops)
@@ -225,7 +226,8 @@ async function main(): Promise<void> {
     `select
        (select count(*)::text from omb.entity where id like 'mem_bench_%') as entities,
        (select count(*)::text from omb.link where id like 'lnk_bench_%') as links,
-       (select count(*)::text from omb.embedding e join omb.entity n on n.id = e.entity_id where n.id like 'mem_bench_%') as embeddings`,
+       (select count(*)::text from omb.embedding e join omb.entity n on n.id = e.entity_id where n.id like 'mem_bench_%' and e.model = $1) as embeddings`,
+    [HASH_MODEL],
   )
   await db.close()
   const fixture = counts.rows[0]
@@ -233,8 +235,8 @@ async function main(): Promise<void> {
   const actualLinks = Number(fixture?.links ?? '0')
   const actualEmbeddings = Number(fixture?.embeddings ?? '0')
   console.log(`[bench] fixtures entities=${actualEntities} links=${actualLinks} embeddings=${actualEmbeddings}`)
-  if (actualEntities < ENTITIES || actualLinks < LINKS) {
-    throw new Error(`夹具不完整：期望 entities>=${ENTITIES} links>=${LINKS}`)
+  if (actualEntities < ENTITIES || actualLinks < LINKS || actualEmbeddings < ENTITIES) {
+    throw new Error(`夹具不完整：期望 entities>=${ENTITIES} links>=${LINKS} embeddings>=${ENTITIES}；旧夹具请重建`)
   }
 
   const store = new PostgresStore(URL)
@@ -263,6 +265,7 @@ async function main(): Promise<void> {
     totals.push(result.timings?.totalMs ?? wall)
     hits += result.hits.length
   }
+  if (!hits) throw new Error('基准召回没有返回结果')
   if (DIAG) reportDiagnostics(diagSamples)
   if (DIAG) console.log(`[bench][diag] stage1 series(ms)=${stageOne.map(value => value.toFixed(0)).join(',')}`)
 
@@ -279,10 +282,12 @@ async function main(): Promise<void> {
     scope: { kind: 'global' },
     attrs: { title: '基准写入记忆', body: 'write probe' },
   }
+  // 复用夹具时也要实写，避免上次的内容指纹让本次只测到去重分支。
+  const runId = Date.now()
   const buildWrite = (body: string): ReturnType<typeof normalizeWrite> => normalizeWrite({
     ...writeInput,
     id: newId('memory'),
-    attrs: { ...writeInput.attrs, body },
+    attrs: { ...writeInput.attrs, body: `${body} ${runId}` },
   })
   // 写事务本体（不含相似建议）：ADR-0013 预算 p95 ≤20ms。
   const txnTimes: number[] = []
@@ -295,6 +300,7 @@ async function main(): Promise<void> {
   }
   // 旧 Store.write 入口（事务 + 写后相似建议）：包含有界索引相似查询的开销。
   const writeTimes: number[] = []
+  let unavailable = 0
   for (let i = 0; i < WRITES; i += 1) {
     const value = buildWrite(`write probe ${i}`)
     if (!value.ok) throw new Error(`基准写入输入非法：${JSON.stringify(value.errors)}`)
@@ -303,7 +309,9 @@ async function main(): Promise<void> {
       triggers: deriveTriggers(value.value.attributes),
     }
     const started = performance.now()
-    await store.write(value.value, derived)
+    const written = await store.write(value.value, derived)
+    if (written.deduped) throw new Error('写入探针被去重')
+    if (written.suggestionsUnavailable) unavailable += 1
     writeTimes.push(performance.now() - started)
   }
 
@@ -318,7 +326,7 @@ async function main(): Promise<void> {
 
   console.log(`[bench] recall iterations=${ITERATIONS} hits=${hits} stage1 p50=${format(stageOneP50)}ms p95=${format(stageOneP95)}ms total p50=${format(totalP50)}ms p95=${format(totalP95)}ms`)
   console.log(`[bench] write-txn iterations=${WRITES} p50=${format(txnP50)}ms p95=${format(txnP95)}ms`)
-  console.log(`[bench] write iterations=${WRITES} p50=${format(writeP50)}ms p95=${format(writeP95)}ms`)
+  console.log(`[bench] write iterations=${WRITES} suggestionsUnavailable=${unavailable} p50=${format(writeP50)}ms p95=${format(writeP95)}ms`)
   console.log(`[bench] budget stage1 p95<=${STAGE_ONE_BUDGET_MS}ms total p95<=${TOTAL_BUDGET_MS}ms writeTxn p95<=${WRITE_TXN_BUDGET_MS}ms write p95<=${WRITE_BUDGET_MS}ms fullScale=${FULL_SCALE}`)
 
   await store.close()

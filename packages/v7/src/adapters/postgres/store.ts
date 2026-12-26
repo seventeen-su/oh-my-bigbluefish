@@ -1,3 +1,4 @@
+import type { DynamicCacheGuard } from '../../domain/dependency.js'
 import type { PoolClient, QueryResult, QueryResultRow } from 'pg'
 import type { Attribute, Entity, EntityKind, PatchEntityInput, StateStatus, StateVersion } from '../../domain/entity.js'
 import type { AuditAuthorization } from '../../domain/audit.js'
@@ -7,7 +8,7 @@ import { OmbFailure, internal } from '../../domain/errors.js'
 import type { JsonValue } from '../../domain/json.js'
 import type { Expansion } from '../../domain/link.js'
 import type { RetractInput, RetractResult, SupersedeInput, SupersedeResult } from '../../domain/lifecycle.js'
-import { normalizeWrite, decodeRegexTriggerKey, type NormalizedWrite } from '../../domain/validation.js'
+import { deriveSearchText, normalizeWrite, decodeRegexTriggerKey, type NormalizedWrite } from '../../domain/validation.js'
 import { MAX_CHAIN_DEPTH, chainSheetsOf, chainSummaryOf } from '../../domain/chain.js'
 import { validationError } from '../../domain/validation-result.js'
 import { defaultRegexService } from '../../security/regex.js'
@@ -26,6 +27,7 @@ import type {
   ResidentProfileQuery,
   ResidentProfileSnapshot,
   Store,
+  GraphScope,
   WriteOptions,
   WriteResult,
 } from '../../ports/store.js'
@@ -81,6 +83,7 @@ import {
 import { mapAttribute, mapEntity, type AttributeRow, type EntityRow, type ViewRow } from './rows.js'
 import { findSimilar } from './similar.js'
 import { sameProjectClause } from './project-key-sql.js'
+import { findActiveByAttribute, selectAttributes, asAttributeQuery } from './writer-tables.js'
 import { AttributeWriter } from './writer.js'
 import { mapPgError } from './writer-support.js'
 
@@ -359,15 +362,17 @@ export class PostgresStore implements Store {
       }
       const entity = outcome.entity
       if (entity === undefined) throw new OmbFailure(internal('写入没有返回实体'))
-      // 内容去重没有产生新实体，相似建议对调用方仍可参考，但不必为一个未变化实体重复查相似。
+      // 写入已提交。建议只读且尽力提供，取消/查询失败不能把成功写入报告为失败。
       const similar = outcome.deduped === 'content'
         ? { similarAttributes: [], similarEntities: [], archivedMatches: [] }
-        : await findSimilar(this.db, {
+        : await this.db.transactionWithin(25, client => findSimilar({
+          query: (sql, params) => client.query(sql, params === undefined ? [] : [...params]),
+        }, {
           entityId: entity.id,
           kind: input.kind,
           attributes: entity.attributes,
           title: titleOf(entity)?.trim() ?? null,
-        })
+        })).catch(() => ({ similarAttributes: [], similarEntities: [], archivedMatches: [], suggestionsUnavailable: true }))
       return {
         entity,
         ...similar,
@@ -524,23 +529,9 @@ export class PostgresStore implements Store {
     })
   }
 
-  async findByAttribute(name: string, value: JsonValue, kind?: EntityKind): Promise<string | undefined> {
+  async findByAttribute(name: string, value: JsonValue, kind?: EntityKind, projectKey?: string): Promise<string | undefined> {
     return this.run(async () => {
-      const params: unknown[] = [name, JSON.stringify(value)]
-      const kindClause = kind === undefined ? '' : `and e.kind = $3`
-      if (kind !== undefined) params.push(kind)
-      const rows = await this.db.query<{ id: string }>(
-        `select e.id
-         from omb.entity e
-         join omb.available_entity_view v on v.entity_id = e.id
-         join omb.attribute a on a.entity_id = e.id
-         where e.archived_at is null and e.lifecycle = 'active'
-           and a.name = $1 and a.value = $2::jsonb ${kindClause}
-         order by e.updated_at desc
-         limit 1`,
-        params,
-      )
-      return rows.rows[0]?.id
+      return findActiveByAttribute(this.db, name, value, kind, projectKey)
     })
   }
 
@@ -622,15 +613,27 @@ export class PostgresStore implements Store {
     }
   }
 
+  /** 显式作用域同时约束中间节点、父链和同组标题；未指定时保留跨项目展开。 */
+  private graphScope(options: GraphScope, position: number): { sql: string; params: string[] } {
+    if (options.scope === 'global') return { sql: "and v.scope = 'global'", params: [] }
+    if (options.scope !== 'project') return { sql: '', params: [] }
+    if (!options.projectKey) return { sql: 'and false', params: [] }
+    return {
+      sql: `and v.scope = 'project' and ${sameProjectClause('v.project_key', `$${position}`)}`,
+      params: [options.projectKey],
+    }
+  }
+
   async expand(
     seeds: readonly string[],
     hops: 1 | 2,
-    options: { includeArchived?: boolean; timeoutMs?: number } = {},
+    options: GraphScope & { mode?: 'links' | 'chain' | 'both'; includeArchived?: boolean; timeoutMs?: number } = {},
   ): Promise<Expansion[]> {
     if (seeds.length === 0) return []
     return this.run(async () => {
       const startedAt = Date.now()
-      const linkRows = await this.searchQuery<{
+      const scope = this.graphScope(options, 3)
+      const linkRows = options.mode === 'chain' ? { rows: [] } : await this.searchQuery<{
         entity_id: string
         hop: number
         score: number
@@ -639,10 +642,11 @@ export class PostgresStore implements Store {
         relation: string
       }>(
         options,
-        `with recursive walk (id, hop, score, via_link_id, from_id, relation, path) as (
+        `with recursive visible as not materialized (select * from omb.available_entity_view v where true ${scope.sql}),
+         walk (id, hop, score, via_link_id, from_id, relation, path) as (
            select s.id, 0, 1.0, null::text, null::text, null::text, array[s.id]
            from unnest($1::text[]) as s(id)
-           join omb.available_entity_view seed on seed.entity_id = s.id
+           join visible seed on seed.entity_id = s.id
            union all
            select n.next_id,
                   w.hop + 1,
@@ -658,60 +662,61 @@ export class PostgresStore implements Store {
            cross join lateral (
              select case when l.from_id = w.id then l.to_id else l.from_id end as next_id
            ) n
-           join omb.available_entity_view next on next.entity_id = n.next_id
+           join visible next on next.entity_id = n.next_id
            where w.hop < $2 and not (n.next_id = any(w.path))
          )
          select id as entity_id, min(hop) as hop, max(score) as score,
-                (array_agg(via_link_id order by score desc))[1] as via_link_id,
-                (array_agg(from_id order by score desc))[1] as from_id,
-                (array_agg(relation order by score desc))[1] as relation
+                (array_agg(via_link_id order by score desc, from_id, via_link_id))[1] as via_link_id,
+                (array_agg(from_id order by score desc, from_id, via_link_id))[1] as from_id,
+                (array_agg(relation order by score desc, from_id, via_link_id))[1] as relation
          from walk
          where hop > 0
          group by id
          order by score desc
          limit 100`,
-        [seeds, hops],
+        [seeds, hops, ...scope.params],
         startedAt,
       )
 
-      const chainRows = await this.searchQuery<{ chain_id: string; member_id: string; seed_id: string; position: number }>(
+      const chainRows = options.mode === 'links' ? { rows: [] } : await this.searchQuery<{ chain_id: string; member_id: string; seed_id: string; position: number }>(
         options,
-        `with recursive up (seed_id, chain_id, depth, path) as (
+        `with recursive visible as not materialized (select * from omb.available_entity_view v where true ${scope.sql}),
+         up (seed_id, chain_id, depth, path) as (
            select s.id, s.id, 0, array[s.id]
            from unnest($1::text[]) as s(id)
-           join omb.available_entity_view seed on seed.entity_id = s.id
+           join visible seed on seed.entity_id = s.id
            union all
            select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
            from up
            join omb.chain_member cm on cm.member_id = up.chain_id
-           join omb.available_entity_view parent on parent.entity_id = cm.chain_id
+           join visible parent on parent.entity_id = cm.chain_id
            where up.depth < $2 and not (cm.chain_id = any(up.path))
          ),
          roots as (
            select up.seed_id, up.chain_id
            from up
-           join omb.available_entity_view v on v.entity_id = up.chain_id
+           join visible v on v.entity_id = up.chain_id
            where v.kind = 'chain' and v.archived_at is null and v.lifecycle = 'active'
          ),
          walk (seed_id, chain_id, member_id, depth, path) as (
            select r.seed_id, r.chain_id, cm.member_id, 1, array[r.chain_id, cm.member_id]
            from roots r
            join omb.chain_member cm on cm.chain_id = r.chain_id
-           join omb.available_entity_view member on member.entity_id = cm.member_id
+           join visible member on member.entity_id = cm.member_id
            union all
            select w.seed_id, w.chain_id, cm.member_id, w.depth + 1, w.path || cm.member_id
            from walk w
            join omb.chain_member cm on cm.chain_id = w.member_id
-           join omb.available_entity_view member on member.entity_id = cm.member_id
+           join visible member on member.entity_id = cm.member_id
            where w.depth < $2 and not (cm.member_id = any(w.path))
          )
          select distinct on (member_id)
                 member_id, chain_id, seed_id, depth as position
          from walk
          where not (member_id = any($1::text[]))
-         order by member_id, depth asc, chain_id
+         order by member_id, depth asc, chain_id, seed_id
          limit 200`,
-        [seeds, MAX_CHAIN_DEPTH],
+        [seeds, MAX_CHAIN_DEPTH, ...scope.params],
         startedAt,
       )
 
@@ -760,32 +765,35 @@ export class PostgresStore implements Store {
     })
   }
 
-  async chainIdsFor(ids: readonly string[], timeoutMs?: number): Promise<readonly string[]> {
+  async chainIdsFor(ids: readonly string[], timeoutMs?: number, options: GraphScope = {}): Promise<readonly string[]> {
     if (ids.length === 0) return []
+    const scope = this.graphScope(options, 3)
     const rows = await this.queryWithinOptional<{ chain_id: string }>(
       timeoutMs,
-      `with recursive up (seed_id, chain_id, depth, path) as (
+      `with recursive visible as not materialized (select * from omb.available_entity_view v where true ${scope.sql}),
+         up (seed_id, chain_id, depth, path) as (
          select s.id, s.id, 0, array[s.id]
          from unnest($1::text[]) as s(id)
-         join omb.available_entity_view seed on seed.entity_id = s.id
+         join visible seed on seed.entity_id = s.id
          union all
          select up.seed_id, cm.chain_id, up.depth + 1, up.path || cm.chain_id
          from up
          join omb.chain_member cm on cm.member_id = up.chain_id
-         join omb.available_entity_view parent on parent.entity_id = cm.chain_id
+         join visible parent on parent.entity_id = cm.chain_id
          where up.depth < $2 and not (cm.chain_id = any(up.path))
        )
        select distinct up.chain_id
        from up
-       join omb.available_entity_view v on v.entity_id = up.chain_id
+       join visible v on v.entity_id = up.chain_id
        where v.kind = 'chain' and v.archived_at is null and v.lifecycle = 'active'
        limit 200`,
-      [ids, MAX_CHAIN_DEPTH],
+      [ids, MAX_CHAIN_DEPTH, ...scope.params],
     )
     return rows.rows.map(row => row.chain_id)
   }
 
-  async summaries(ids: readonly string[], timeoutMs?: number): Promise<EntitySummary[]> {
+  async summaries(ids: readonly string[], timeoutMs?: number, options: GraphScope = {}): Promise<EntitySummary[]> {
+    const scope = this.graphScope(options, 2)
     if (ids.length === 0) return []
     return this.run(async () => {
       const rows = await this.queryWithinOptional<ViewRow & {
@@ -806,8 +814,8 @@ export class PostgresStore implements Store {
          from omb.available_entity_view v
          join omb.entity e on e.id = v.entity_id
          left join omb.available_entity_view successor on successor.entity_id = e.superseded_by
-         where v.entity_id = any($1::text[])`,
-        [ids],
+         where v.entity_id = any($1::text[]) ${scope.sql}`,
+        [ids, ...scope.params],
       )
       return rows.rows.map(row => {
         const taskId = taskIdOfAttrs(row.attrs)
@@ -1099,17 +1107,32 @@ export class PostgresStore implements Store {
     })
   }
 
-  async upsertEmbedding(entityId: string, model: string, dims: number, embedding: readonly number[]): Promise<void> {
-    if (embedding.length !== 512) throw new OmbFailure(internal('向量维度必须是 512'))
+  async upsertEmbedding(entityId: string, model: string, dims: number, embedding: readonly number[], expectedRevision?: number, expectedText?: string): Promise<void> {
+    if (dims !== 512 || embedding.length !== dims || !embedding.every(Number.isFinite)) {
+      throw new OmbFailure(internal('向量必须是 512 维有限数值'))
+    }
     await this.run(async () => {
-      // check:ignore-next-line sec-sql-concat -- 四个值全部是 $1..$4 参数，模板无外部片段
-      await this.db.query(
-        `insert into omb.embedding (entity_id, model, dims, embedding)
-         select v.entity_id, $2, $3, $4::vector from omb.available_entity_view v where v.entity_id = $1
-         on conflict (entity_id) do update
-           set model = excluded.model, dims = excluded.dims, embedding = excluded.embedding, updated_at = now()`,
-        [entityId, model, dims, `[${embedding.join(',')}]`],
-      )
+      // 锁定原行后再查等待标记，不能让迟到的编码覆盖新版正文或迁移中的实体。
+      await this.db.transaction(async client => {
+        const target = await client.query(
+          `select id from omb.entity where id = $1 and archived_at is null and lifecycle = 'active'
+             and is_current and ($2::bigint is null or revision = $2) for share`,
+          [entityId, expectedRevision ?? null],
+        )
+        if (target.rowCount === 0) return
+        // 动态缓存刷新不会推进用户版本。对比未分词的正文，避免同版本旧编码回填。
+        if (expectedText !== undefined) {
+          const attributes = await selectAttributes(asAttributeQuery(client), entityId)
+          if (deriveSearchText(attributes) !== expectedText) return
+        }
+        await client.query(
+          `insert into omb.embedding (entity_id, model, dims, embedding)
+           select v.entity_id, $2, $3, $4::vector from omb.available_entity_view v where v.entity_id = $1
+           on conflict (entity_id) do update
+             set model = excluded.model, dims = excluded.dims, embedding = excluded.embedding, updated_at = now()`,
+          [entityId, model, dims, `[${embedding.join(',')}]`],
+        )
+      })
     })
   }
 
@@ -1130,8 +1153,9 @@ export class PostgresStore implements Store {
     value: JsonValue | undefined,
     cachedAt: string,
     error?: string,
+    guard?: DynamicCacheGuard,
   ): Promise<void> {
-    await this.run(() => this.writer.setAttributeCache(entityId, name, ordinal, value, cachedAt, error))
+    await this.run(() => this.writer.setAttributeCache(entityId, name, ordinal, value, cachedAt, error, guard))
   }
 
   async dependencyMarks(entityId: string): Promise<readonly DependencyStaleMark[]> {
@@ -1654,11 +1678,10 @@ export class PostgresStore implements Store {
        ) as c, to_tsquery('simple', $1) q
        order by raw desc, c.updated_at desc, c.entity_id asc
        limit $${params.length}`
-    // 这条查询是全库扫描 + 排序：并行执行在 Windows/PG17 上会给 p95 带来 ~+75ms 的
-    // worker 启动尾延迟（实测 p50 51ms/p95 127ms，串行 p50 75ms/p95 90ms）。阶段一预算
-    // 按 p95 判定，所以固定串行执行，用事务级 `set local` 只影响本语句。
+    // 大量命中时让数据库按自身并行配置规划粗排。保留 Windows 宿主上规避
+    // worker 启动长尾的旧策略，且设置只影响当前事务。
     const rows = await this.db.transaction(async client => {
-      await client.query('set local max_parallel_workers_per_gather = 0')
+      if (process.platform === 'win32') await client.query('set local max_parallel_workers_per_gather = 0')
       await this.applyStatementTimeout(client, spec.timeoutMs)
       return client.query<{ entity_id: string; raw: number }>(sql, params)
     })
@@ -1688,13 +1711,14 @@ export class PostgresStore implements Store {
   }
 
   private async searchVector(spec: VectorSearchSpec): Promise<ChannelHit[]> {
-    if (spec.embedding.length !== 512) throw new OmbFailure(internal('向量维度必须是 512'))
+    if (spec.embedding.length !== 512 || !spec.embedding.every(Number.isFinite)) throw new OmbFailure(internal('向量必须是 512 维有限数值'))
     const support = await this.vectorSupport()
     if (support.version === undefined) {
       throw new OmbFailure({ code: 'unsupported', message: support.reason ?? 'pgvector 未安装' })
     }
     const params: unknown[] = [`[${spec.embedding.join(',')}]`]
     const filter = this.scopeClause(spec, params)
+    const model = spec.model === undefined ? '' : `and e.model = $${params.push(spec.model)}`
     params.push(Math.max(1, Math.min(100, spec.limit)))
     return this.db.transaction(async client => {
       if (support.iterativeScan) {
@@ -1712,7 +1736,7 @@ export class PostgresStore implements Store {
         `select v.entity_id, 1 - (e.embedding <=> $1::vector) as raw
          from omb.embedding e
          join omb.available_entity_view v on v.entity_id = e.entity_id
-         where true ${filter}
+         where true ${filter} ${model}
          order by e.embedding <=> $1::vector
          limit $${params.length}`,
         params,

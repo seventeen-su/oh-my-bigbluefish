@@ -11,7 +11,7 @@ import type { JsonValue } from '../domain/json.js'
  * - `getAttribute(entityId, attr?)`：返回属性的当前值。属性本身仍是动态值时返回
  *   `{ $dynamic: spec }`（与写入侧的 RawAttributeValue 约定一致），解析器会按深度继续解析；
  *   attr 省略表示取整个实体的属性集合。实体/属性不存在返回 undefined，不抛错。
- * - `readFile(path)`：`path` 已经由解析器解析并校验在 `projectRoot` 内；实现必须自己再做一次
+ * - `readFile(path, realRoot, maxBytes)`：`path` 已经由解析器解析并校验在 `projectRoot` 内；实现必须自己再做一次
  *   realpath 校验（`fs.realpath`）防止符号链接逃逸到根外，并且只读不写。
  *   实现应自行限制读取大小（解析器默认 256KB 上限，但大文件不应先整体读进内存）。
  *   文件不存在抛 `code='ENOENT'` 的错误（解析器转成 not-found）。
@@ -26,7 +26,7 @@ export interface DynamicContext {
   /** 当前实体自有属性（按属性名拍平）；动态代码里的 `ctx.attrs` 取这份值。 */
   readonly attrs?: Readonly<Record<string, JsonValue>>
   getAttribute(entityId: string, attr?: string): Promise<JsonValue | undefined>
-  readFile(path: string): Promise<string>
+  readFile(path: string, realRoot: string, maxBytes: number): Promise<string>
   readTask(source: 'subagent' | 'team' | 'job', id: string, field?: string): Promise<JsonValue | undefined>
 }
 

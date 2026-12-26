@@ -20,6 +20,34 @@ describe('PostgresStore', () => {
     await resetDatabase()
   })
 
+  it('指定项目时，链归属、同组摘要和链接中间节点都遵守范围，兼容旧项目键', async () => {
+    const db = store()
+    try {
+      const scope = { kind: 'project', projectKey: 'workspace:local' } as const
+      const options = { scope: 'project', projectKey: scope.projectKey } as const
+      await db.recordProjectIdentity({ workspaceId: scope.projectKey, projectId: scope.projectKey,
+        projectRoot: '/fixture/local', workspaceRoot: '/fixture/local', legacyProjectKeys: ['/fixture/local'], source: 'workspace' })
+      const write = async (input: WriteEntityInput) => (await db.write(normalized(input), derived(input))).entity.id
+      const memory = (title: string, projectKey: string) => write({ kind: 'memory', category: 'fact',
+        scope: { kind: 'project', projectKey }, attrs: { title } })
+      const seed = await memory('本项目种子', scope.projectKey)
+      const other = await memory('另一个项目', 'workspace:other')
+      const old = await memory('旧项目键', '/fixture/local')
+      const chain = await write({ kind: 'chain', title: '全局链', scope: { kind: 'global' }, group: [seed, other, old] })
+      await db.link({ fromId: seed, toId: other, relation: 'related_to' })
+      await db.link({ fromId: other, toId: old, relation: 'related_to' })
+      expect(await db.expand([seed], 2, options)).toEqual([])
+      expect(await db.chainIdsFor([seed], undefined, options)).toEqual([])
+      expect((await db.summaries([old, other, chain], undefined, options)).map(item => item.id)).toEqual([old])
+      expect((await db.expand([seed], 2)).map(item => item.entityId)).toEqual(expect.arrayContaining([other, old]))
+      expect(await db.chainIdsFor([seed])).toContain(chain)
+      expect((await db.expand([seed], 2, { mode: 'links' })).find(item => item.entityId === old))
+        .toMatchObject({ hop: 2, fromId: other, relation: 'related_to' })
+      expect((await db.expand([seed], 2, { mode: 'chain' })).find(item => item.entityId === other))
+        .toMatchObject({ chainId: chain, relation: 'chain' })
+    } finally { await db.close() }
+  })
+
   it('写入记忆并读回属性与视图', async () => {
     const db = store()
     const input: WriteEntityInput = {

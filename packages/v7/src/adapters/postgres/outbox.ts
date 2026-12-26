@@ -51,6 +51,7 @@ interface ClaimRow extends QueryResultRow {
   attempts: number
   created_at: Date | string
   available_at: Date | string
+  lease_token: string
 }
 
 interface StatsRow extends QueryResultRow {
@@ -106,7 +107,7 @@ set status = 'claimed',
 from due
 where target.id = due.id
 returning target.id, target.event_id, target.topic, target.payload,
-          target.attempts, target.created_at, target.available_at
+          target.attempts, target.created_at, target.available_at, target.claimed_at::text as lease_token
 `
 
 const APPEND_SQL = `
@@ -120,6 +121,7 @@ const COMPLETE_SQL = `
 update omb.outbox
 set status = 'done', claimed_at = null, last_error = null
 where id = $1 and status = 'claimed' and attempts = $2
+  and ($3::timestamptz is null or claimed_at = $3)
 `
 
 const FAIL_SQL = `
@@ -130,12 +132,14 @@ set attempts = attempts + 1,
     claimed_at = null,
     last_error = $4
 where id = $1 and status = 'claimed' and attempts = $5
+  and ($6::timestamptz is null or claimed_at = $6)
 `
 
 const RELEASE_SQL = `
 update omb.outbox
 set status = 'pending', claimed_at = null, available_at = now()
 where id = $1 and status = 'claimed' and attempts = $2
+  and ($3::timestamptz is null or claimed_at = $3)
 `
 
 const STATS_SQL = `
@@ -277,11 +281,13 @@ export class PostgresOutboxStore implements OutboxStore, OutboxReplayStore {
       attempts: row.attempts,
       createdAt: iso(row.created_at) as string,
       availableAt: iso(row.available_at) as string,
+      // 直接透传 PostgreSQL 微秒时间戳，避免 JS Date 截断后 CAS 失败。
+      leaseToken: row.lease_token,
     }))
   }
 
-  async complete(id: number, expectedAttempts: number): Promise<boolean> {
-    const result = await this.db.query(COMPLETE_SQL, [id, expectedAttempts])
+  async complete(id: number, expectedAttempts: number, leaseToken?: string): Promise<boolean> {
+    const result = await this.db.query(COMPLETE_SQL, [id, expectedAttempts, leaseToken ?? null])
     return result.rowCount === 1
   }
 
@@ -292,13 +298,23 @@ export class PostgresOutboxStore implements OutboxStore, OutboxReplayStore {
       input.retryAt === undefined ? null : input.retryAt.toISOString(),
       errorText(input.error),
       input.expectedAttempts,
+      input.leaseToken ?? null,
     ])
     return result.rowCount === 1
   }
 
-  async release(id: number, expectedAttempts: number): Promise<boolean> {
-    const result = await this.db.query(RELEASE_SQL, [id, expectedAttempts])
+  async release(id: number, expectedAttempts: number, leaseToken?: string): Promise<boolean> {
+    const result = await this.db.query(RELEASE_SQL, [id, expectedAttempts, leaseToken ?? null])
     return result.rowCount === 1
+  }
+
+  async nextDueAt(): Promise<string | undefined> {
+    const result = await this.db.query<{ available_at: Date | string }>(
+      `select available_at from omb.outbox
+        where status in ('pending', 'claimed')
+        order by available_at, id limit 1`,
+    )
+    return iso(result.rows[0]?.available_at)
   }
 
   async stats(): Promise<OutboxStats> {

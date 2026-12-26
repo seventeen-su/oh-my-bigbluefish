@@ -1,4 +1,5 @@
 import type { Category, EntityKind, StateStatus } from '../domain/entity.js'
+import type { DynamicCacheGuard } from '../domain/dependency.js'
 import type { EvidenceRecord } from '../domain/evidence.js'
 import type { JsonValue } from '../domain/json.js'
 import type { DependencyStaleTarget } from './dependency.js'
@@ -37,6 +38,7 @@ export interface Forgettable {
 }
 
 export interface AttrAliasCandidate {
+  /** name 是保留的较常用名称，alias 是候选旧名。 */
   readonly name: string
   readonly alias: string
   readonly similarity: number
@@ -44,6 +46,7 @@ export interface AttrAliasCandidate {
 }
 
 export interface BrokenReference {
+  readonly guard: DynamicCacheGuard
   readonly sourceId: string
   readonly sourceAttr: string
   readonly sourceOrdinal: number
@@ -58,12 +61,26 @@ export interface EntityEvidence {
   readonly evidence: readonly EvidenceRecord[]
 }
 
+/** 在 limit 之前筛选候选，防止大量无关状态或链占满整个维护窗口。 */
+export interface RecentFilter {
+  readonly kind?: EntityKind
+  readonly category?: Category
+  readonly excludePinned?: boolean
+}
+
+export interface MergeTarget {
+  readonly id: string
+  readonly revision: number
+}
+
 export interface MaintenanceQueries {
+  /** 对候选两端做版本校验；补属性、双向关系和归档必须同成同败。 */
+  mergeMemories(canonical: MergeTarget, duplicate: MergeTarget): Promise<boolean>
   staleDynamic(limit: number): Promise<string[]>
   /** 某次写入（root）的依赖失效目标：直接依赖优先、陈旧优先、最近访问优先。 */
   dependencyTargets(rootEntityId: string, limit: number): Promise<readonly DependencyStaleTarget[]>
-  missingEmbeddings(limit: number): Promise<string[]>
-  recent(limit: number): Promise<RecentEntity[]>
+  missingEmbeddings(limit: number, model?: string): Promise<string[]>
+  recent(limit: number, filter?: RecentFilter): Promise<RecentEntity[]>
   coRecallPairs(limit: number): Promise<CoRecallPair[]>
   forgettable(limit: number, threshold: number): Promise<Forgettable[]>
   attrAliasCandidates(limit: number): Promise<AttrAliasCandidate[]>

@@ -87,3 +87,28 @@ describe('regex 动态值', () => {
     )
   })
 })
+
+it('本地正则和文件提取都通过限时沙箱，不在宿主执行匹配', async () => {
+  const calls: number[] = []
+  const limited = new DefaultDynamicResolver({
+    sandbox: { run: async (_program, _input, options) => {
+      calls.push(options?.timeoutMs ?? 0)
+      return { value: '由沙箱提取', durationMs: 1 }
+    } },
+    realpath: async path => path,
+    statFile: async () => ({ size: 1, isFile: () => true, isSymbolicLink: () => false }),
+  })
+  const ctx = new FakeContext({ projectRoot: process.cwd() })
+  ctx.readFile = async () => 'x'
+  const pattern = { kind: 'regex', source: 'x' } as const
+  expect(await limited.resolve({ ...pattern, input: { kind: 'literal', value: 'x' } }, ctx)).toBe('由沙箱提取')
+  expect(await limited.resolve({ kind: 'file', path: 'note', extract: pattern }, ctx)).toBe('由沙箱提取')
+  expect(calls).toEqual([50, 50])
+})
+
+it('同一求值复用引用，超出 UTF-8 预算的重复模板在拼接前拒绝', async () => {
+  const ctx = new FakeContext({ attributes: { mem_a: { note: '字'.repeat(50000) } } })
+  const refs = ['a', 'b'].map(as => ({ entityId: 'mem_a', attr: 'note', as }))
+  await expectOmbError(resolver.resolve({ kind: 'template', template: '{{a}}{{b}}', refs }, ctx), 'invalid-input', /模板结果/)
+  expect(ctx.attributeCalls).toHaveLength(1)
+})

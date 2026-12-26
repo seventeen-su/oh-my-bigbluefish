@@ -46,6 +46,8 @@ export interface DependencyStaleMark {
   readonly reason: string
   readonly rootEntityId: string
   readonly operation: DependencyOperation
+  /** 本次失效的短期版本令牌；标记合并会保留旧时间，不能把时间当版本。 */
+  readonly token?: string
   readonly markedAt: string
 }
 
@@ -69,4 +71,11 @@ export function dependencyTruncatedReason(operation: DependencyOperation, rootEn
 
 export function isTruncatedMark(mark: DependencyStaleMark): boolean {
   return mark.reason.endsWith(`:${DEPENDENCY_TRUNCATED}`)
+}
+
+/** 解析从事务外返回时，实体、属性缓存和失效标记都必须仍是读到的版本。 */
+export interface DynamicCacheGuard {
+  readonly revision: number
+  readonly cachedAt?: string
+  readonly markToken?: string
 }

@@ -1,3 +1,4 @@
+import { PostgresMaintenance } from '../../../packages/v7/src/adapters/postgres/maintenance.js'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { HASH_DIMS, HASH_MODEL, HashEmbedder, hashEmbed } from '../../../packages/v7/src/adapters/embedding/hash.js'
 import type { PostgresStore } from '../../../packages/v7/src/adapters/postgres/store.js'
@@ -94,11 +95,6 @@ describe('update 后嵌入失效与重建（真实 PostgreSQL）', () => {
       jobs: queue,
       clock: FIXED_CLOCK,
       logger: NOOP_LOGGER,
-      // migrations 没有 stale 列（001_init.sql:183-189）：失效 = 删除旧向量行，让 vector 通道
-      // 在重建任务完成前拿不到旧文本的向量；重建由 omb.embed 任务完成。
-      invalidateEmbedding: async entityId => {
-        await db.db.query('delete from omb.embedding where entity_id = $1', [entityId])
-      },
     })
   }
 
@@ -148,6 +144,40 @@ describe('update 后嵌入失效与重建（真实 PostgreSQL）', () => {
     const sim = rows.rows[0]?.sim
     return sim === undefined ? undefined : Number(sim)
   }
+
+  it('同维但来自其他模型的向量不能参与当前检索，补齐任务会重新编码', async () => {
+    const id = await writeMemory({ title: OLD_TITLE, body: OLD_BODY })
+    const embedding = hashEmbed(OLD_BODY)
+    await db.upsertEmbedding(id, 'other-model', HASH_DIMS, embedding)
+    const queries = new PostgresMaintenance(db.db)
+    expect(await queries.missingEmbeddings(10, HASH_MODEL)).toContain(id)
+    expect(await db.vector({ model: HASH_MODEL, embedding, limit: 10 })).toEqual([])
+    await handleEmbedJob({ entityId: id, text: OLD_BODY }, { store: db, embedder })
+    expect(await queries.missingEmbeddings(10, HASH_MODEL)).not.toContain(id)
+    expect(await db.vector({ model: HASH_MODEL, embedding, limit: 10 })).toMatchObject([{ entityId: id }])
+  })
+
+  it('旧队列载荷重放读最新正文，推理期间的更新由 revision CAS 拦截', async () => {
+    const id = await writeMemory({ title: OLD_TITLE, body: OLD_BODY })
+    const payload = { entityId: id, text: OLD_BODY }
+    const racing: Embedder = {
+      model: HASH_MODEL, dims: HASH_DIMS, available: async () => true,
+      async embed(texts) {
+        const result = await service.update({ id, expectedRevision: 1, attrs: { body: NEW_BODY } })
+        expect(result.ok).toBe(true)
+        return texts.map(text => hashEmbed(text))
+      },
+    }
+    await handleEmbedJob(payload, { store: db, embedder: racing })
+    expect(await embeddingCount(id)).toBe(0)
+    await handleEmbedJob(payload, { store: db, embedder })
+    const latest = deriveSearchText((await db.get(id))?.attributes ?? [])
+    expect(await similarityTo(id, hashEmbed(latest))).toBeGreaterThan(0.999)
+    await db.archive(id, 'test', 'test')
+    await db.deleteEmbedding(id)
+    await handleEmbedJob(payload, { store: db, embedder })
+    expect(await embeddingCount(id)).toBe(0)
+  })
 
   it('给定正文变化当 update 则删除旧向量、入队重建，消费后 vector 通道改用新向量', async () => {
     const id = await writeMemory({ title: OLD_TITLE, body: OLD_BODY })

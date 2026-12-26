@@ -1,6 +1,8 @@
-import { lstat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open, realpath } from 'node:fs/promises'
+import { MAX_ATTRIBUTE_BYTES } from '../../domain/dynamic-spec.js'
 import { fail, invalid } from '../../domain/errors.js'
-import { resolveInsideRoot } from './path-guard.js'
+import { isInsideRoot, resolveInsideRoot } from './path-guard.js'
 
 /**
  * file 动态值的路径闸门（Phase 4 Task 18）。
@@ -19,7 +21,7 @@ import { resolveInsideRoot } from './path-guard.js'
  */
 
 /** 文件属性默认读取上限；与 domain 的单属性 256KB 上限对齐。 */
-export const DEFAULT_MAX_FILE_BYTES = 256 * 1024
+export const DEFAULT_MAX_FILE_BYTES = MAX_ATTRIBUTE_BYTES
 
 /** fs.Stats 的最小子集；测试可注入同名结构。 */
 export interface FileStatLike {
@@ -83,4 +85,27 @@ export function assertTextWithinLimit(displayPath: string, text: string, maxByte
 /** 默认 stat：lstat（不跟随 symlink），让符号链接在读取前被看见。 */
 export async function defaultFileStat(filePath: string): Promise<FileStatLike> {
   return lstat(filePath)
+}
+
+/** 复核已打开文件的身份，后续仅读该句柄；即使文件继续增长也至多读上限加一字节。 */
+export async function readBoundedFile(path: string, realRoot: string, maxBytes: number): Promise<string> {
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const info = await handle.stat()
+    assertRegularFile(path, info, maxBytes)
+    const target = await realpath(path)
+    if (!isInsideRoot(realRoot, target)) throw fail(invalid('文件越过项目根'))
+    const verified = await lstat(target)
+    if (verified.dev !== info.dev || verified.ino !== info.ino) throw fail(invalid('文件在读取前发生变化'))
+    const buffer = Buffer.allocUnsafe(maxBytes + 1)
+    let used = 0
+    while (used <= maxBytes) {
+      const { bytesRead } = await handle.read(buffer, used, buffer.length - used, null)
+      if (bytesRead === 0) return buffer.toString('utf8', 0, used)
+      used += bytesRead
+    }
+    throw fail(invalid(`文件超过 ${maxBytes} 字节上限`))
+  } finally {
+    await handle.close()
+  }
 }

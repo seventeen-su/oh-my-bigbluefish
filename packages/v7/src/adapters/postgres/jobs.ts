@@ -11,6 +11,7 @@ export const JOB_FINAL_FAILURE_ACTION = 'job-final-failure'
 export const JOB_RECOVERED_ACTION = 'job-recovered'
 
 interface AuditRow extends QueryResultRow {
+  total: string
   target_ids: string[] | null
   after: unknown
   created_at: Date | string
@@ -103,7 +104,7 @@ export class PostgresJobFailureLog implements JobFailureLog {
              select 1 from omb.audit_log r
              where r.action = $2
                and r.after->>'name' = $1
-               and r.created_at > f.created_at
+               and r.id > f.id
            )
          limit 1`,
         [name, JOB_RECOVERED_ACTION, JOB_FINAL_FAILURE_ACTION],
@@ -120,29 +121,20 @@ export class PostgresJobFailureLog implements JobFailureLog {
 
   async summary(limit = 5): Promise<JobFinalFailureSummary> {
     const pageSize = Number.isSafeInteger(limit) ? Math.min(20, Math.max(1, limit)) : 5
-    const unresolved = `not exists (
-      select 1 from omb.audit_log r
-      where r.action = $2
-        and r.after->>'name' = f.after->>'name'
-        and r.created_at > f.created_at
-    )`
-    const [count, rows] = await Promise.all([
-      this.db.query<{ count: string }>(
-        `select count(*)::text as count from omb.audit_log f
-         where f.action = $1 and ${unresolved}`,
-        [JOB_FINAL_FAILURE_ACTION, JOB_RECOVERED_ACTION],
-      ),
-      this.db.query<AuditRow>(
-        `select f.target_ids, f.after, f.created_at
+    // 计数与明细必须使用同一快照；并发事务的 now() 可能相同，按链上审计 id 判断先后。
+    const rows = await this.db.query<AuditRow>(
+      `select f.target_ids, f.after, f.created_at, count(*) over ()::text as total
          from omb.audit_log f
-         where f.action = $1 and ${unresolved}
-         order by f.created_at desc, f.id desc
-         limit $3`,
-        [JOB_FINAL_FAILURE_ACTION, JOB_RECOVERED_ACTION, pageSize],
-      ),
-    ])
+        where f.action = $1 and not exists (
+          select 1 from omb.audit_log r
+           where r.action = $2 and r.after->>'name' = f.after->>'name' and r.id > f.id
+        )
+        order by f.id desc
+        limit $3`,
+      [JOB_FINAL_FAILURE_ACTION, JOB_RECOVERED_ACTION, pageSize],
+    )
     return {
-      count: Number.parseInt(count.rows[0]?.count ?? '0', 10) || 0,
+      count: Number(rows.rows[0]?.total ?? 0),
       recent: rows.rows.map(mapFailure).filter((failure): failure is JobFinalFailure => failure !== undefined),
     }
   }

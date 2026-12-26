@@ -1,5 +1,6 @@
 import { realpath as fsRealpath } from 'node:fs/promises'
 import {
+  MAX_ATTRIBUTE_BYTES,
   isHostBoundDynamicKind,
   type CodeSpec,
   type DynamicSpec,
@@ -82,7 +83,27 @@ export class DefaultDynamicResolver implements DynamicResolver {
 
   async resolve(spec: DynamicSpec, context: DynamicContext): Promise<JsonValue | undefined> {
     const startDepth = Number.isFinite(context.depth) ? Math.max(0, Math.trunc(context.depth)) : 0
-    return this.resolveSpec(spec, context, startDepth, [])
+    // 深度限制不能限制扇出；同一次求值只读一次相同引用，阻止嵌套模板无界展开。
+    const reads = new Map<string, JsonValue | undefined>()
+    let remaining = 256
+    let bytes = 0
+    const getAttribute: DynamicContext['getAttribute'] = async (id, attr) => {
+      context.signal?.throwIfAborted()
+      if (--remaining < 0) throw fail(invalid('动态属性引用次数超过 256 次上限'))
+      const key = JSON.stringify([id, attr])
+      if (reads.has(key)) return reads.get(key)
+      const value = await context.getAttribute(id, attr)
+      if (value !== undefined) bytes += Buffer.byteLength(JSON.stringify(value))
+      if (bytes > 4 * MAX_ATTRIBUTE_BYTES) throw fail(invalid('动态引用输入超过 1 MiB 上限'))
+      reads.set(key, value)
+      return value
+    }
+    return this.resolveSpec(spec, {
+      depth: startDepth, now: context.now, attrs: context.attrs,
+      projectRoot: context.projectRoot, signal: context.signal, getAttribute,
+      readFile: (...args) => context.readFile(...args),
+      readTask: (...args) => context.readTask(...args),
+    }, startDepth, [])
   }
 
   private async resolveSpec(
@@ -164,7 +185,6 @@ export class DefaultDynamicResolver implements DynamicResolver {
   private async resolveRegex(
     spec: RegexSpec, context: DynamicContext, depth: number, trail: string[], portable: boolean,
   ): Promise<JsonValue | undefined> {
-    const regex = portable ? undefined : compileRegex(spec.source, spec.flags, '动态正则')
     let input: string
     if (spec.input.kind === 'literal') {
       input = spec.input.value
@@ -173,15 +193,22 @@ export class DefaultDynamicResolver implements DynamicResolver {
       if (value === undefined) return undefined
       input = typeof value === 'string' ? value : JSON.stringify(value)
     }
-    if (regex === undefined) {
-      // 只运行固定程序；快照的 pattern/flags/input 是数据，且匹配有可中断的预算。
-      const { value } = await this.sandbox.run('text.match(attrs.input, new RegExp(attrs.source, attrs.flags), attrs.group)', {
-        attrs: { input, source: spec.source, flags: spec.flags ?? '', group: spec.group ?? 0 },
-        now: context.now,
-      }, { timeoutMs: REGEX_TIMEOUT_MS })
-      return typeof value === 'string' ? value : undefined
-    }
-    return regex.exec(input)?.[spec.group ?? 0]
+    return this.matchPattern(spec, input, context.now)
+  }
+
+  private async matchPattern(
+    spec: Pick<RegexSpec, 'source' | 'flags' | 'group'>, input: string, now: string,
+  ): Promise<string | undefined> {
+    // 只执行固定程序；本地、快照和文件提取的模式与输入一律作为数据传入。
+    const { value } = await this.sandbox.run(
+      `let pattern
+       try { pattern = new RegExp(attrs.source, attrs.flags) } catch { return false }
+       return text.match(attrs.input, pattern, attrs.group)`,
+      { attrs: { input, source: spec.source, flags: spec.flags ?? '', group: spec.group ?? 0 }, now },
+      { timeoutMs: REGEX_TIMEOUT_MS },
+    )
+    if (value === false) throw fail(invalid('动态正则非法'))
+    return typeof value === 'string' ? value : undefined
   }
 
   private async resolveFile(spec: FileSpec, context: DynamicContext): Promise<JsonValue | undefined> {
@@ -190,7 +217,6 @@ export class DefaultDynamicResolver implements DynamicResolver {
       throw fail(invalid(`文件动态值需要 context.projectRoot 才能限制读取范围：${spec.path}`))
     }
     const resolved = resolveFilePath(root, spec.path)
-    let readable = resolved
     const [realRoot, realFile] = await Promise.all([
       this.realpath(root).catch(error => { throw fail(notFound(`项目根不可读：${root}（${messageOf(error)}）`)) }),
       this.realpath(resolved).catch(error => { throw fail(notFound(`文件不存在：${spec.path}（${messageOf(error)}）`)) }),
@@ -198,10 +224,9 @@ export class DefaultDynamicResolver implements DynamicResolver {
     if (!isInsideRoot(realRoot, realFile)) {
       throw fail(invalid(`文件符号链接越过项目根：${spec.path}`))
     }
-    readable = realFile
-    const info = await this.statFile(readable).catch(error => { throw fail(statError(error, spec.path)) })
+    const info = await this.statFile(realFile).catch(error => { throw fail(statError(error, spec.path)) })
     assertRegularFile(spec.path, info, this.maxFileBytes)
-    const text = await this.readTextFile(context, readable, spec.path)
+    const text = await this.readTextFile(context, realFile, spec.path, realRoot)
     const extract = spec.extract
     if (extract === undefined || extract.kind === 'text') return text
     if (extract.kind === 'json') {
@@ -211,18 +236,14 @@ export class DefaultDynamicResolver implements DynamicResolver {
       if (!pointer.found) throw fail(notFound(`JSON 路径未命中：${extract.pointer}（${spec.path}）`))
       return pointer.value
     }
-    const regex = compileRegex(extract.source, extract.flags, `文件 ${spec.path} 的提取正则`)
-    const match = regex.exec(text)
-    if (match === null) return undefined
-    const captured = match[extract.group ?? 0]
-    return captured === undefined ? undefined : captured
+    return this.matchPattern(extract, text, context.now)
   }
 
   private async resolveCode(spec: CodeSpec, context: DynamicContext, depth: number, trail: string[]): Promise<JsonValue | undefined> {
-    const refs: Record<string, Record<string, JsonValue | null>> = {}
+    const refs: Record<string, Record<string, JsonValue | null>> = Object.create(null)
     for (const ref of scanCodeRefs(spec.source)) {
       const value = await this.readRef(context, ref.entityId, ref.attr, depth + 1, trail)
-      const perEntity = refs[ref.entityId] ?? {}
+      const perEntity: Record<string, JsonValue> = refs[ref.entityId] ?? Object.create(null)
       perEntity[ref.attr ?? ''] = value === undefined ? null : value
       refs[ref.entityId] = perEntity
     }
@@ -255,16 +276,16 @@ export class DefaultDynamicResolver implements DynamicResolver {
     if (policy === undefined) throw fail({ code: 'unsupported', message: 'url 动态值默认关闭：需要宿主显式启用并配置 allowlist' })
     const text = await fetchUrlText(url, policy, context.signal)
     if (spec.jsonPath === undefined || spec.jsonPath.trim().length === 0) return text
-    const document = parseJsonText(text, `url ${url.toString()} 的响应不是合法 JSON`)
+    const document = parseJsonText(text, `url ${url.origin} 的响应不是合法 JSON`)
     const pointer = resolveJsonPath(document, spec.jsonPath)
-    if (!pointer.found) throw fail(notFound(`JSON 路径未命中：${spec.jsonPath}（${url.toString()}）`))
+    if (!pointer.found) throw fail(notFound(`JSON 路径未命中：${spec.jsonPath}（${url.origin}）`))
     return pointer.value
   }
 
-  private async readTextFile(context: DynamicContext, resolvedPath: string, originalPath: string): Promise<string> {
+  private async readTextFile(context: DynamicContext, resolvedPath: string, originalPath: string, realRoot: string): Promise<string> {
     let text: unknown
     try {
-      text = await context.readFile(resolvedPath)
+      text = await context.readFile(resolvedPath, realRoot, this.maxFileBytes)
     } catch (error) {
       const omb = contextError(error, `读取文件失败：${originalPath}`)
       if (omb.code !== 'internal') throw fail(omb)
@@ -342,14 +363,6 @@ function templateText(value: JsonValue | undefined): string {
   if (value === undefined) return ''
   if (typeof value === 'string') return value
   return JSON.stringify(value)
-}
-
-function compileRegex(source: string, flags: string | undefined, label: string): RegExp {
-  try {
-    return new RegExp(source, flags)
-  } catch (error) {
-    throw fail(invalid(`${label}非法：${error instanceof Error ? error.message : String(error)}`))
-  }
 }
 
 function parseJsonText(text: string, message: string): JsonValue {

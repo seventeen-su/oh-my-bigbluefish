@@ -145,8 +145,8 @@ export function createEmbedReaction(deps: {
         // 不是实体事件却注册到了实体 topic：抛错让 relay 走退避/死信，问题在 status 可见。
         throw new Error(`outbox ${event.topic} 事件缺少 entityId（event_id=${event.eventId}）`)
       }
-      const entity = await deps.store.get(entityId, { includeArchived: true })
-      if (entity === undefined) return
+      const entity = await deps.store.get(entityId)
+      if (entity === undefined || !entity.isCurrent || entity.archivedAt !== undefined || entity.lifecycle !== 'active') return
       const text = embeddingText(entity.attributes)
       if (text.trim().length === 0) return
       if (!(await deps.embedder.available().catch(() => false))) {
@@ -197,11 +197,11 @@ export function createRefreshReaction(deps: {
       if (entityId === undefined) {
         throw new Error(`outbox ${event.topic} 事件缺少 entityId（event_id=${event.eventId}）`)
       }
-      const entity = await deps.store.get(entityId, { includeArchived: true })
-      if (entity === undefined) return
-      // 归档实体自身不再刷新；只有 Created/Patched 需要把新 spec/缺失缓存补上。
-      if ((event.topic === 'EntityCreated' || event.topic === 'EntityPatched')
-        && entity.attributes.some(attribute => attribute.value.kind === 'dynamic')) {
+      // 归档后仍需刷新失效的依赖方；自身不可用不能提前返回，暂停的迁移表达式也不触发求值。
+      const entity = event.topic === 'EntityCreated' || event.topic === 'EntityPatched'
+        ? await deps.store.get(entityId) : undefined
+      if (entity?.isCurrent && entity.archivedAt === undefined && entity.lifecycle === 'active'
+        && entity.attributes.some(attribute => attribute.value.kind === 'dynamic' && attribute.value.spec.kind !== 'migrated')) {
         await deps.queue.enqueue(
           'omb.refresh',
           { entityId },
@@ -287,9 +287,8 @@ export function createConsolidationReaction(deps: {
       if (entityId === undefined) {
         throw new Error(`outbox ${event.topic} 事件缺少 entityId（event_id=${event.eventId}）`)
       }
-      const entity = await deps.store.get(entityId, { includeArchived: true })
-      // 已归档实体不再需要收敛/晋升；写入事务已处理看板，这里直接返回。
-      if (entity === undefined || entity.archivedAt !== undefined) return
+      const entity = await deps.store.get(entityId)
+      if (entity === undefined || !entity.isCurrent || entity.archivedAt !== undefined || entity.lifecycle !== 'active') return
       if (entity.kind === 'memory') {
         await deps.queue.enqueue(
           'omb.dedupe',

@@ -9,7 +9,8 @@
  * 不变量：加载期不因数据库不可用而抛；错误在首次真实调用时返回可重试错误；
  * `apply` 同步返回 disposer；钩子注册失败只记进 Supervisor，不抛宿主。
  */
-import { readFile, realpath } from 'node:fs/promises'
+import { realpath } from 'node:fs/promises'
+import { readBoundedFile } from '../../packages/v7/src/adapters/dynamic/file.js'
 import { OnnxEmbedder } from '../../packages/v7/src/adapters/embedding/index.js'
 import { DefaultDynamicResolver } from '../../packages/v7/src/adapters/dynamic/index.js'
 import { PostgresStore } from '../../packages/v7/src/adapters/postgres/store.js'
@@ -105,7 +106,6 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     ...(config.jobs ? { jobs: queue } : {}),
     clock,
     logger,
-    invalidateEmbedding: entityId => store.deleteEmbedding(entityId),
   })
   const dynamicService = new DynamicService({
     store,
@@ -124,7 +124,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
         : {}),
     }),
     clock,
-    readFile: path => readFile(path, 'utf8'),
+    readFile: readBoundedFile,
     taskReader: createDshTaskReader(ctx),
   })
   const retrievalConfig = createRetrievalConfig({ timezone: config.timeZone })
@@ -311,27 +311,31 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
   // 没有 Web 宿主时保持不可用，不影响 headless/desktop 的 OMB 功能。
   let routeHandle: ReturnType<typeof createTransferRoutes> | undefined
   let routesDisposed = false
+  const draining = new Set<Promise<void>>()
+  const retireRoutes = (): void => {
+    routeHandle?.dispose()
+    const pending = routeHandle?.drain?.()
+    routeHandle = undefined
+    if (pending !== undefined) {
+      draining.add(pending)
+      void pending.then(() => draining.delete(pending), () => draining.delete(pending))
+    }
+  }
   const transferRoutes = {
-    dispose: () => {
-      routesDisposed = true
-      routeHandle?.dispose()
-      routeHandle = undefined
-    },
+    dispose: () => { routesDisposed = true; retireRoutes() },
+    drain: async () => { await Promise.allSettled(draining) },
   }
   const installRoutes = (scope: HostContextLike): void => {
     if (routesDisposed) return
-    routeHandle?.dispose()
+    retireRoutes()
     routeHandle = createTransferRoutes(scope, {
       db: store.db, logger, ready: () => boot.startup.ensureReady(), targets: migration.targets,
       targetsSignature: migration.targetsSignature, requestAssignment: migration.request, activity: migration.status,
     })
-    if (routesDisposed) {
-      routeHandle.dispose()
-      routeHandle = undefined
-    }
+    if (routesDisposed) retireRoutes()
   }
   if (typeof ctx.inject === 'function') {
-    ctx.inject(['webServer'], installRoutes)
+    try { ctx.inject(['webServer'], installRoutes) } catch (error) { logger.warn('迁移路由注入失败', error) }
   } else {
     installRoutes(ctx)
   }

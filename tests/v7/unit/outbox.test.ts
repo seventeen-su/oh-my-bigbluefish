@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { OutboxRelay, type OutboxRelayOptions } from '../../../packages/v7/src/app/outbox/relay.js'
 import { ReactionRegistry } from '../../../packages/v7/src/app/outbox/registry.js'
 import { DEFAULT_RETRY_POLICY, normalizeRetryPolicy, planAttempt } from '../../../packages/v7/src/app/outbox/retry.js'
@@ -119,6 +119,11 @@ class MemoryOutboxStore implements OutboxStore {
     row.status = 'pending'
     row.availableAt = this.clock.now().getTime()
     return true
+  }
+
+  async nextDueAt(): Promise<string | undefined> {
+    const times = this.rows.filter(row => row.status === 'pending' || row.status === 'claimed').map(row => row.availableAt)
+    return times.length === 0 ? undefined : new Date(Math.min(...times)).toISOString()
   }
 
   async stats(): Promise<OutboxStats> {
@@ -484,6 +489,38 @@ describe('OutboxRelay', () => {
       expect(current.store.rows[0]?.status).toBe('done')
     } finally {
       await relay.stop()
+    }
+  })
+
+  it('没有新通知时按最早退避和租约到期逐次唤醒，清空后不保留定时器', async () => {
+    vi.useFakeTimers()
+    const current = harness()
+    const relay = relayOf(current)
+    const seen: number[] = []
+    current.store.seed({ eventId: 1, topic: 'probe' })
+    current.store.seed({ eventId: 2, topic: 'probe', status: 'claimed', availableAt: new Date(current.clock.now().getTime() + 500) })
+    current.registry.register('probe', {
+      name: 'retry-once',
+      run: event => {
+        seen.push(event.eventId)
+        if (seen.length === 1) throw new Error('retry')
+      },
+    })
+    try {
+      relay.start()
+      await relay.whenIdle()
+      expect(seen).toEqual([1])
+      for (const expected of [[1, 1], [1, 1, 2]]) {
+        expect(vi.getTimerCount()).toBe(1)
+        current.clock.advance(250)
+        await vi.advanceTimersByTimeAsync(250)
+        await relay.whenIdle()
+        expect(seen).toEqual(expected)
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      await relay.stop()
+      vi.useRealTimers()
     }
   })
 

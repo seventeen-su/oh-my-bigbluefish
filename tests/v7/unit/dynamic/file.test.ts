@@ -6,7 +6,7 @@ import {
   DEFAULT_MAX_FILE_BYTES,
   DefaultDynamicResolver,
 } from '../../../../packages/v7/src/adapters/dynamic/index.js'
-import { resolveFilePath } from '../../../../packages/v7/src/adapters/dynamic/file.js'
+import { readBoundedFile, resolveFilePath } from '../../../../packages/v7/src/adapters/dynamic/file.js'
 import { FakeContext, expectOmbError } from './helpers.js'
 
 let ROOT = ''
@@ -305,4 +305,11 @@ describe('file 路径闸门（纯函数）', () => {
   it('给定根内的普通相对路径当解析则返回绝对路径', () => {
     expect(resolveFilePath(ROOT, 'notes/a.txt')).toBe(path.resolve(ROOT, 'notes/a.txt'))
   })
+})
+
+it('实际文件句柄读取严格接受边界，拒绝超限和根外文件', async () => {
+  const file = path.resolve(ROOT, 'big.txt')
+  expect(await readBoundedFile(file, ROOT, 10)).toBe('0123456789')
+  await expectOmbError(readBoundedFile(file, ROOT, 9), 'invalid-input', /上限/)
+  await expectOmbError(readBoundedFile(file, path.resolve(ROOT, 'notes'), 10), 'invalid-input', /越过项目根/)
 })

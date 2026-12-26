@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto'
+import { isCategory, isStateStatus } from '../domain/entity.js'
 import type { Entity, EntityKind, StateStatus, WriteEntityInput } from '../domain/entity.js'
 import type { RawAttributeValue } from '../domain/dynamic-spec.js'
-import { attributeValue, scopeOf } from '../domain/entity-access.js'
+import { attributeValue, getAttribute, scopeKey, scopeOf } from '../domain/entity-access.js'
 import { summarizeEvidence, shouldPromoteClue, type EvidenceRecord } from '../domain/evidence.js'
 import type { JsonValue } from '../domain/json.js'
 import { isPlainObject } from '../domain/json.js'
@@ -9,7 +11,7 @@ import { tokenize } from '../domain/text.js'
 import { normalizeWrite, deriveReferences, deriveSearchText, deriveTriggers } from '../domain/validation.js'
 import type { Clock } from '../ports/clock.js'
 import type { Logger } from '../ports/jobs.js'
-import type { MaintenanceQueries } from '../ports/maintenance.js'
+import type { BrokenReference, MaintenanceQueries } from '../ports/maintenance.js'
 import type { AuditEntry } from '../ports/observability.js'
 import type { SimilarEntity, Store, WriteOptions, WriteResult } from '../ports/store.js'
 import { evidenceForArtifact, verificationEvidence } from '../app/evidence.js'
@@ -40,7 +42,7 @@ const TITLE_MAX = 80
 const CHAIN_TITLE_MAX = 120
 /** 自动成组至少需要两个相似成员；候选自己不算。 */
 const AUTO_GROUP_MIN = 2
-/** 思维链成员只允许记忆、状态机与状态历史；链不能嵌套链。 */
+/** 自动成组不嵌入其他链；手工链仍允许嵌套。 */
 const GROUPABLE_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>(['memory', 'state', 'state_version'])
 
 function redact(text: string, max = 4_000): string {
@@ -67,7 +69,7 @@ function numbersOf(text: string): string[] {
 }
 
 function hasNegation(text: string): boolean {
-  return /(?:不|没|无|未|禁止|不要|不能|不可|从不|never|not|no)\b/i.test(text)
+  return /(?:不|没|无|未|禁止|\b(?:never|not|no)\b)/i.test(text)
 }
 
 function jaccard(left: readonly string[], right: readonly string[]): number {
@@ -82,7 +84,7 @@ function jaccard(left: readonly string[], right: readonly string[]): number {
 function combinedText(entity: Entity, fallback = ''): string {
   const title = attributeValue(entity, 'title')
   const body = attributeValue(entity, 'body')
-  return [typeof title === 'string' ? title : '', typeof body === 'string' ? body : '', fallback].filter(Boolean).join('\n')
+  return [typeof title === 'string' ? title : '', typeof body === 'string' ? body : ''].filter(Boolean).join('\n') || fallback
 }
 
 function optionalAttrs(entity: Entity): Record<string, RawAttributeValue> {
@@ -132,6 +134,11 @@ async function linkSimilar(deps: ConsolidationDeps, sourceId: string, similar: W
   return linked
 }
 
+function autoGroupCommandId(key: string): string {
+  // 大型图的成员列表可能超过 commandId 长度上限，属性仍保留可查询的完整组键。
+  return `job:auto-group:${createHash('sha256').update(key).digest('hex')}`
+}
+
 function groupableMembers(sourceId: string, similar: readonly SimilarEntity[]): SimilarEntity[] {
   const seen = new Set<string>([sourceId])
   const members: SimilarEntity[] = []
@@ -178,7 +185,8 @@ async function autoGroupSimilar(deps: ConsolidationDeps, source: Entity, similar
       attrs: { autoGroupKey: key, source: 'extract' },
     }
     // chain 的写入审计由 store.write 记账（actor=origin=job），不另造 action。
-    if (await writeCandidate(deps.store, candidate) !== undefined) return true
+    const result = await writeCandidate(deps.store, candidate, { commandId: autoGroupCommandId(key) })
+    if (result !== undefined) return result.deduped === undefined
     deps.logger?.warn(`抽取后自动成组被校验拒绝：${source.id}`)
     return false
   } catch (error) {
@@ -312,7 +320,7 @@ function candidateFromArtifact(artifact: { id: string; source: string; kind: str
       kind: 'state',
       scope: { kind: 'project', projectKey },
       title: `目标：${redact(objective, TITLE_MAX)}`,
-      status: 'in_progress',
+      status: mapStatus(goal['status']),
       time: now,
       attrs: {
         body: objective,
@@ -328,7 +336,7 @@ function candidateFromArtifact(artifact: { id: string; source: string; kind: str
   }
   if (artifact.kind.startsWith('team/') || artifact.kind.startsWith('task/')) {
     const task = isPlainObject(payload['task']) ? payload['task'] : payload
-    const title = stringField(task, 'title') ?? stringField(task, 'name')
+    const title = stringField(task, 'title') ?? stringField(task, 'subject') ?? stringField(task, 'name')
     const description = stringField(task, 'description') ?? stringField(task, 'body') ?? title
     if (title === undefined || description === undefined || projectKey === undefined) return undefined
     return {
@@ -374,13 +382,14 @@ interface ArtifactOutcome {
  * 单个 artifact 的抽取（事件驱动入口与周期兜底共用）：
  * - 写入候选时附带 `evidenceForArtifact` 的证据（session/文件主题），线索晋升才有真实来源；
  * - 候选写失败不标记 processed，让队列重试；
- * - 结束后不再跑 conflict（定向 conflict 由 EntityCreated/Patched reaction 触发；
- *   周期兜底由 handleExtract 在整批结束后跑一次）。
+ * - 创建和收敛更新用同一 artifact 命令键：提交后、标记 processed 前崩溃，重试不重复推进状态；
+ * - 冲突检测由 EntityCreated/Patched 事件与独立的 conflict 定时任务负责。
  */
 async function processArtifact(
   deps: ConsolidationDeps,
   artifact: { id: string; source: string; kind: string; content: string; metadata: JsonValue; sessionId?: string },
   now: string,
+  retryCreationRace = true,
 ): Promise<ArtifactOutcome> {
   const candidate = candidateFromArtifact(artifact, now)
   if (candidate === undefined) {
@@ -388,17 +397,18 @@ async function processArtifact(
     return { written: 0, skipped: 1, grouped: 0 }
   }
   try {
+    const command = { commandId: `${JOB_EXTRACT}:${artifact.id}`, actor: JOB_EXTRACT, source: JOB_EXTRACT }
     const attrs = candidate.attrs ?? {}
     const goalId = typeof attrs.goalId === 'string' ? attrs.goalId : undefined
     const taskId = typeof attrs.taskId === 'string' ? attrs.taskId : undefined
     const convergeName = goalId !== undefined ? 'goalId' : taskId !== undefined ? 'taskId' : undefined
     const convergeValue = goalId ?? taskId
     const existing = convergeName !== undefined && convergeValue !== undefined
-      ? await deps.store.findByAttribute?.(convergeName, convergeValue, 'state')
+      ? await deps.store.findByAttribute?.(convergeName, convergeValue, 'state', scopeKey(candidate.scope))
       : undefined
     if (existing !== undefined) {
       const existingEntity = await deps.store.get(existing, { includeArchived: false })
-      if (existingEntity === undefined) return { written: 0, skipped: 1, grouped: 0 }
+      if (existingEntity === undefined || existingEntity.lifecycle !== 'active') throw new Error('抽取目标已变化，请重试')
       const patch = candidate.kind === 'state'
         ? {
             id: existing,
@@ -410,8 +420,8 @@ async function processArtifact(
             origin: 'job',
           }
         : { id: existing, expectedRevision: existingEntity.revision, attrs, origin: 'job' }
-      const patched = await deps.updateService.update(patch, { actor: JOB_EXTRACT, source: JOB_EXTRACT })
-      if (!patched.ok) return { written: 0, skipped: 1, grouped: 0 }
+      const patched = await deps.updateService.update(patch, command)
+      if (!patched.ok) throw new OmbFailure(patched.error)
       const grouped = await autoGroupAfterUpdate(deps, patched.value.entity) ? 1 : 0
       await deps.store.markArtifactProcessed(artifact.id)
       return { written: 1, skipped: 0, grouped, entityId: existing }
@@ -421,7 +431,7 @@ async function processArtifact(
       kind: artifact.kind,
       ...(artifact.sessionId !== undefined ? { sessionId: artifact.sessionId } : {}),
     }, now)
-    const writtenResult = await writeCandidate(deps.store, candidate, { evidence })
+    const writtenResult = await writeCandidate(deps.store, { ...candidate, origin: 'job' }, { ...command, evidence })
     if (writtenResult === undefined) {
       await deps.store.markArtifactProcessed(artifact.id)
       return { written: 0, skipped: 1, grouped: 0 }
@@ -431,6 +441,11 @@ async function processArtifact(
     await deps.store.markArtifactProcessed(artifact.id)
     return { written: 1, skipped: 0, grouped, entityId: writtenResult.entity.id }
   } catch (error) {
+    // 另一个事件先创建了状态机。只重查一次，走正常 CAS 更新；其余错误交给队列重试。
+    if (retryCreationRace && error instanceof OmbFailure && error.error.code === 'conflict'
+      && isPlainObject(error.error.details) && error.error.details['extractTargetCreated'] === true) {
+      return processArtifact(deps, artifact, now, false)
+    }
     // 写失败不能标记 processed：让队列重试，否则候选会永久丢失。
     deps.logger?.warn(`抽取候选写入失败：${artifact.id}`, error)
     throw error
@@ -449,8 +464,6 @@ export async function handleExtract(deps: ConsolidationDeps, limit = 20): Promis
     skipped += outcome.skipped
     grouped += outcome.grouped
   }
-  // 抽取完成后再跑冲突检测；定向冲突已由写入事件触发，这里是周期兜底。
-  await handleConflict(deps)
   return { written, skipped, grouped }
 }
 
@@ -484,18 +497,25 @@ function attributeOverlap(left: Entity, right: Entity): boolean {
  * 返回是否真的合并了一个 duplicate。
  */
 async function dedupeEntity(deps: ConsolidationDeps, entity: Entity, snippet = ''): Promise<boolean> {
-  if (entity.kind !== 'memory' || entity.pinned || entity.archivedAt !== undefined || entity.lifecycle !== 'active') return false
+  if (entity.kind !== 'memory' || !entity.isCurrent || entity.pinned || entity.archivedAt !== undefined || entity.lifecycle !== 'active') return false
   const text = combinedText(entity, snippet)
   const tokens = tokenize(text, 32)
   if (tokens.length < 3) return false
-  const hits = await deps.store.fulltext({ query: text, tokens, limit: 5, kind: 'memory' })
+  const scope = scopeOf(entity)
+  const category = attributeValue(entity, 'category')
+  if (typeof category !== 'string' || !isCategory(category)) return false
+  const filter = {
+    kind: 'memory' as const, category, scope: scope.kind, limit: 5,
+    ...(scope.kind === 'project' ? { projectKey: scope.projectKey } : {}),
+  }
+  const hits = await deps.store.fulltext({ ...filter, query: text, tokens })
   const candidates = new Map(hits.map(hit => [hit.entityId, { hit, vector: false }]))
   if (deps.embedder !== undefined) {
     try {
       const vectors = await deps.embedder.embed([text])
       const embedding = vectors[0]
       if (embedding !== undefined) {
-        const vectorHits = await deps.store.vector({ embedding, kind: 'memory', limit: 5 })
+        const vectorHits = await deps.store.vector({ ...filter, embedding, model: deps.embedder.model })
         for (const hit of vectorHits) {
           if (hit.rawScore < 0.9) continue
           candidates.set(hit.entityId, { hit, vector: true })
@@ -509,30 +529,32 @@ async function dedupeEntity(deps: ConsolidationDeps, entity: Entity, snippet = '
     if (hit.entityId === entity.id) continue
     const other = await deps.store.get(hit.entityId)
     if (other === undefined || other.archivedAt !== undefined || other.lifecycle !== 'active') continue
+    // 相似检索可以跨项目，自动合并不行；命中到重读之间也可能已被置顶或修改。
+    if (!other.isCurrent || other.pinned || scopeKey(scopeOf(other)) !== scopeKey(scope) || attributeValue(other, 'category') !== category) continue
     const otherText = combinedText(other)
     const textSimilar = jaccard(tokens, tokenize(otherText, 32)) >= 0.82
     if (!textSimilar && !vector && !attributeOverlap(entity, other)) continue
     if (numbersOf(text).join(',') !== numbersOf(otherText).join(',')) continue
-    const canonical = entity.createdAt <= other.createdAt ? entity : other
+    if (hasNegation(text) !== hasNegation(otherText) || conflictingAttributes(entity, other)) continue
+    const earlier = entity.createdAt === other.createdAt ? entity.id < other.id : entity.createdAt < other.createdAt
+    const canonical = earlier ? entity : other
     const duplicate = canonical.id === entity.id ? other : entity
-    const mergedAttrs = { ...optionalAttrs(duplicate), ...optionalAttrs(canonical) }
-    const patched = await deps.updateService.update({
-      id: canonical.id,
-      expectedRevision: canonical.revision,
-      attrs: mergedAttrs,
-      origin: 'job',
-    }, { actor: JOB_DEDUPE, source: JOB_DEDUPE })
-    if (!patched.ok) continue
-    await deps.store.link({ fromId: duplicate.id, toId: canonical.id, relation: 'merged_into', source: 'job', origin: 'job' })
-    await deps.store.link({ fromId: canonical.id, toId: duplicate.id, relation: 'merged_from', source: 'job', origin: 'job' })
-    await deps.store.archive(duplicate.id, 'merged', 'job:dedupe')
-    return true
+    try {
+      if (await deps.queries.mergeMemories(canonical, duplicate)) return true
+    } catch (error) {
+      if (!(error instanceof OmbFailure) || (error.error.code !== 'conflict' && error.error.code !== 'archived')) throw error
+      await recordSkippedAudit(skipAuditWriter(deps.store, deps.logger), {
+        action: 'auto-archive-skipped', actor: JOB_DEDUPE, targetId: duplicate.id, error: error.error,
+        after: { skipped: true, reason: 'merged', canonicalId: canonical.id },
+      })
+      return false
+    }
   }
   return false
 }
 
 export async function handleDedupe(deps: ConsolidationDeps, limit = 30): Promise<{ merged: number }> {
-  const recent = await deps.queries.recent(limit)
+  const recent = await deps.queries.recent(limit, { kind: 'memory', excludePinned: true })
   const memories = recent.filter(item => item.kind === 'memory' && !item.pinned)
   let merged = 0
   for (const item of memories) {
@@ -574,7 +596,7 @@ function conflictingAttributes(left: Entity, right: Entity): boolean {
 
 /** 单实体冲突检测（事件驱动入口）：只和该实体的全文近邻比较，不扫最近 30 条。 */
 async function conflictForEntity(deps: ConsolidationDeps, entity: Entity): Promise<number> {
-  if (entity.kind !== 'memory' || entity.lifecycle !== 'active') return 0
+  if (entity.kind !== 'memory' || entity.lifecycle !== 'active' || !entity.isCurrent || entity.archivedAt !== undefined) return 0
   const title = attributeValue(entity, 'title')
   const text = typeof title === 'string' && title.trim().length > 0 ? title : combinedText(entity)
   if (text.trim().length === 0) return 0
@@ -600,7 +622,7 @@ async function conflictForEntity(deps: ConsolidationDeps, entity: Entity): Promi
 }
 
 export async function handleConflict(deps: ConsolidationDeps, limit = 30): Promise<{ linked: number }> {
-  const recent = await deps.queries.recent(limit)
+  const recent = await deps.queries.recent(limit, { kind: 'memory' })
   const facts = recent.filter(item => item.kind === 'memory')
   let linked = 0
   for (const item of facts) {
@@ -629,13 +651,12 @@ export async function handleConflictFor(deps: ConsolidationDeps, entityId: strin
  * - 旧 `evidence: ['session:a','session:b']` 属性不再作为晋升依据（没有系统写入者）。
  */
 async function promoteClueEntity(deps: ConsolidationDeps, entity: Entity): Promise<boolean> {
-  if (entity.kind !== 'memory' || entity.archivedAt !== undefined || entity.lifecycle !== 'active') return false
+  if (entity.kind !== 'memory' || !entity.isCurrent || entity.archivedAt !== undefined || entity.lifecycle !== 'active') return false
   if (attributeValue(entity, 'category') !== 'clue') return false
-  await handleReferenceRotForSource(deps, entity.id)
+  if ((await handleReferenceRotForSource(deps, entity.id)).marked > 0) return false
   const read = await deps.queries.evidenceFor(entity.id)
-  const records: readonly EvidenceRecord[] = read.contentHash === undefined
-    ? read.evidence
-    : read.evidence.filter(record => record.contentHash === read.contentHash)
+  if (read.contentHash === undefined) return false
+  const records: readonly EvidenceRecord[] = read.evidence.filter(record => record.contentHash === read.contentHash)
   const summary = summarizeEvidence(records)
   if (!shouldPromoteClue(summary)) return false
   const now = deps.clock.iso()
@@ -649,19 +670,17 @@ async function promoteClueEntity(deps: ConsolidationDeps, entity: Entity): Promi
     expectedRevision: entity.revision,
     category: 'fact',
     attrs: { promotedFrom: 'clue', promotedAt: now },
-    origin: 'job',
   }, {
     actor: JOB_CLUE_PROMOTE,
     source: JOB_CLUE_PROMOTE,
     evidence: [verificationEvidence({ entityId: entity.id, now, verified: true, detail })],
   })
+  if (!result.ok && result.error.code !== 'conflict' && result.error.code !== 'archived') throw new OmbFailure(result.error)
   return result.ok
 }
 
 export async function handleCluePromote(deps: ConsolidationDeps, limit = 30): Promise<{ promoted: number }> {
-  // 线索转事实前必须先跑引用腐化，避免把已失效引用固化。
-  await handleReferenceRot(deps)
-  const recent = await deps.queries.recent(limit)
+  const recent = await deps.queries.recent(limit, { kind: 'memory', category: 'clue' })
   const clues = recent.filter(item => item.kind === 'memory' && item.category === 'clue')
   let promoted = 0
   for (const item of clues) {
@@ -737,7 +756,8 @@ export async function handleLinkSuggest(deps: ConsolidationDeps, limit = 50): Pr
       origin: 'job',
       attrs: { autoGroupKey: key, source: 'link-suggest' },
     }
-    if (await writeCandidate(deps.store, candidate) !== undefined) grouped += 1
+    const result = await writeCandidate(deps.store, candidate, { commandId: autoGroupCommandId(key) })
+    if (result !== undefined && result.deduped === undefined) grouped += 1
   }
   return { linked, grouped }
 }
@@ -828,18 +848,18 @@ export async function handleForget(
 
 export async function handleEmbedSweep(deps: ConsolidationDeps, limit = 20): Promise<{ embedded: number }> {
   if (deps.embedder === undefined) return { embedded: 0 }
-  const ids = await deps.queries.missingEmbeddings(limit)
+  const ids = await deps.queries.missingEmbeddings(limit, deps.embedder.model)
   let embedded = 0
   for (const id of ids) {
     try {
-      const entity = await deps.store.get(id, { includeArchived: true })
-      if (entity === undefined || entity.lifecycle !== 'active') continue
+      const entity = await deps.store.get(id)
+      if (entity === undefined || !entity.isCurrent || entity.archivedAt !== undefined || entity.lifecycle !== 'active') continue
       const text = deriveSearchText(entity.attributes)
       if (text.trim().length === 0) continue
       const vectors = await deps.embedder.embed([text])
       const vector = vectors[0]
       if (vector === undefined) continue
-      await deps.store.upsertEmbedding(id, deps.embedder.model, deps.embedder.dims, vector)
+      await deps.store.upsertEmbedding(id, deps.embedder.model, deps.embedder.dims, vector, entity.revision, text)
       embedded += 1
     } catch (error) {
       deps.logger?.warn(`补齐向量失败：${id}`, error)
@@ -848,12 +868,13 @@ export async function handleEmbedSweep(deps: ConsolidationDeps, limit = 20): Pro
   return { embedded }
 }
 
-const STATUS_VALUES = new Set<StateStatus>(['completed', 'in_progress', 'waiting', 'blocked', 'not_started', 'discarded'])
-
-/** 状态机可通过可选动态属性 statusRule 自动推进状态（regex/code 等求值后必须是六态之一）。 */
-function statusRuleOf(entity: Entity): StateStatus | undefined {
-  const value = attributeValue(entity, 'statusRule')
-  return typeof value === 'string' && STATUS_VALUES.has(value as StateStatus) ? value as StateStatus : undefined
+/** 失败时数据库保留旧缓存；只有有效期内且本轮可用的动态规则才能自动改状态。 */
+function statusRuleOf(entity: Entity, now: number): StateStatus | undefined {
+  const rule = getAttribute(entity, 'statusRule')?.value
+  if (rule?.kind !== 'dynamic' || rule.spec.kind === 'migrated' || rule.stale || rule.lastError !== undefined) return undefined
+  const cachedAt = Date.parse(rule.cachedAt ?? '')
+  if (!Number.isFinite(cachedAt) || cachedAt + (rule.staleAfterMs ?? 300_000) <= now) return undefined
+  return typeof rule.cachedValue === 'string' && isStateStatus(rule.cachedValue) ? rule.cachedValue : undefined
 }
 
 export interface RefreshJobOptions {
@@ -865,7 +886,6 @@ export interface RefreshJobOptions {
 }
 
 const REFRESH_MAX_ATTRIBUTES = 4
-const DEPENDENCY_REFRESH_MAX_ATTRIBUTES = 8
 
 async function refreshTarget(
   deps: ConsolidationDeps,
@@ -879,9 +899,11 @@ async function refreshTarget(
     max: options.max,
     ...(options.projectRoot === undefined ? {} : { projectRoot: options.projectRoot }),
   })
-  if (entity === undefined) return { refreshed: false, statusUpdated: false, skipped: false }
+  if (entity === undefined || !entity.isCurrent || entity.archivedAt !== undefined || entity.lifecycle !== 'active') {
+    return { refreshed: false, statusUpdated: false, skipped: false }
+  }
   if (entity.kind !== 'state') return { refreshed: true, statusUpdated: false, skipped: false }
-  const next = statusRuleOf(entity)
+  const next = statusRuleOf(entity, deps.clock.now().getTime())
   if (next === undefined || next === attributeValue(entity, 'status')) {
     return { refreshed: true, statusUpdated: false, skipped: false }
   }
@@ -889,12 +911,10 @@ async function refreshTarget(
     id,
     expectedRevision: entity.revision,
     status: next,
-    origin: 'job',
   }, { actor: SYSTEM_REFRESH, source: SYSTEM_REFRESH })
   if (updated.ok) return { refreshed: true, statusUpdated: true, skipped: false }
-  if (updated.error.code !== 'conflict' && updated.error.code !== 'archived') {
-    deps.logger?.warn(`动态状态更新失败：${id}`, updated.error.message)
-    return { refreshed: true, statusUpdated: false, skipped: false }
+  if (updated.error.code !== 'conflict' && updated.error.code !== 'archived' && updated.error.code !== 'not-found') {
+    throw new OmbFailure(updated.error)
   }
   await recordSkippedAudit(skipAuditWriter(deps.store, deps.logger), {
     action: 'auto-status-skipped',
@@ -937,13 +957,15 @@ export async function handleRefresh(
       if (result.statusUpdated) statusUpdated += 1
       if (result.skipped) skipped += 1
     } catch (error) {
+      // 定向任务的失败必须让队列看见；周期兜底仍隔离单条异常，不阻塞其余实体。
+      if (options.entityId !== undefined || options.dependencyRoot !== undefined) throw error
       deps.logger?.warn(`动态属性刷新失败：${id}`, error)
     }
   }
   if (options.dependencyRoot !== undefined) {
     const targets = await deps.queries.dependencyTargets(options.dependencyRoot, limit)
     for (const target of targets) {
-      await apply(target.entityId, false, DEPENDENCY_REFRESH_MAX_ATTRIBUTES)
+      await apply(target.entityId, false, REFRESH_MAX_ATTRIBUTES)
     }
     return { refreshed, statusUpdated, skipped }
   }
@@ -960,11 +982,9 @@ export async function handleAttrAlias(deps: ConsolidationDeps, limit = 10): Prom
   const candidates = await deps.queries.attrAliasCandidates(limit)
   let renamed = 0
   for (const candidate of candidates) {
-    const from = candidate.usage >= 3 ? candidate.alias : candidate.name
-    const to = from === candidate.alias ? candidate.name : candidate.alias
+    const { alias: from, name: to } = candidate
     if (from === to) continue
     const affected = await deps.queries.renameAttribute(from, to)
-    for (const id of affected) await deps.store.rebuildView(id)
     renamed += affected.length
   }
   return { renamed }
@@ -972,7 +992,7 @@ export async function handleAttrAlias(deps: ConsolidationDeps, limit = 10): Prom
 
 async function markBrokenReferences(
   deps: ConsolidationDeps,
-  broken: readonly { sourceId: string; sourceAttr: string; sourceOrdinal: number; targetId: string; targetAttr: string }[],
+  broken: readonly BrokenReference[],
 ): Promise<number> {
   const now = deps.clock.iso()
   let marked = 0
@@ -984,6 +1004,7 @@ async function markBrokenReferences(
       undefined,
       now,
       `reference-rot: ${reference.targetId}#${reference.targetAttr}`,
+      reference.guard,
     )
     marked += 1
   }

@@ -477,6 +477,17 @@ describe('默认 node 传输层（localhost 真连接）', () => {
     await new Promise<void>(resolve => server.close(() => resolve()))
   })
 
+  it('默认传输层实际连接固定的域名解析地址，错误不回显查询参数', async () => {
+    const broker = new EgressBroker({
+      allowlist: ['fixture.invalid'], allowPrivateAddresses: true,
+      resolve: async () => [addr('127.0.0.1')],
+    })
+    const host = origin.replace('127.0.0.1', 'fixture.invalid')
+    expect(await broker.fetchText(new URL(`${host}/hello`))).toBe('hello localhost')
+    const error = await expectOmbError(broker.fetchText(new URL(`${host}/missing?key=private`)), 'not-found')
+    expect(error.message).not.toContain('private')
+  })
+
   it('给定显式允许私网当请求本地服务则经默认传输层返回正文', async () => {
     const broker = new EgressBroker({
       allowlist: ['127.0.0.1'],

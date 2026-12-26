@@ -246,7 +246,7 @@ export function createConsolidationScheduler(deps: ConsolidationSchedulerDeps): 
           })
           return
         }
-        const bucket = periodOf(ctx.now, schedule.intervalMs)
+        const bucket = periodOfPayload(task.payload, schedule.intervalMs, ctx.now)
         await deps.queue.enqueue(job, { trigger: CONSOLIDATION_TRIGGER, job }, {
           singletonKey: `${job}:${bucket}`,
           retryLimit: 3,

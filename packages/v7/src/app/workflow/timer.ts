@@ -1,3 +1,4 @@
+import { WorkerWake } from '../outbox/worker-wake.js'
 import type { Clock } from '../../ports/clock.js'
 import {
   DEFAULT_RETRY_POLICY,
@@ -57,7 +58,6 @@ export interface TimerWorkerStats {
   readonly lastError?: string
 }
 
-const MAX_SLEEP_MS = 2_000_000_000
 const DB_RETRY_DELAY_MS = 1_000
 
 export function emptyTimerTickSummary(): TimerTickSummary {
@@ -84,9 +84,7 @@ export class TimerWorker {
   private unsubscribe: (() => void) | undefined
   private loop: Promise<void> | undefined
   private tail: Promise<void> = Promise.resolve()
-  private readonly waiters = new Set<() => void>()
-  private readonly idleWaiters = new Set<() => void>()
-  private wakePending = false
+  private readonly waiter = new WorkerWake()
   private lastError: string | undefined
   private readonly totals: TimerTotals = { claimed: 0, fired: 0, retried: 0, dead: 0, released: 0, lost: 0 }
 
@@ -115,7 +113,6 @@ export class TimerWorker {
     if (this.started) return
     this.started = true
     this.stopping = false
-    this.wakePending = false
     if (this.deps.wake !== undefined) {
       try {
         this.unsubscribe = this.deps.wake.subscribe(() => this.wake())
@@ -131,7 +128,7 @@ export class TimerWorker {
     this.stopping = true
     this.unsubscribe?.()
     this.unsubscribe = undefined
-    this.resolveWaiters()
+    this.waiter.stop()
     const loop = this.loop
     this.loop = undefined
     if (loop !== undefined) await loop
@@ -141,17 +138,13 @@ export class TimerWorker {
 
   /** 叫醒事件循环；可重复、可早于 start 调用。 */
   wake(): void {
-    if (this.waiters.size > 0) this.resolveWaiters()
-    else this.wakePending = true
+    this.waiter.wake()
   }
 
   /** 当前是否已完全空闲（循环在等待下一次 wake/到期）。 */
   whenIdle(): Promise<void> {
     if (!this.started || this.stopping) return Promise.resolve()
-    if (this.waiters.size > 0) return Promise.resolve()
-    return new Promise<void>(resolve => {
-      this.idleWaiters.add(resolve)
-    })
+    return this.waiter.whenIdle()
   }
 
   /**
@@ -218,56 +211,14 @@ export class TimerWorker {
         const summary = await this.tick()
         if (this.stopping) break
         if (summary.claimed > 0) continue
-        await this.waitForNext()
+        await this.waiter.waitForNext(this.deps.store, this.deps.clock)
       } catch (error) {
         this.lastError = errorMessage(error)
         this.deps.logger?.error('timer worker 批处理失败', this.lastError)
         if (this.stopping) break
-        try {
-          await this.waitForNext()
-        } catch (waitError) {
-          this.lastError = errorMessage(waitError)
-          await sleep(DB_RETRY_DELAY_MS)
-        }
+        await this.waiter.wait(DB_RETRY_DELAY_MS)
       }
     }
-  }
-
-  private async waitForNext(): Promise<void> {
-    if (this.wakePending) {
-      this.wakePending = false
-      return
-    }
-    const delay = await this.nextWakeDelayMs()
-    const resumed = new Promise<void>(resolve => {
-      this.waiters.add(resolve)
-    })
-    let timer: ReturnType<typeof setTimeout> | undefined
-    if (delay !== undefined) {
-      timer = setTimeout(() => this.resolveWaiters(), Math.min(delay, MAX_SLEEP_MS))
-      timer.unref?.()
-    }
-    for (const resolve of [...this.idleWaiters]) resolve()
-    this.idleWaiters.clear()
-    await resumed
-    if (timer !== undefined) clearTimeout(timer)
-  }
-
-  private async nextWakeDelayMs(): Promise<number | undefined> {
-    const due = await this.deps.store.nextDueAt()
-    if (due === undefined) return undefined
-    const at = Date.parse(due)
-    if (Number.isNaN(at)) return undefined
-    return Math.max(0, at - this.deps.clock.now().getTime())
-  }
-
-  private resolveWaiters(): void {
-    const waiters = [...this.waiters]
-    this.waiters.clear()
-    for (const resolve of waiters) resolve()
-    const idle = [...this.idleWaiters]
-    this.idleWaiters.clear()
-    for (const resolve of idle) resolve()
   }
 
   private async runBatch(): Promise<TimerTickSummary> {
@@ -366,13 +317,6 @@ interface TimerTotals {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.trunc(value)))
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
 }
 
 function accumulate(target: TimerTotals, summary: TimerTickSummary): void {

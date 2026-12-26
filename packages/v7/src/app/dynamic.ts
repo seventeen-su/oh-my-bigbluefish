@@ -1,7 +1,7 @@
 import type { Attribute, Entity, Scope } from '../domain/entity.js'
 import type { DependencyStaleMark } from '../domain/dependency.js'
-import type { DynamicAttributeValue } from '../domain/dynamic-spec.js'
-import { scopeOf } from '../domain/entity-access.js'
+import { isHostBoundDynamicKind, type DynamicAttributeValue } from '../domain/dynamic-spec.js'
+import { scopeKey, scopeOf } from '../domain/entity-access.js'
 import type { JsonValue } from '../domain/json.js'
 import { OmbFailure, toOmbError } from '../domain/errors.js'
 import type { Clock } from '../ports/clock.js'
@@ -15,12 +15,13 @@ export interface DynamicServiceDeps {
   readonly store: Store
   readonly resolver: DynamicResolver
   readonly clock: Clock
-  readonly readFile?: (path: string) => Promise<string>
+  readonly readFile?: DynamicContext['readFile']
   readonly taskReader?: TaskReader
 }
 
 export interface DynamicRefreshOptions {
   readonly projectRoot?: string
+  readonly projectKey?: string
   readonly max?: number
   readonly signal?: AbortSignal
   readonly force?: boolean
@@ -101,6 +102,7 @@ export class DynamicService {
    * 刷新顺序按 depth（直接依赖在前）→ 标记时间；刷新成功后清除标记。
    */
   async refreshEntity(entity: Entity, options: DynamicRefreshOptions = {}): Promise<Entity> {
+    if (entity.archivedAt !== undefined || entity.lifecycle !== 'active' || !entity.isCurrent) return entity
     const now = this.deps.clock.iso()
     const nowMs = Date.parse(now)
     const dynamic = entity.attributes.filter(attribute =>
@@ -113,11 +115,10 @@ export class DynamicService {
     // 最近工作区根；查不到时退回旧语义（迁移前的 projectKey 就是 git root 路径），两者都
     // 没有时 file 动态值被 path-guard 拒绝——宁可不读，也不把 projectId 当路径去猜。
     const needsProjectRoot = dynamic.some(attribute => attribute.value.kind === 'dynamic' && attribute.value.spec.kind === 'file')
-    const projectRoot = options.projectRoot ?? (needsProjectRoot ? await this.projectRootFor(scope) : undefined)
-    const effectiveOptions: DynamicRefreshOptions = {
-      ...options,
-      ...(projectRoot !== undefined ? { projectRoot } : {}),
-    }
+    const sameProject = scope.kind === 'project' && (options.projectKey ?? options.projectRoot) === scope.projectKey
+    const projectRoot = (sameProject ? options.projectRoot : undefined)
+      ?? (needsProjectRoot ? await this.projectRootFor(scope) : undefined)
+    const effectiveOptions = { ...options, projectRoot, projectKey: scopeKey(scope) }
     const marks = await this.deps.store.dependencyMarks(entity.id)
     const markByAttribute = marksOf(marks)
     const ordered = [...dynamic].sort((left, right) => {
@@ -126,6 +127,7 @@ export class DynamicService {
       return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || left.ordinal - right.ordinal
     })
     let refreshed = 0
+    let context: DynamicContext | undefined
     for (const attribute of ordered) {
       if (attribute.value.kind !== 'dynamic') continue
       const mark = markByAttribute.get(markKey(attribute.name, attribute.ordinal))
@@ -134,26 +136,25 @@ export class DynamicService {
       if (options.force !== true && mark === undefined && due !== undefined && due > nowMs) continue
       if (refreshed >= (options.max ?? 4)) break
       refreshed += 1
-      const context = this.contextFor(entity.id, effectiveOptions, entity.attributes)
+      options.signal?.throwIfAborted()
+      context ??= this.contextFor(effectiveOptions, entity.attributes)
+      let value: JsonValue | undefined
+      let failure: string | undefined
       try {
-        const value = await this.deps.resolver.resolve(attribute.value.spec, context)
-        await this.deps.store.setAttributeCache(entity.id, attribute.name, attribute.ordinal, value, now)
-        await this.deps.store.clearDependencyMarks(entity.id, [{ name: attribute.name, ordinal: attribute.ordinal }])
+        value = await this.deps.resolver.resolve(attribute.value.spec, context)
       } catch (error) {
-        await this.deps.store.setAttributeCache(
-          entity.id,
-          attribute.name,
-          attribute.ordinal,
-          undefined,
-          now,
-          toOmbError(error).message,
-        )
-        // 失败保留标记：下一次读取/事件刷新必须继续看到 stale，而不是把旧值当新值。
+        failure = toOmbError(error).message
       }
+      // 写库错误不属于求值错误；不能重试成一次覆盖新缓存的失败写入。
+      options.signal?.throwIfAborted()
+      await this.deps.store.setAttributeCache(entity.id, attribute.name, attribute.ordinal, value, now, failure, {
+        revision: entity.revision, cachedAt: attribute.value.cachedAt, markToken: mark?.token,
+      })
     }
-    const reloaded = (await this.deps.store.get(entity.id, { includeArchived: true })) ?? entity
-    // 没有标记时不必再查一次：TTL 刷新不产生依赖 stale；并发写入的标记由下一次读取消费。
-    if (marks.length === 0) return reloaded
+    if (refreshed === 0) return annotateStale(entity, marks)
+    const reloaded = await this.deps.store.get(entity.id, { includeArchived: true })
+    if (reloaded === undefined) throw new OmbFailure({ code: 'not-found', message: '刷新目标已不可用' })
+    // 即使最初没有标记，也可能在异步解析时发生新的依赖写入。
     const remaining = await this.deps.store.dependencyMarks(entity.id)
     return annotateStale(reloaded, remaining)
   }
@@ -176,15 +177,14 @@ export class DynamicService {
         // 注册表不可读（未迁移/库抖动）时退回旧语义，不让动态刷新整批失败。
       }
     }
-    return scope.projectKey
+    return /^(?:\/(?!\/)|[a-z]:[\\/])/iu.test(scope.projectKey) ? scope.projectKey : undefined
   }
 
   private contextFor(
-    entityId: string,
     options: DynamicRefreshOptions,
     attributes?: readonly Attribute[],
   ): DynamicContext {
-    const attrs: Record<string, JsonValue> = {}
+    const attrs: Record<string, JsonValue> = Object.create(null)
     for (const attribute of attributes ?? []) {
       const value = rawValueOf(attribute)
       if (value !== undefined) attrs[attribute.name] = value
@@ -198,24 +198,29 @@ export class DynamicService {
       getAttribute: async (targetId: string, attr?: string): Promise<JsonValue | undefined> => {
         const entity = await this.deps.store.get(targetId, { includeArchived: true })
         if (entity === undefined) return undefined
+        // 单字段和整组引用遵守相同的边界。跨项目可以读取静态值，但不转发文件、任务等宿主表达式。
+        const sameScope = scopeKey(scopeOf(entity)) === options.projectKey
+        const readable = (attribute: Attribute): boolean => sameScope || attribute.value.kind !== 'dynamic'
+          || !isHostBoundDynamicKind(attribute.value.spec.kind)
         if (attr !== undefined) {
           const attribute = entity.attributes.find(item => item.name === attr)
-          return attribute === undefined ? undefined : rawValueOf(attribute)
+          return attribute === undefined || !readable(attribute) ? undefined : rawValueOf(attribute)
         }
-        const record: Record<string, JsonValue> = {}
+        const record: Record<string, JsonValue> = Object.create(null)
         // 引用不带 attr 时返回全部属性，包括 title/status/time 等必填属性；
         // 不能只返回可选属性，否则 ref 只能取到用户随手写的字段。
         for (const attribute of entity.attributes) {
+          if (!readable(attribute)) continue
           const value = rawValueOf(attribute)
           if (value !== undefined) record[attribute.name] = value
         }
         return record
       },
-      readFile: async (path: string): Promise<string> => {
+      readFile: async (path, root, maxBytes): Promise<string> => {
         if (this.deps.readFile === undefined) {
           throw new OmbFailure({ code: 'unsupported', message: '宿主未提供文件读取能力' })
         }
-        return this.deps.readFile(path)
+        return this.deps.readFile(path, root, maxBytes)
       },
       readTask: async (source, id, field): Promise<JsonValue | undefined> => {
         if (this.deps.taskReader === undefined) return undefined

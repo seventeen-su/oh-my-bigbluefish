@@ -1,3 +1,4 @@
+import type { DynamicCacheGuard } from '../domain/dependency.js'
 import type {
   Category,
   Entity,
@@ -83,6 +84,8 @@ export interface SimilarEntity {
 }
 
 export interface WriteResult {
+  /** 事务已提交，但写后相似建议超时或不可用。 */
+  readonly suggestionsUnavailable?: boolean
   readonly entity: Entity
   readonly similarAttributes: readonly SimilarAttribute[]
   readonly similarEntities: readonly SimilarEntity[]
@@ -198,6 +201,11 @@ export interface ResidentProfileSnapshot {
   readonly workspace?: ProfileChainOutline
 }
 
+export interface GraphScope {
+  readonly scope?: 'global' | 'project'
+  readonly projectKey?: string
+}
+
 export interface Store {
   write(input: NormalizedWrite, derived: DerivedWrite, options?: WriteOptions): Promise<WriteResult>
   get(id: string, options?: ReadOptions): Promise<Entity | undefined>
@@ -227,7 +235,7 @@ export interface Store {
   expand(
     seeds: readonly string[],
     hops: 1 | 2,
-    options?: { includeArchived?: boolean; timeoutMs?: number },
+    options?: GraphScope & { mode?: 'links' | 'chain' | 'both'; includeArchived?: boolean; timeoutMs?: number },
   ): Promise<Expansion[]>
   /**
    * 查询这些种子直接所属/自身就是的思维链 id。
@@ -235,7 +243,7 @@ export interface Store {
    * 仅靠 expansions 会丢失组标题与同组关系；该方法用于补上这一层组元数据。
    * 未实现时旧路径退化为只看 expansions，不伪造同组成员。
    */
-  chainIdsFor?(ids: readonly string[], timeoutMs?: number): Promise<readonly string[]>
+  chainIdsFor?(ids: readonly string[], timeoutMs?: number, scope?: GraphScope): Promise<readonly string[]>
   fulltext(spec: TextSearchSpec): Promise<ChannelHit[]>
   triggers(spec: TriggerSearchSpec): Promise<ChannelHit[]>
   singleChar(spec: TextSearchSpec): Promise<ChannelHit[]>
@@ -246,7 +254,7 @@ export interface Store {
    * 实体摘要批量读取。`timeoutMs` 是本次查询的剩余预算：适配器应把它变成服务端取消
    * （PostgreSQL 事务级 statement_timeout）；忽略它的旧实现仍可用，但做不到真取消。
    */
-  summaries(ids: readonly string[], timeoutMs?: number): Promise<EntitySummary[]>
+  summaries(ids: readonly string[], timeoutMs?: number, scope?: GraphScope): Promise<EntitySummary[]>
   /**
    * 精排富化：**一次批量查询**拿实体级先验字段（confidence/pinned/origin/采用率/标签）。
    * 返回顺序与入参无关，缺失的 id 不返回；调用方按缺失走中性策略。
@@ -273,7 +281,7 @@ export interface Store {
    * `timeoutMs` 与 `residentProfiles` 同义：T0 直读预算，超时由服务端取消。
    */
   residentPreferences?(limit: number, timeoutMs?: number): Promise<EntitySummary[]>
-  upsertEmbedding(entityId: string, model: string, dims: number, embedding: readonly number[]): Promise<void>
+  upsertEmbedding(entityId: string, model: string, dims: number, embedding: readonly number[], expectedRevision?: number, expectedText?: string): Promise<void>
   /** 正文变化后先删旧向量，避免重建完成前检索到过期语义。 */
   deleteEmbedding(entityId: string): Promise<void>
   setAttributeCache(
@@ -283,6 +291,7 @@ export interface Store {
     value: JsonValue | undefined,
     cachedAt: string,
     error?: string,
+    guard?: DynamicCacheGuard,
   ): Promise<void>
   /**
    * 依赖失效标记：上游实体 write/patch/archive 时在同一事务里落 `omb.dynamic_stale`，
@@ -350,7 +359,7 @@ export interface Store {
   /** 检索命中即记一次访问；旧 fake 可不实现。`timeoutMs` 同上，适配器尽力做服务端取消。 */
   markAccessed?(ids: readonly string[], timeoutMs?: number): Promise<void>
   /** 按静态属性值查活跃实体；后台收敛（goalId/taskId/自动分组键）使用。 */
-  findByAttribute?(name: string, value: JsonValue, kind?: EntityKind): Promise<string | undefined>
+  findByAttribute?(name: string, value: JsonValue, kind?: EntityKind, projectKey?: string): Promise<string | undefined>
   /**
    * 记录一次曝光：必须已有该实体在本 session 的 kept receipt（否则忽略，伪造
    * recall_event 不会创建机会）。同一 `(entityId, sessionId, taskId)` 只创建一个

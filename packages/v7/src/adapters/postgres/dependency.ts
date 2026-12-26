@@ -50,6 +50,7 @@ interface AttributeKeyRow {
 }
 
 interface MarkRow {
+  token: string
   entity_id: string
   attr_name: string
   ordinal: number
@@ -348,7 +349,7 @@ export async function readDependencyMarks(
   entityId: string,
 ): Promise<readonly DependencyStaleMark[]> {
   const rows = await db.query<MarkRow>(
-    `select s.entity_id, s.attr_name, s.ordinal, s.depth, s.reason, s.root_entity_id, s.operation, s.marked_at
+    `select s.xmin::text as token, s.entity_id, s.attr_name, s.ordinal, s.depth, s.reason, s.root_entity_id, s.operation, s.marked_at
      from omb.dynamic_stale s
      join omb.available_entity_view target on target.entity_id = s.entity_id
      join omb.available_entity_view root on root.entity_id = s.root_entity_id
@@ -359,6 +360,7 @@ export async function readDependencyMarks(
   )
   return rows.rows.map(row => ({
     entityId: row.entity_id,
+    token: row.token,
     attrName: row.attr_name,
     ordinal: row.ordinal,
     depth: row.depth,
@@ -430,7 +432,7 @@ export async function readDependencyTargets(
        join omb.available_entity_view target on target.entity_id = s.entity_id
        join omb.available_entity_view root on root.entity_id = s.root_entity_id
        join omb.attribute a on a.entity_id = s.entity_id and a.name = s.attr_name and a.ordinal = s.ordinal
-       where s.root_entity_id = $1 and e.archived_at is null
+       where s.root_entity_id = $1 and e.archived_at is null and e.lifecycle = 'active' and e.is_current
          and a.value_kind = 'dynamic' and a.expr->>'kind' is distinct from 'migrated'
        order by s.entity_id, s.depth asc, s.marked_at asc
      ) as targets

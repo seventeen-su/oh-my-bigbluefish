@@ -110,7 +110,7 @@ export class EgressBroker {
   async fetchText(url: URL, signal?: AbortSignal): Promise<string> {
     assertRequestUrl(url)
     const host = normalizeHostname(url.hostname)
-    if (host.length === 0) throw fail(invalid(`url 主机名非法：${url.toString()}`))
+    if (host.length === 0) throw fail(invalid(`url 主机名非法：${url.origin}`))
     if (this.allowlist.length === 0) {
       throw fail(invalid('url 动态值需要宿主配置 allowlist 才能读取'))
     }
@@ -124,7 +124,7 @@ export class EgressBroker {
     const controller = new AbortController()
     const onExternalAbort = (): void => controller.abort()
     if (signal !== undefined) {
-      if (signal.aborted) throw fail(invalid(`url 请求超时或被取消：${url.toString()}`))
+      if (signal.aborted) throw fail(invalid(`url 请求超时或被取消：${url.origin}`))
       signal.addEventListener('abort', onExternalAbort, { once: true })
     }
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -152,7 +152,7 @@ export class EgressBroker {
     } catch (error) {
       if (error instanceof OmbFailure) throw error
       if (error instanceof EgressAbortError || controller.signal.aborted) {
-        throw fail(internal(`url 请求超时或被取消：${url.toString()}`))
+        throw fail(internal(`url 请求超时或被取消：${url.origin}`))
       }
       throw fail(internal(`url 请求失败：${messageOf(error)}`))
     } finally {
@@ -210,7 +210,7 @@ function messageOf(error: unknown): string {
 
 function assertRequestUrl(url: URL): void {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw fail(invalid(`url 只允许 http(s)：${url.toString()}`))
+    throw fail(invalid(`url 只允许 http(s)：${url.origin}`))
   }
   if (url.username !== '' || url.password !== '') {
     throw fail(invalid('url 不能携带账号或密码（凭据不应写入属性）'))
@@ -220,20 +220,20 @@ function assertRequestUrl(url: URL): void {
 /** 3xx/redirected/最终 URL 变化一律视为重定向：不跟随，直接拒绝。 */
 function assertNoRedirect(url: URL, response: EgressResponse): void {
   if (response.status >= 300 && response.status < 400) {
-    throw fail(invalid(`url 返回重定向 ${response.status}，已拒绝跟随：${url.toString()}`))
+    throw fail(invalid(`url 返回重定向 ${response.status}，已拒绝跟随：${url.origin}`))
   }
   if (response.redirected === true) {
-    throw fail(invalid(`url 发生了重定向，已拒绝跟随：${url.toString()}`))
+    throw fail(invalid(`url 发生了重定向，已拒绝跟随：${url.origin}`))
   }
   if (response.url !== undefined) {
     let finalUrl: URL
     try {
       finalUrl = new URL(response.url)
     } catch {
-      throw fail(invalid(`url 最终地址非法，已拒绝：${response.url}`))
+      throw fail(invalid(`url 最终地址非法，已拒绝`))
     }
     if (finalUrl.href !== url.href) {
-      throw fail(invalid(`url 最终地址与请求不一致（可能被重定向），已拒绝：${response.url}`))
+      throw fail(invalid(`url 最终地址与请求不一致（可能被重定向），已拒绝`))
     }
   }
 }
@@ -241,9 +241,9 @@ function assertNoRedirect(url: URL, response: EgressResponse): void {
 function assertSuccessStatus(url: URL, status: number): void {
   if (status >= 200 && status < 300) return
   if (status === 404 || status === 410) {
-    throw fail(notFound(`url 返回 ${status}：${url.toString()}`))
+    throw fail(notFound(`url 返回 ${status}：${url.origin}`))
   }
-  throw fail(internal(`url 返回 ${status}：${url.toString()}`))
+  throw fail(internal(`url 返回 ${status}：${url.origin}`))
 }
 
 function assertDeclaredLength(
@@ -256,7 +256,7 @@ function assertDeclaredLength(
   const size = Number(declared)
   if (!Number.isFinite(size) || size < 0) return
   if (size > maxBytes) {
-    throw fail(invalid(`url 响应声明 ${size} 字节，超过 ${maxBytes} 字节上限：${url.toString()}`))
+    throw fail(invalid(`url 响应声明 ${size} 字节，超过 ${maxBytes} 字节上限：${url.origin}`))
   }
 }
 
@@ -268,11 +268,11 @@ async function readBoundedText(
   controller: AbortController,
 ): Promise<string> {
   if (response.body === undefined) {
-    if (response.text === undefined) throw fail(internal(`url 响应没有可读正文：${url.toString()}`))
+    if (response.text === undefined) throw fail(internal(`url 响应没有可读正文：${url.origin}`))
     const text = await raceAbort(response.text(), controller.signal)
     if (Buffer.byteLength(text, 'utf8') > maxBytes) {
       controller.abort()
-      throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url.toString()}`))
+      throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url.origin}`))
     }
     return text
   }
@@ -289,7 +289,7 @@ async function readBoundedText(
       if (total > maxBytes) {
         controller.abort()
         closeQuietly(iterator)
-        throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url.toString()}`))
+        throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url.origin}`))
       }
       parts.push(chunk)
       continue
@@ -298,7 +298,7 @@ async function readBoundedText(
     if (total > maxBytes) {
       controller.abort()
       closeQuietly(iterator)
-      throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url.toString()}`))
+      throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url.origin}`))
     }
     parts.push(decoder.decode(chunk, { stream: true }))
   }
@@ -308,7 +308,7 @@ async function readBoundedText(
 
 function closeQuietly(iterator: AsyncIterator<Uint8Array | string>): void {
   try {
-    void iterator.return?.()
+    void iterator.return?.().catch(() => undefined)
   } catch {
     // 关闭流失败不影响已经确定的超限结论。
   }
@@ -371,6 +371,8 @@ function sendWithNode(request: EgressRequest): Promise<EgressResponse> {
     headers,
     signal: request.signal,
     agent: false,
+    // 固定 family，防止 Node 的双栈自动选择要求 lookup 返回地址数组。
+    family: request.family,
     lookup: (_host, _options, callback) => {
       callback(null, request.address, request.family)
     },

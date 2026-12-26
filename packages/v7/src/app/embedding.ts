@@ -31,7 +31,7 @@ export function embeddingBody(kind: EntityKind, attributes: readonly Attribute[]
 
 /**
  * 正文变化但当前正文产不出向量（嵌入器不可用 / 文本为空）时，旧向量必须失效：
- * schema 没有 stale 列，装配层用「删除旧向量行」表达失效，保证 vector 通道不再召回旧语义。
+ * PostgreSQL 由 writer 在 patch 事务内完成删除，不得在提交后再删一次（可能删掉新版向量）。
  * 删除失败只降级——更新已经落库，不能因为清理旧向量失败把 update 改判为失败。
  */
 async function invalidateQuietly(
@@ -51,7 +51,7 @@ async function invalidateQuietly(
  * remember 与 update 共用的嵌入写入路径：队列可用时入队 `omb.embed`（singletonKey 按实体去重），
  * 队列不可用或入队失败时降级同步嵌入；失败只记录，后续由 `omb.embed-sweep` 补齐。
  *
- * `invalidate` 在「当前正文没有对应向量」的两条路径都要调用：队列重建前，以及嵌入器不可用或
+ * `invalidate` 仅供没有事务内失效的兼容实现：队列重建前，以及嵌入器不可用或
  * 文本为空时。schema 没有 stale 列，装配层用「删除旧向量行」表达失效，保证 rebuild 完成前
  * vector 通道拿不到旧文本的向量。同步路径原地覆盖，不需要失效窗口。
  */
@@ -59,7 +59,7 @@ export async function populateEmbedding(
   deps: EmbeddingDeps,
   entityId: string,
   text: string,
-  options: { readonly invalidate?: (entityId: string) => Promise<void> } = {},
+  options: { readonly invalidate?: (entityId: string) => Promise<void>; readonly expectedRevision?: number } = {},
 ): Promise<EmbeddingStatus> {
   const embedder = deps.embedder
   if (embedder === undefined) return 'unavailable'
@@ -85,7 +85,7 @@ export async function populateEmbedding(
     const vectors = await embedder.embed([text])
     const vector = vectors[0]
     if (vector === undefined) return 'failed'
-    await deps.store.upsertEmbedding(entityId, embedder.model, embedder.dims, vector)
+    await deps.store.upsertEmbedding(entityId, embedder.model, embedder.dims, vector, options.expectedRevision, text)
     return 'done'
   } catch (error) {
     deps.logger?.warn('同步嵌入失败', error)
