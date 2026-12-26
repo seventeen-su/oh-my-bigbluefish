@@ -28,6 +28,8 @@ function mocks(preview = newPreview) {
       groups: [{ id: 'g1', rootHint: project.rootHint, projectId: project.projectId, entities: 2 }],
       targetProjects: [workspace],
     }),
+    previewLegacy: vi.fn<TransferTransport['previewLegacy']>(),
+    queueLegacy: vi.fn<TransferTransport['queueLegacy']>(),
     assignWaiting: vi.fn<TransferTransport['assignWaiting']>().mockResolvedValue(undefined),
   }
 }
@@ -268,6 +270,25 @@ describe('client transfer workflow', () => {
     expect(save).not.toHaveBeenCalled()
     expect(observed).toHaveBeenCalledTimes(1)
     expect(session.getSnapshot()).toMatchObject({ phase: null, transfer: null })
+  })
+
+  it('only queues reviewed IDs from the current page, once, then requires a refresh', async () => {
+    const transport = mocks()
+    const page = { workspaceId: workspace.workspaceId, after: '', token: 'a'.repeat(64), items: [{ id: 'm1', label: 'A' }], more: false }
+    transport.loadWaiting.mockResolvedValue({ groups: [], legacyReview: true, targetProjects: [workspace] })
+    transport.previewLegacy.mockResolvedValue(page)
+    const receipt = { backupPath: 'prior.json', groupId: 'a'.repeat(40) }
+    transport.queueLegacy.mockResolvedValue(receipt)
+    const session = createTransferSession(transport)
+    await session.loadWaiting()
+    await session.previewLegacy(workspace.workspaceId)
+    await session.queueLegacy(page, ['m2'])
+    await session.queueLegacy({ ...page }, ['m1'])
+    expect(transport.queueLegacy).not.toHaveBeenCalled()
+    await session.queueLegacy(page, ['m1'])
+    await session.queueLegacy(page, ['m1'])
+    expect(transport.queueLegacy).toHaveBeenCalledTimes(1)
+    expect(session.getSnapshot()).toMatchObject({ legacy: null, legacyBackup: receipt, waitingFresh: false })
   })
 
   it('only reads the waiting list on request and saves an explicit destination without polling', async () => {

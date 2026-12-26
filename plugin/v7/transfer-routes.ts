@@ -22,6 +22,7 @@ import {
   importPortableSnapshot,
   previewPortableImport,
 } from '../../packages/v7/src/transfer/import.js'
+import { assertLegacySelection, previewLegacyPage, queueLegacySelection, upgradedFromLegacy } from '../../packages/v7/src/transfer/legacy-review.js'
 import { listWaitingProjects, setWaitingDestination } from '../../packages/v7/src/transfer/waiting.js'
 import { MAX_PORTABLE_SNAPSHOT_BYTES, type ImportOptions, type PortableSnapshot, type TargetProject } from '../../packages/v7/src/transfer/types.js'
 import { transferRouteDenial } from './web-transfer.js'
@@ -307,7 +308,8 @@ export function createTransferRoutes(
         if (req.method === 'GET') {
           const [groups, targetProjects] = await Promise.all([listWaitingProjects(options.db), options.targets?.() ?? []])
           const activity = options.activity?.()
-          sendJson(res, 200, { ok: true, groups, targetProjects, ...(activity === undefined ? {} : { activity }) })
+          const legacyReview = await upgradedFromLegacy(options.db).catch(() => false)
+          sendJson(res, 200, { ok: true, groups, targetProjects, ...(legacyReview ? { legacyReview } : {}), ...(activity === undefined ? {} : { activity }) })
           return
         }
         if (req.method !== 'POST') {
@@ -319,6 +321,33 @@ export function createTransferRoutes(
           ? body.value as Record<string, unknown> : undefined
         const groupId = value?.['groupId']
         const workspaceId = value?.['workspaceId']
+        if (value?.['action'] === 'legacy-preview' || value?.['action'] === 'legacy-queue') {
+          const after = value['after']
+          if (typeof after !== 'string' || after.length > 64 || after.includes('\0') || typeof workspaceId !== 'string' || !workspaceId.trim() || workspaceId.length > 512) {
+            return fail(res, 400, 'body-invalid', '旧导入核对需要明确的原工作区和分页位置')
+          }
+          const signature = options.targetsSignature?.()
+          const current = (): boolean => !closed && signature === options.targetsSignature?.()
+          const targets = await options.targets?.() ?? []
+          const source = targets.find(item => item.workspaceId === workspaceId)
+          if (!current() || !source || targets.filter(item => item.workspaceId === workspaceId || item.projectId === source.projectId).length !== 1) {
+            throw new TransferError('invalid-mapping', '原工作区缺失或项目身份有歧义')
+          }
+          const page = await previewLegacyPage(options.db, source, after)
+          if (!current()) throw new TransferError('preview-changed', '工作区已变化，请刷新')
+          if (value['action'] === 'legacy-preview') return sendJson(res, 200, { ok: true, page })
+          const token = value['token']
+          const ids: unknown = value['ids']
+          if (typeof token !== 'string' || !Array.isArray(ids) || !ids.every(id => typeof id === 'string')) {
+            return fail(res, 400, 'body-invalid', '必须确认预览中的记录')
+          }
+          const review = { after, token, ids: ids as string[] }
+          assertLegacySelection(page, review)
+          const backupPath = await writeBackup(options.db)
+          const queued = await queueLegacySelection(options.db, source, review, current)
+          return sendJson(res, 200, { ok: true, groupId: queued, backupPath })
+        }
+        if (value?.['action'] !== undefined) return fail(res, 400, 'body-invalid', '未知等待区操作')
         if (typeof groupId !== 'string' || !/^[0-9a-f]{40}$/u.test(groupId)
           || (workspaceId !== null && (typeof workspaceId !== 'string' || workspaceId.length === 0 || workspaceId.length > 512))) {
           fail(res, 400, 'body-invalid', '等待区分配需要项目 ID 与工作区 ID')

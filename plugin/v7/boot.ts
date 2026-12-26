@@ -82,6 +82,9 @@ export function createBoot(deps: BootDeps): BootHandle {
       assertOpen()
       if (config.autoMigrate && !migrated) {
         const report = await migrateDatabase(config.databaseUrl, config.adminDatabaseUrl)
+        if (report.applied.includes('028_transfer_waiting.sql') && report.applied.length < report.total) {
+          logger.warn('检测到旧迁移库：曾用默认工作区接收导入时，可在等待迁移中核对旧记录；未自动移动记忆。')
+        }
         if (report.vector?.iterativeScan === false) {
           // 迁移不阻断安装：低版本走 exact scan，但必须让运维看见降级原因。
           logger.warn(`pgvector 降级：${report.vector.reason ?? '未知原因'}`)

@@ -6,6 +6,8 @@ import { createTransferRoutes } from '../../../plugin/v7/transfer-routes.js'
 import type { WriteEntityInput } from '../../../packages/v7/src/domain/entity.js'
 import { exportPortableSnapshot } from '../../../packages/v7/src/transfer/export.js'
 import { importPortableSnapshot, previewPortableImport } from '../../../packages/v7/src/transfer/import.js'
+import { previewLegacyPage, queueLegacySelection, upgradedFromLegacy } from '../../../packages/v7/src/transfer/legacy-review.js'
+import { matchProject } from '../../../packages/v7/src/transfer/projects.js'
 import { assignWaitingBatch, listWaitingProjects, setWaitingDestination } from '../../../packages/v7/src/transfer/waiting.js'
 import { PostgresMaintenance } from '../../../packages/v7/src/adapters/postgres/maintenance.js'
 import { derived, normalized, prepareDatabase, resetDatabase, store } from './helpers.js'
@@ -43,6 +45,34 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
     db = store()
   })
   afterEach(async () => db.close())
+
+  function testRoutes() {
+    type Handler = (request: AsyncIterable<Buffer> & { method: string; headers: Record<string, string> }, response: {
+      statusCode: number; setHeader(): void; end(body: string): void
+    }, peer: unknown) => Promise<void>
+    const routes = new Map<string, Handler>()
+    const webServer = { register: ({ path, handler }: { path: string; handler: Handler }) => {
+      routes.set(path, handler)
+      return () => routes.delete(path)
+    } }
+    const noop = (): void => {}
+    const runtime = createTransferRoutes({ get: service => service === 'webServer' ? webServer : undefined }, {
+      db: db.db, logger: { debug: noop, info: noop, warn: noop, error: noop },
+      targets: async () => [DEFAULT], activity: () => 'busy',
+    })
+    async function call(path: string, method: string, value?: unknown, principal = 'owner') {
+      let payload: unknown
+      const response = { statusCode: 0, setHeader: noop, end: (body: string) => { payload = JSON.parse(body) } }
+      const handler = routes.get(`/omb/transfer/${path}`)
+      if (handler === undefined) throw new Error('迁移路由未挂载')
+      await handler({
+        method, headers: { 'content-type': 'application/json' },
+        async *[Symbol.asyncIterator]() { if (value !== undefined) yield Buffer.from(JSON.stringify(value)) },
+      }, response, { principal: { kind: principal } })
+      return { status: response.statusCode, payload }
+    }
+    return { call, runtime, routes }
+  }
 
   it('即使工作区 ID 不变，显式指定的目标换了仓库也不能沿用预览', async () => {
     await recordSource()
@@ -118,30 +148,7 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
     const folder = await mkdtemp(join(tmpdir(), 'omb-transfer-test-'))
     const backup = process.env.OMB_BACKUP_DIR
     process.env.OMB_BACKUP_DIR = folder
-    type Handler = (request: AsyncIterable<Buffer> & { method: string; headers: Record<string, string> }, response: {
-      statusCode: number; setHeader(): void; end(body: string): void
-    }, peer: unknown) => Promise<void>
-    const routes = new Map<string, Handler>()
-    const webServer = { register: ({ path, handler }: { path: string; handler: Handler }) => {
-      routes.set(path, handler)
-      return () => routes.delete(path)
-    } }
-    const noop = (): void => {}
-    const runtime = createTransferRoutes({ get: service => service === 'webServer' ? webServer : undefined }, {
-      db: db.db, logger: { debug: noop, info: noop, warn: noop, error: noop },
-      targets: async () => [DEFAULT], activity: () => 'busy',
-    })
-    async function call(path: string, method: string, value?: unknown, principal = 'owner') {
-      let payload: unknown
-      const response = { statusCode: 0, setHeader: noop, end: (body: string) => { payload = JSON.parse(body) } }
-      const handler = routes.get(`/omb/transfer/${path}`)
-      if (handler === undefined) throw new Error('迁移路由未挂载')
-      await handler({
-        method, headers: { 'content-type': 'application/json' },
-        async *[Symbol.asyncIterator]() { if (value !== undefined) yield Buffer.from(JSON.stringify(value)) },
-      }, response, { principal: { kind: principal } })
-      return { status: response.statusCode, payload }
-    }
+    const { call, runtime, routes } = testRoutes()
     try {
       expect(await call('waiting', 'GET', undefined, 'guest')).toMatchObject({ status: 403 })
       expect(await call('import', 'POST', { snapshot: fixture, dryRun: false })).toMatchObject({ status: 409 })
@@ -244,6 +251,88 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
     await expect(assignWaitingBatch(db.db, [REBUILT], () => true)).resolves.toMatchObject({ moved: 2 })
     await expect(assignWaitingBatch(db.db, [REBUILT], () => true)).resolves.toMatchObject({ moved: 0 })
     await expect(db.db.query("select count(*)::int as n from omb.audit_log where action = 'transfer-assigned'")).resolves.toMatchObject({ rows: [{ n: 1 }] })
+  })
+
+  it('无快照时只有升级库的旧导入证据可供逐页确认；核对、事务回滚与重复提交均不丢行', async () => {
+    await recordSource()
+    for (let i = 0; i < 27; i++) await write(memory(`旧版记录 ${i}`))
+    const fixture = await exportPortableSnapshot(db.db)
+    await resetDatabase()
+    // 模拟旧导入器：证据脱敏并降级，未留来源绑定。保留测试库实际迁移时间，结束时精确恢复。
+    const snapshot = { ...fixture, evidence: fixture.entities.map((row, i) => ({
+      id: `ev_${i}`, entityId: row.id, sourceType: 'tool' as const, sourceKeyHash: 'a'.repeat(24), subjectKeyHash: '',
+      observedAt: row.createdAt, contentHash: 'a'.repeat(64), confidence: 0.5, verificationStatus: 'unverified' as const,
+    })) }
+    await importPortableSnapshot(db.db, snapshot, { mapping: { [fixture.projects[0]!.ref]: FALLBACK }, targetProjectRows: [DEFAULT] })
+    await db.db.query('delete from omb.transfer_binding')
+    const local = await write(memory('旧版记录 0', { kind: 'project', projectKey: FALLBACK }, { body: 'native' }))
+    const [modified, forged] = fixture.entities
+    await db.db.query('update omb.entity set content_key = null where id = $1', [modified!.id])
+    await db.db.query("update omb.evidence set subject_key = 'other' where entity_id = $1", [forged!.id])
+    const boundary = '028_transfer_waiting.sql'
+    const saved = (await db.db.query<{ stamp: string }>('select applied_at::text as stamp from omb.schema_migrations where name = $1', [boundary])).rows[0]!.stamp
+    try {
+      await db.db.query('update omb.schema_migrations set applied_at = (select min(applied_at) from omb.schema_migrations) where name = $1', [boundary])
+      expect(await upgradedFromLegacy(db.db)).toBe(false)
+      expect((await previewLegacyPage(db.db, DEFAULT, '')).items).toHaveLength(0)
+      await db.db.query('update omb.schema_migrations set applied_at = clock_timestamp() where name = $1', [boundary])
+      expect(await upgradedFromLegacy(db.db)).toBe(true)
+      expect((await previewLegacyPage(db.db, REBUILT, '')).items).toEqual([])
+      const page = await previewLegacyPage(db.db, DEFAULT, '')
+      expect(page.items).toHaveLength(24)
+      expect(page.more).toBe(true)
+      const next = await previewLegacyPage(db.db, DEFAULT, page.items.at(-1)!.id)
+      expect(next.items).toHaveLength(1)
+      expect(next.more).toBe(false)
+      const id = page.items[0]!.id
+      const review = { token: page.token, after: '', ids: [id] }
+      const queue = (ids: string[], ready = true) => queueLegacySelection(db.db, DEFAULT, { ...review, ids }, () => ready)
+      for (const ids of [[id, id], [local.id], [next.items[0]!.id], [modified!.id], [forged!.id]]) {
+        await expect(queue(ids)).rejects.toMatchObject({ code: 'preview-changed' })
+      }
+      await expect(queue([id], false)).rejects.toMatchObject({ code: 'preview-changed' })
+      expect(await listWaitingProjects(db.db)).toEqual([])
+      expect(await db.get(id)).toBeDefined()
+      const folder = await mkdtemp(join(tmpdir(), 'omb-legacy-review-'))
+      const backup = process.env.OMB_BACKUP_DIR
+      process.env.OMB_BACKUP_DIR = folder
+      const { call, runtime } = testRoutes()
+      let group: string
+      try {
+        const request = { action: 'legacy-preview', workspaceId: FALLBACK, after: '' }
+        expect(await call('waiting', 'GET')).toMatchObject({ payload: { legacyReview: true } })
+        expect(await call('waiting', 'POST', request, 'guest')).toMatchObject({ status: 403 })
+        expect(await call('waiting', 'POST', request)).toMatchObject({ status: 200, payload: { page } })
+        const confirm = { ...request, ...review, action: 'legacy-queue' }
+        expect(await call('waiting', 'POST', { ...confirm, token: 'stale' })).toMatchObject({ status: 409 })
+        expect(await readdir(folder)).toEqual([])
+        const applied = await call('waiting', 'POST', confirm)
+        expect(applied).toMatchObject({ status: 200, payload: { backupPath: expect.stringContaining(folder) } })
+        group = (applied.payload as { groupId: string }).groupId
+        expect(await call('waiting', 'POST', confirm)).toMatchObject({ status: 409 })
+        expect(await readdir(folder)).toHaveLength(1)
+      } finally {
+        runtime.dispose()
+        if (backup === undefined) delete process.env.OMB_BACKUP_DIR
+        else process.env.OMB_BACKUP_DIR = backup
+        await rm(folder, { recursive: true, force: true })
+      }
+      const pending = (await exportPortableSnapshot(db.db)).projects.find(row => row.identityKind === 'orphan' && row.projectId.startsWith('unknown:'))
+      expect(pending?.rootHint).toMatch(/^legacy-/u)
+      expect(matchProject({ ...pending!, repositoryId: REBUILT.repositoryId }, [REBUILT])).toBeUndefined()
+      await expect(queue([id])).rejects.toMatchObject({ code: 'preview-changed' })
+      expect(await db.get(id)).toBeUndefined()
+      expect(await db.get(local.id)).toBeDefined()
+      expect(await db.get(page.items[1]!.id)).toBeDefined()
+      expect((await assignWaitingBatch(db.db, [DEFAULT, REBUILT], () => true)).moved).toBe(0)
+      await setWaitingDestination(db.db, group, REBUILT.workspaceId, [REBUILT])
+      expect((await assignWaitingBatch(db.db, [REBUILT], () => true)).moved).toBe(1)
+      expect(await db.get(id)).toBeDefined()
+      expect((await db.db.query(`select value from omb.attribute where name = 'scope' and entity_id = $1`, [id])).rows[0]?.value).toEqual(PROJECT)
+      expect((await previewLegacyPage(db.db, DEFAULT, '')).more).toBe(false)
+    } finally {
+      await db.db.query('update omb.schema_migrations set applied_at = $2 where name = $1', [boundary, saved])
+    }
   })
 
   it('恢复旧落点需要原始快照中同 ID 未改的证据；不改动同名本地记忆或后来修改的条目', async () => {

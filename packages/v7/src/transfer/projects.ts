@@ -60,6 +60,8 @@ export function exactPathKeys(projectRoot: string, projectId: string, legacyKeys
 
 /** 只从身份凭据匹配；目录名、路径后缀和最近使用时间只供展示，不推断归属。 */
 export function matchProject(project: PortableProject, targets: readonly TargetProject[]): TargetProject | undefined {
+  // 缺失来源的待核对批次没有身份，不能由附带的仓库或路径候选自动接管。
+  if (project.identityKind === 'orphan' && project.projectId.startsWith('unknown:')) return undefined
   const source = safeSourceProject(project)
   const exactKeys = new Set(source.legacyKeys)
   const sameLogical = (target: TargetProject): boolean =>

@@ -1,10 +1,11 @@
+import type { LegacyPage } from '../../../packages/v7/src/transfer/types.js'
 import {
   createTransferTransport, readSnapshot, TransferIssue, type Download, type ImportResult, type Mapping,
   type Preview, type Selection, type SnapshotFile, type TransferTransport, type WaitingList,
 } from './transport.js'
 
 export type Phase = 'download' | 'reading' | 'previewing' | 'importing' | 'waitingLoading' | 'waitingSaving'
-export type Notice = 'exportDone' | 'previewReady' | 'previewChanged' | 'previewCancelled' | 'importDone' | 'importQueued' | 'waitingLoaded' | 'waitingSaved'
+export type Notice = 'exportDone' | 'previewReady' | 'previewChanged' | 'previewCancelled' | 'importDone' | 'importQueued' | 'waitingLoaded' | 'waitingSaved' | 'legacyQueued'
 type Area = 'transfer' | 'reviewFeedback' | 'waitingFeedback'
 type Feedback = { readonly notice: Notice } | { readonly issue: TransferIssue }
 
@@ -22,6 +23,8 @@ interface State {
   readonly draft: Draft | null
   readonly result: ImportResult | null
   readonly waiting: WaitingList | null
+  readonly legacy: LegacyPage | null
+  readonly legacyBackup: Awaited<ReturnType<TransferTransport['queueLegacy']>> | null
   readonly waitingFresh: boolean
   readonly transfer: Feedback | null
   readonly reviewFeedback: Feedback | null
@@ -29,7 +32,7 @@ interface State {
 }
 
 const INITIAL: State = {
-  phase: null, draft: null, result: null, waiting: null, waitingFresh: false,
+  phase: null, draft: null, result: null, waiting: null, waitingFresh: false, legacy: null, legacyBackup: null,
   transfer: null, reviewFeedback: null, waitingFeedback: null,
 }
 const browserTransport = createTransferTransport()
@@ -203,8 +206,23 @@ export function createTransferSession(transport: TransferTransport = browserTran
     },
     loadWaiting(): Promise<void> {
       return run('waitingLoading', 'waitingFeedback', async signal => ({
-        waiting: await transport.loadWaiting(signal), waitingFresh: true, waitingFeedback: { notice: 'waitingLoaded' },
+        legacy: null, waiting: await transport.loadWaiting(signal), waitingFresh: true, waitingFeedback: { notice: 'waitingLoaded' },
       }))
+    },
+    previewLegacy(workspaceId: string, after = ''): Promise<void> {
+      if (!state.waitingFresh || !state.waiting?.legacyReview
+        || !state.waiting.targetProjects.some(item => item.workspaceId === workspaceId)) return Promise.resolve()
+      return run('waitingLoading', 'waitingFeedback', async signal => ({
+        legacy: await transport.previewLegacy(workspaceId, after, signal),
+      }), { legacy: null })
+    },
+    queueLegacy(page: LegacyPage, ids: readonly string[]): Promise<void> {
+      if (!state.waitingFresh || !state.waiting?.legacyReview || state.legacy !== page || ids.length === 0
+        || new Set(ids).size !== ids.length || !ids.every(id => page.items.some(item => item.id === id))) return Promise.resolve()
+      return run('waitingSaving', 'waitingFeedback', async signal => ({
+        legacyBackup: await transport.queueLegacy(page, ids, signal), legacy: null,
+        waitingFresh: false, waitingFeedback: { notice: 'legacyQueued' },
+      }), { legacyBackup: null })
     },
     assignWaiting(groupId: string, workspaceId: string | null): Promise<void> {
       const { waiting, waitingFresh } = state

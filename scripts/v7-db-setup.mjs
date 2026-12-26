@@ -188,6 +188,9 @@ async function migrate() {
     `)
     console.log(`[v7:db] ${maskTarget(parsed)}`)
     console.log(`[v7:db] 已应用 ${pending.length} 个迁移；总计 ${files.length} 个`)
+    if (byName.size > 0 && pending.some(file => file.name === '028_transfer_waiting.sql')) {
+      console.log('[v7:db] 已从旧迁移库升级；曾导入默认工作区的记忆可在“等待迁移”中核对，本次未改变归属。')
+    }
     console.log(`[v7:db] extensions: ${exts.rows.map(row => `${row.extname}@${row.extversion}`).join(', ')}`)
     console.log(`[v7:db] tables: ${tables.rows.map(row => row.table_name).join(', ')}`)
   } catch (error) {

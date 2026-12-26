@@ -44,6 +44,8 @@ export function createPanel(React: ReactLike, fallback?: Translate) {
     const state = React.useSyncExternalStore(session.subscribe, session.getSnapshot)
     const [projectPage, setProjectPage] = React.useState(0)
     const [waitingPage, setWaitingPage] = React.useState(0)
+    const [legacySource, setLegacySource] = React.useState<string | null>(null)
+    const [selectedIds, setSelectedIds] = React.useState<string[]>([])
     const [edits, setEdits] = React.useState<Mapping>({})
     const root = React.useRef<HTMLDivElement | null>(null)
     const picker = React.useRef<HTMLInputElement | null>(null)
@@ -233,8 +235,37 @@ export function createPanel(React: ReactLike, fallback?: Translate) {
       waitingSummary.current?.focus()
     }
 
+    function legacyReview(): unknown {
+      if (!waiting?.legacyReview || !waitingFresh) return null
+      const page = state.legacy?.workspaceId === legacySource ? state.legacy : null
+      const inspect = (after = ''): void => {
+        setSelectedIds([])
+        if (legacySource !== null) void session.previewLegacy(legacySource, after)
+      }
+      const inputId = `${id}-legacy`
+      return h('section', { className: 'omb-notes' },
+        h('label', { htmlFor: inputId, className: 'omb-row-title' }, t('legacyTitle')),
+        h('p', { className: 'omb-note' }, t('legacyHint')),
+        h('div', { className: 'omb-actions' }, workspaceSelect(inputId, legacySource, waiting.targetProjects, 'legacyChoose', value => {
+          setSelectedIds([])
+          setLegacySource(value)
+        }), button('legacyInspect', () => inspect(), { disabled: !legacySource })),
+        page === null ? null : page.items.length === 0 ? h('p', { className: 'omb-note' }, t('legacyEmpty'))
+          : h('fieldset', null, h('legend', { className: 'omb-note' }, t('legacyWarning')),
+            ...page.items.map(item => h('label', { className: 'omb-row', key: item.id },
+              h('input', { type: 'checkbox', disabled: busy, checked: selectedIds.includes(item.id),
+                onChange: () => setSelectedIds(previous => previous.includes(item.id)
+                  ? previous.filter(value => value !== item.id) : [...previous, item.id]) }),
+              h('bdi', { className: 'omb-row__copy' }, item.label, ' · ', item.id))),
+            h('div', { className: 'omb-actions' },
+              button('legacyConfirm', () => { setWaitingPage(0); void session.queueLegacy(page, selectedIds) }, { disabled: selectedIds.length === 0 }),
+              page.more ? button('nextPage', () => inspect(page.items.at(-1)?.id), { disabled: selectedIds.length > 0 }) : null)))
+    }
+
     function waitingMigrations(): unknown {
-      const groups = pageOf(waiting?.groups ?? [], waitingPage, setWaitingPage)
+      const latest = state.legacyBackup?.groupId
+      const ordered = [...waiting?.groups ?? []].sort((a, b) => Number(b.id === latest) - Number(a.id === latest))
+      const groups = pageOf(ordered, waitingPage, setWaitingPage)
       const activity = waiting?.activity
       const activityLabel = activity === 'busy' ? 'migrationBusy' : activity === 'disabled' ? 'migrationDisabled'
         : activity === 'unavailable' ? 'migrationUnavailable' : undefined
@@ -249,6 +280,8 @@ export function createPanel(React: ReactLike, fallback?: Translate) {
       h('div', { className: 'omb-row' }, h('p', { className: 'omb-note omb-row__copy' }, t('waitingHint')),
         button('refreshWaiting', refreshWaiting, { phase: 'waitingLoading' })),
       feedback('waitingFeedback'),
+      state.legacyBackup === null ? null : h('p', { className: 'omb-note' }, t('backup'), ' ', h('bdi', null, state.legacyBackup.backupPath)),
+      legacyReview(),
       waitingFresh && activityLabel !== undefined ? h('p', { className: 'omb-note omb-notes' }, t(activityLabel)) : null,
       waiting !== null && !waitingFresh && phase !== 'waitingLoading' ? h('p', { className: 'omb-note omb-notes' }, t('waitingStale')) : null,
       waiting === null ? phase === 'waitingLoading' || state.waitingFeedback !== null ? null : h('p', { className: 'omb-note omb-notes' }, t('waitingIdle'))
@@ -263,9 +296,9 @@ export function createPanel(React: ReactLike, fallback?: Translate) {
             && (selected === null || waiting.targetProjects.some(target => target.workspaceId === selected))
           return h('div', { key: group.id, className: 'omb-row' },
             h('div', { className: 'omb-row__copy' },
-              h('label', { htmlFor: inputId, className: 'omb-row-title' }, t('destinationFor', { project })),
+              h('label', { htmlFor: inputId, className: 'omb-row-title' }, group.id === latest ? `${t('legacyBatch')} · ` : '', t('destinationFor', { project })),
               h('p', { id: descriptionId, className: 'omb-note' }, `${group.projectId} · ${group.sourceWorkspaceId || group.id} · ${t('pendingMemoryCount', { count: group.entities })}`)),
-            workspaceSelect(inputId, selected, waiting.targetProjects, 'automaticTarget', target => {
+            workspaceSelect(inputId, selected, waiting.targetProjects, group.projectId.startsWith('unknown:') ? 'manualTarget' : 'automaticTarget', target => {
               setEdits(previous => ({ ...previous, [group.id]: target }))
             }, { disabled: !waitingFresh, describedBy: descriptionId }),
             button('saveDestination', () => { void session.assignWaiting(group.id, selected) }, {

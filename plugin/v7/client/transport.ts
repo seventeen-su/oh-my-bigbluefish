@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { MAX_PORTABLE_SNAPSHOT_BYTES, PORTABLE_FORMAT, type ImportCounts, type ImportProjectPreview, type TargetProject } from '../../../packages/v7/src/transfer/types.js'
+import { MAX_PORTABLE_SNAPSHOT_BYTES, PORTABLE_FORMAT, type ImportCounts, type ImportProjectPreview, type LegacyPage, type TargetProject } from '../../../packages/v7/src/transfer/types.js'
 
 const TRANSFER = '/omb/transfer'
 
@@ -37,6 +37,7 @@ export interface WaitingGroup {
 }
 
 export interface WaitingList {
+  readonly legacyReview?: boolean
   readonly groups: readonly WaitingGroup[]
   readonly targetProjects: readonly Workspace[]
   readonly activity?: 'idle' | 'busy' | 'unavailable' | 'disabled'
@@ -111,6 +112,7 @@ function isWaitingList(value: unknown): value is WaitingList {
     && (value.activity === undefined || value.activity === 'idle' || value.activity === 'busy'
       || value.activity === 'disabled' || value.activity === 'unavailable')
     && Array.isArray(value.targetProjects) && value.targetProjects.every(isWorkspace)
+    && (value.legacyReview === undefined || typeof value.legacyReview === 'boolean')
     && Array.isArray(value.groups) && value.groups.every(group => recordOf(group) && typeof group.id === 'string'
       && typeof group.projectId === 'string' && typeof group.rootHint === 'string' && countOf(group.entities)
       && (group.requestedWorkspaceId === undefined || typeof group.requestedWorkspaceId === 'string')
@@ -228,6 +230,23 @@ export function createTransferTransport(fetcher: typeof fetch = (input, init) =>
       const value = await requestJson('waiting', signal)
       if (!isWaitingList(value)) throw new TransferIssue('invalidResponse')
       return value
+    },
+    async previewLegacy(workspaceId: string, after: string, signal: AbortSignal): Promise<LegacyPage> {
+      const value = await requestJson('waiting', signal, JSON.stringify({ action: 'legacy-preview', workspaceId, after }))
+      const page = recordOf(value) && value.ok === true ? value.page : undefined
+      if (!recordOf(page) || page.workspaceId !== workspaceId || page.after !== after || typeof page.more !== 'boolean'
+        || typeof page.token !== 'string' || !/^[a-f0-9]{64}$/u.test(page.token) || !Array.isArray(page.items)
+        || page.items.length > 24 || !page.items.every(row => recordOf(row) && typeof row.id === 'string' && typeof row.label === 'string')) {
+        throw new TransferIssue('invalidResponse')
+      }
+      return { workspaceId, after, token: page.token, items: page.items, more: page.more }
+    },
+    async queueLegacy(page: LegacyPage, ids: readonly string[], signal: AbortSignal): Promise<{ backupPath: string; groupId: string }> {
+      const { workspaceId, after, token } = page
+      const value = await requestJson('waiting', signal, JSON.stringify({ action: 'legacy-queue', workspaceId, after, token, ids }))
+      if (!recordOf(value) || value.ok !== true || typeof value.backupPath !== 'string'
+        || typeof value.groupId !== 'string' || !/^[a-f0-9]{40}$/u.test(value.groupId)) throw new TransferIssue('assignmentUnknown')
+      return { backupPath: value.backupPath, groupId: value.groupId }
     },
     async assignWaiting(groupId: string, workspaceId: string | null, signal: AbortSignal,
       expected?: { destination: string | null; entities: number }): Promise<void> {

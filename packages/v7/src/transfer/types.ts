@@ -230,6 +230,14 @@ export interface ImportOptions {
   readonly targetsCurrent?: () => boolean
 }
 
+export interface LegacyPage {
+  readonly workspaceId: string
+  readonly after: string
+  readonly token: string
+  readonly items: readonly { readonly id: string; readonly label: string }[]
+  readonly more: boolean
+}
+
 export interface WaitingProject {
   readonly id: string
   readonly rootHint: string
