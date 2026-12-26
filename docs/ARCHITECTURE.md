@@ -10,7 +10,7 @@ OMB 是运行在 DeepSeek Harness（DSH）中的单库属性化记忆插件。�
 
 - 不做向量数据库、图数据库或多存储同步。
 - 不在热路径调用 LLM。
-- 不把召回、图扩展或字符串匹配当作长期遗忘的唯一依据。
+- 不因低显著度、相似度或长时间未召回而自动归档原件。
 - 不把审计哈希链宣传成不可篡改存储；它只是篡改可发现（tamper-evident）。
 
 ## 分层
@@ -43,6 +43,16 @@ domain <- ports <- app / retrieval / recall / jobs <- adapters <- plugin/v7
 
 动态代码的 `ref` 扫描跳过字符串/注释，写事务派生依赖边与解析器预加载共用同一扫描器；`ctx.attrs` 注入当前实体自有属性，不再恒为空。引用、链接与嵌套共用事件失效：chain 成员变更写 `origin='nest'` 依赖边，成员更新在同一写事务标记链的动态属性，由同一条 outbox 事件立即触发 `omb.refresh`，不等周期兜底。事件 reaction 的自身刷新 singletonKey 带 entityId，避免同一窗口内多个实体被一个全局 key 吞掉。
 
+### 证据、轨迹、目录与注意力
+
+底层仍只有一份事实。上层对象按用途组织，不增加要由模型写入的实体类型：
+
+1. **原件与证据**：实体、属性、来源证据和事件审计保留各自身份。普通记忆是证据载体，状态才按修订留快照。`omb_history(limit=0)` 提供当前修订与结构，不把普通记忆伪装成有版本的状态。`appendGroup` 从当前成员按序去重追加，组更新仍需修订匹配；不可见成员不会通过残缺的整体替换示例误删。
+2. **局部索引**：超过 180 个 Unicode 码点的静态记忆 `body` 按段落、句界或硬窗切分，每窗至多 320，交叠 80。`recall_fragment` 仅存原件 ID、起点、长度和倒排词向量；词项包括中文双字和长度 2–96 的词。单字、标题、其它属性和向量仍走实体索引。属性写入触发同步失效，普通新写和导入在事务内派生；不执行动态表达式。旧库升级只登记待处理 ID，启动、重连或状态查询唤醒分批续建，默认每批 8 条，行锁跳过竞争，回滚不消费标记。未完成时仍保留旧实体索引的覆盖范围。`fragmentPending` 不计等待区，不代表嵌入状态。
+3. **结构索引**：`recall_arc` 由 `chain_member` 和 `version_of` 生成 `contains` 与 `revision` 两条轴。版本仅沿时间轴显式查阅，普通状态命中只附前一状态和历史数。目录路由批量从命中向上计算独立激活量：同一目录每个种子只贡献一次 `2^(-最短深度)`，直接点名优先；再向下读至多 8 层、每根 256 个可见位置，命中优先，近邻次之。同层重复路径去重，环不增加票数。两端均受作用域、生命周期及等待区限制，不从目录取成员正文；属链优先显示最近一层。关系链接和动态引用仍是独立的图。
+4. **查询时证据**：全文通道并查实体和片段，按原件取最强分，不让多窗重复参与 RRF。摘要查询在同一快照内从可见实体提取最多四个相关窗。严格门对每个窗独立核对同一意图，可使用标题，但不补入整篇词袋；没有片段命中则沿用原路径。从局部窗口选覆盖更多不同词、跨度更小的连续引文（至多 96 码点），偏移从原始正文的零号码点起算。省略、折叠空白不改变原件。向量仍是实体级，不能声称长文全篇具有语义向量覆盖。
+5. **展示**：常驻用户、工作区、偏好和状态先争取各自首项，再共享剩余预算。按意图、边界与维度覆盖补位，用户与工作区独立隔离，选择日志不存当轮意图。T1 在至多六条合格命中中枚举至多三条的组合，奖励不同切面，按词集合 Jaccard 重合惩罚冗余，输出仍按原相关顺序。最终由安全装配器落实预算与回执。T2 默认 4096 字符，`explain=true` 最多 8192 字符，超限整条省略。解释包含可用的正文偏移、通道、依据或目录信息。
+
 ## 写路径
 
 `AttributeWriter` 持有常规 entity/attribute/view/link/chain/audit/outbox 的业务写事务。`Store.write/patch/archive/link` 委托它；迁移由独立事务复用属性与投影原语。
@@ -58,7 +68,9 @@ domain <- ports <- app / retrieval / recall / jobs <- adapters <- plugin/v7
 
 工具调用支持稳定 `commandId` 与内容指纹两层幂等；重复提交不会重复建实体。DSH 客户端取消工具调用时，只把已开始执行的工具结果替换为 `ABORTED`；OMB 的工具处理器不消费 `exec.signal`，已经开始的数据库事务会按自己的提交语义落盘，取消不会回滚它。幂等键让“取消后重试”通常安全，但“取消 = 服务端未写”不成立。
 
-后台去重在检索近邻后，按 ID 顺序锁定两个实体并复核双方版本与有效性。补属性、双向合并关系、归档及其审计和 outbox 同事务提交；每个子操作保留自己的逆操作，使用共同关联号。冲突时跳过，不能仅凭相似度覆盖不同的结构属性。
+新建从属性 `RETURNING` 行派生注册表与视图，无引用时不发旧边删除；outbox 新增行与 `pg_notify` 共用一条语句，提交才投递。命令锁、内容锁与审计链头仍按顺序独立读取。
+
+旧 `dedupe` 和 `forget` 工作流键保留，改做近似关联和低活跃再发现。优先级用于决定检查顺序，不决定是否保留。关联前按 ID 锁定双方、复核修订、项目、类别、反证和冲突；不搬属性、归档或复制证据。每端至多两条自动 `content_overlap`，仅作为一跳提示，版本失配不再扩展，不生成动态依赖。人工撤销不会自动重建。历史已归档的数据只由明确的恢复操作改变。
 
 ## 检索与召回
 
@@ -98,7 +110,7 @@ T2 手动检索不走这道严格门，但有**绝对证据门**：全文/触发
 - `managePostgres` 生命周期用进程级引用计数和串行状态机；`dispose` 先等 boot in-flight 初始化落地，再停后台任务、监听器、连接池和宿主钩子；`adoptExisting` 只接管带 `omb-managed.marker` 的实例，外部实例不替别人停。`stop` 提升代后，probe 期间迟到的 start 会放弃 spawn。
 - 连接断开、数据库重启和重复装配必须能恢复，且不累积监听器、连接或工具注册。
 
-## 采用、证据与遗忘
+## 采用、证据与长期保留
 
 采用证据分四层：
 
@@ -108,7 +120,9 @@ Retrieved -> Referenced -> Utilized -> Validated
 
 记录会话刚写的实体在 y=3 轮内不进入该会话的 T1/T0 自动注入；compaction 清该会话冷却，其他会话和子代理按独立 session 计数。T0/T1/T2 每次真实注入都写逐实体 receipt：`kept` 或 `quarantined`，未展示无条目。T0 在宿主准入后记录最终装配集合；未展示的状态回退候选不产生曝光。adoption 的 Retrieved 与后续三层只从 receipt 的 `kept` 派生；`recall_event` 只是事件审计，不能伪造采用。
 
-主动记忆不只看用户消息：助手可见正文里的根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点；`reasoning` 块、OMB 自己的注入/工具回显和 `plugin:*`/`skill-catalog` 消息不参与。每个检查点只展示一次，跨轮不重复、没有“上一轮未记录”的二次催促；新信号只补报新增项。会话首次 pre-step 与压缩后首次还会注入 OMB 能力卡，说明问题/过程/结论三种形状、画像链 binding/偏好约定、边做边建链的顺序与四个 skill；待办/强制提醒带轮次和步数双时效；DSH 的 skill catalog 只注入 name+description，模型不加载就看不到完整规则，所以静态协议和能力卡都点名 `omb-memory`/`omb-recall`/`omb-state`/`omb-consolidate` 并要求真正动手前用 `skill` 加载。用户第一人称/本机事实识别为 `profile` 信号，提醒时写入绑定用户的画像链，不再混成项目 fact，也不再用 `tags=["画像"]` 旁路。
+主动记忆不只看用户消息：助手可见正文里的根因/阶段结论/项目错误遗漏/版本/GitHub 链接、compaction、task-completed、子代理结算和结合上一条助手方案的简短确认都会触发检查点；`reasoning` 块、OMB 自己的注入/工具回显和 `plugin:*`/`skill-catalog` 消息不参与。每个检查点只展示一次，跨轮不重复、没有“上一轮未记录”的二次催促；新信号只补报新增项。会话开始和原生压缩后的能力卡仅提示关键步骤，四个 skill 名保留在静态协议，详细字段按需加载。每步至多展示三个待记录信号、两个强制项，优先用户纠正，候补未展示项不记 shown。用户第一人称/本机事实识别为 `profile` 信号，提醒时写入绑定用户的画像链，不再混成项目 fact，也不再用 `tags=["画像"]` 旁路。
+
+billion-context 的 DSH 原生插件从代理清单注册工具，可能关闭原生自动压缩。OMB 不主动调用压缩工具、不改写消息表面或代理配置，也不由工具成功推断发生了原生压缩。适配 `0.1.219` 的 `compress`、`decompress`、`search_context`、`absorb`、`acp_*` 清单及已知别名。识别 `[Compressed conversation section]`、`acp_summary_` 等摘要回放，避免触发新的自动召回、采用及检查点；只读最后 64 条 inbox，可见正文每条至多 128 块、16384 个 UTF-16 单元。宿主外部代理实际发送的字节不可从 OMB 回执推断。
 
 compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命周期事件（另有 `compaction/summary-error` 仅用于摘要失败恢复），最早能在 `compaction/start` 入队，下一次 pre-step 才展示，因此无法保证“压缩前一定已落库”；检查点文案明确说明压缩已发生、关键结论没落库现在补写。子代理没有 omb_* 工具，父会话负责代写；但 DSH 只有 `delivery=parent` 才产生 `subagent-settled` 通知，`delivery=caller`（workflow/team 等调用方）只把结果返回给调用方，OMB 父会话不会自动收到结算检查点，必须由调用方把结论带回并显式写入。
 
@@ -118,7 +132,7 @@ compaction 没有 pre-hook：DSH 只提供 `compaction/start|summary|end` 生命
 
 检查点状态（待办/强制项/去重集合）按 session 持久化到 `omb.checkpoint_session`，进程重启或热重载后先恢复再展示。每次检测/展示/同轮写入/跨轮写入/过期/未展示即写入（自动兜底）追加到 `omb.checkpoint_event`，与状态保存在同一事务。`omb_status` 按类型/来源输出转化率，forced 类单独输出 handled/expired；事件默认保留 90 天，启动时清理。检查点过期目前只记 `expired` 事件并丢弃，不自动落低置信 clue，也不预填调用草稿；先用转化率观察误报/漏报，再决定是否自动兜底。提醒仍是“推进信号”，但转化率只由真实匹配的写入产生，不再从“任意一次成功写入”推断。
 
-同一次 `(entity, session, task)` 的重复召回只算一个使用机会；采用置信度做小样本平滑。单纯召回或 `access_count` 不提高显著度。遗忘看使用证据，不看字符串相似度。
+同一次 `(entity, session, task)` 的重复召回只算一个使用机会；采用置信度做小样本平滑。单纯召回或 `access_count` 不提高显著度。使用证据影响排序而非长期保留。
 
 Evidence 账本独立记录来源类型、来源 ID、内容哈希、置信度和验证状态。两个会话引用同一文件不算两份独立验证；线索晋升必须有独立证据。`supersedes`/`retract` 在事务内更新生命周期、关系、审计/inverse 和 outbox。
 
@@ -164,6 +178,6 @@ pnpm v7:build
 
 `pnpm v7:deploy --apply` 在复制完成后再读 profile 内的 `package.json`、`version-manifest.json`、`exports["./v7"]` 与 `exports["./client"]`，必须与本次构建的版本/代际一致且两个 bundle 都存在，否则命令失败并列出期望值与实际值；不能只靠 smoke import（旧 bundle 也能 import 成功）。dry-run 仍会校验构建源自身的 package/version-manifest 一致性。
 
-数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，迁移以校验账本为准，`028` 新增待分配组、绑定账本和可见视图。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。pgvector 0.8 是 `hnsw.iterative_scan` 的下限；低版本不阻断启动，向量通道改为 exact scan，`omb_status` 显示 `vectorMode=exact`。
+数据库迁移在 `packages/v7/src/adapters/postgres/migrations/`，迁移以校验账本为准，`028` 新增待分配组、绑定账本和可见视图，`029` 增加无正文片段索引、续建标记及层间关系视图。迁移校验和变化会拒绝执行，这是保护，不是可绕过的错误。pgvector 0.8 是 `hnsw.iterative_scan` 的下限；低版本不阻断启动，向量通道改为 exact scan，`omb_status` 显示 `vectorMode=exact`。
 
 运维审计（outbox replay、后台 job-final-failure/job-recovered）与业务写入共用同一 hash chain：最终失败/恢复也在 `audit_log` 的 prev_hash→hash 链内，不再有裸 INSERT。
