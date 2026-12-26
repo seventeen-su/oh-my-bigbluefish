@@ -97,22 +97,30 @@ interface AppendedAuditRow {
  * hash 的行开始。链尾被单独删除无法仅凭链内数据发现，这是链式审计的固有限制
  * （需要外部锚点/定期快照），已在交付说明里记录。
  */
-async function appendAuditRow(client: PoolClient, entry: AuditChainEntry): Promise<AppendedAuditRow> {
-  await client.query("select pg_advisory_xact_lock(hashtext('omb:audit-chain'))")
-  const head = await client.query<{ hash: string | null }>(
-    'select hash from omb.audit_log where hash is not null order by id desc limit 1',
-  )
-  const prevHash = head.rows[0]?.hash ?? null
+async function appendAuditRow(client: PoolClient, entry: AuditChainEntry, event?: EventBody): Promise<AppendedAuditRow> {
+  // 同一条 simple-query 消息的两个语句各自获取快照。不能合成一个 CTE：
+  // 等锁前取得的快照可能漏掉前一事务刚提交的链头。
+  const locked = await client.query(`select pg_advisory_xact_lock(hashtext('omb:audit-chain'));
+    select hash from omb.audit_log where hash is not null order by id desc limit 1`)
+  if (!Array.isArray(locked) || !locked[1]) throw new OmbFailure(internal('未取得审计链头'))
+  const prevHash: string | null = locked[1].rows[0]?.hash ?? null
   const hash = auditChainHash(prevHash, entry)
-  const result = await client.query<{ id: string; created_at: Date | string }>(
-    `insert into omb.audit_log (
+  const insert = `insert into omb.audit_log (
        actor, action, target_ids, before, after, inverse, job_id,
        command_id, stream_id, stream_version, event_type, revision,
        correlation_id, causation_id, actor_kind, source, expected_revision, current_revision,
        prev_hash, hash
      ) values ($1,$2,$3::text[],$4::jsonb,$5::jsonb,$6::jsonb,$7,
        $8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-     returning id, created_at`,
+     returning id, created_at, event_type`
+  // 只对新出箱行唤醒；id、seq 和 UTC 毫秒时间与返回的 DomainEvent 取自同一条审计行。
+  const statement = event === undefined ? insert : `with written as (${insert}), queued as (
+      insert into omb.outbox (event_id, topic, payload)
+      select id, event_type, $21::jsonb || jsonb_build_object('id', id::text, 'seq', id,
+        'occurredAt', to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+      from written on conflict (event_id) do nothing returning event_id
+    ) select id, created_at, (select pg_notify($22, event_id::text) from queued) from written`
+  const result = await client.query<{ id: string; created_at: Date | string }>(statement,
     [
       entry.actor,
       entry.action,
@@ -134,6 +142,7 @@ async function appendAuditRow(client: PoolClient, entry: AuditChainEntry): Promi
       entry.currentRevision ?? null,
       prevHash,
       hash,
+      ...(event === undefined ? [] : [JSON.stringify(event), OUTBOX_NOTIFY_CHANNEL]),
     ],
   )
   const row = result.rows[0]
@@ -158,6 +167,8 @@ export async function insertAudit(client: PoolClient, entry: AuditEntry): Promis
   return inserted.id
 }
 
+type EventBody = Omit<DomainEvent, 'id' | 'seq' | 'occurredAt'>
+
 interface EventInput {
   readonly meta: CommandMeta
   readonly action: string
@@ -176,6 +187,15 @@ interface EventInput {
  * 同一事务写入。`event.id` 取 audit_log.id，重复命令重放时 id 不变（event_id 稳定）。
  */
 export async function insertEvent(client: PoolClient, input: EventInput): Promise<DomainEvent> {
+  const event: EventBody = {
+    streamId: input.streamId,
+    streamVersion: input.streamVersion,
+    type: input.eventType,
+    actor: input.meta.actor,
+    origin: input.meta.origin,
+    payload: input.payload,
+    ...(input.inverse !== undefined ? { inverse: input.inverse } : {}),
+  }
   const inserted = await appendAuditRow(client, {
     actor: input.meta.actor.id,
     action: input.action,
@@ -193,30 +213,8 @@ export async function insertEvent(client: PoolClient, input: EventInput): Promis
     actorKind: input.meta.actor.kind,
     source: input.meta.origin,
     expectedRevision: input.meta.expectedRevision ?? null,
-  })
-  const id = inserted.id
-  const event: DomainEvent = {
-    id: String(id),
-    seq: id,
-    streamId: input.streamId,
-    streamVersion: input.streamVersion,
-    type: input.eventType,
-    actor: input.meta.actor,
-    origin: input.meta.origin,
-    occurredAt: iso(inserted.createdAt) as string,
-    payload: input.payload,
-    ...(input.inverse !== undefined ? { inverse: input.inverse } : {}),
-  }
-  // outbox.event_id 唯一：事务内一次事件只入队一次，reconciliation 重复扫描不会产生第二行。
-  // 仅从 RETURNING 的新行发送，回滚或重复入队不会唤醒 relay。
-  await client.query(
-    `with queued as (
-       insert into omb.outbox (event_id, topic, payload) values ($1,$2,$3::jsonb)
-       on conflict (event_id) do nothing returning event_id
-     ) select pg_notify($4, event_id::text) from queued`,
-    [id, input.eventType, JSON.stringify(event), OUTBOX_NOTIFY_CHANNEL],
-  )
-  return event
+  }, event)
+  return { ...event, id: String(inserted.id), seq: inserted.id, occurredAt: iso(inserted.createdAt) as string }
 }
 
 /** 同一 stream 的版本必须唯一（008 部分唯一索引）：在聚合行锁内取下一个版本。 */

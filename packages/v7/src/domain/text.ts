@@ -23,46 +23,32 @@ export function normalizeText(input: string): string {
 export function tokenize(input: string, maxTokens = 512): string[] {
   const text = normalizeText(input)
   if (text.length === 0) return []
-  const tokens: string[] = []
-  let latin: string[] = []
-
-  const flushLatin = () => {
-    if (latin.length > 0) {
-      tokens.push(latin.join(''))
-      latin = []
-    }
+  const tokens = new Set<string>()
+  let start = -1
+  const flushLatin = (end: number): void => {
+    if (start < 0) return
+    tokens.add(text.slice(start, end))
+    start = -1
   }
-
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i] as string
+  // 当场按首次出现去重；只在完整词边界停下，不为截断后的正文分配临时数组。
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
     if (CJK.test(ch)) {
-      flushLatin()
-      tokens.push(ch)
+      flushLatin(i)
+      if (tokens.size >= maxTokens && tokens.size > 0) break
+      tokens.add(ch)
+      if (tokens.size >= maxTokens) break
       const next = text[i + 1]
-      if (next !== undefined && CJK.test(next)) tokens.push(ch + next)
-      continue
+      if (next !== undefined && CJK.test(next)) tokens.add(ch + next)
+    } else if (/[\p{L}\p{N}]/u.test(ch)) {
+      if (start < 0) start = i
+    } else {
+      flushLatin(i)
     }
-    if (/\s/.test(ch)) {
-      flushLatin()
-      continue
-    }
-    if (/[\p{L}\p{N}]/u.test(ch)) {
-      latin.push(ch)
-      continue
-    }
-    flushLatin()
+    if (tokens.size && tokens.size >= maxTokens) break
   }
-  flushLatin()
-
-  const unique: string[] = []
-  const seen = new Set<string>()
-  for (const token of tokens) {
-    if (token.length === 0 || seen.has(token)) continue
-    seen.add(token)
-    unique.push(token)
-    if (unique.length >= maxTokens) break
-  }
-  return unique
+  flushLatin(text.length)
+  return [...tokens]
 }
 
 export function searchText(input: string, maxTokens = 2048): string {

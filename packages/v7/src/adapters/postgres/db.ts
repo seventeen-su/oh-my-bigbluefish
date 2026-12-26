@@ -33,6 +33,10 @@ export class PostgresDb {
   }
 
   async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    return this.transact(work)
+  }
+
+  private async transact<T>(work: (client: PoolClient) => Promise<T>, timeoutMs?: number): Promise<T> {
     const client = await this.pool.connect()
     // 被借出的连接在管理员 terminate/数据库重启时，socket 会同时触发 query reject 与
     // client 'error'。pg 默认把后者当 uncaught；这里显式消费，让调用方只看到 query
@@ -40,7 +44,10 @@ export class PostgresDb {
     const consumeClientError = (): void => {}
     client.on('error', consumeClientError)
     try {
-      await client.query('begin')
+      // 同一次 simple-query 消息；SET LOCAL 随回滚或提交清理。仅允许十进制正整数毫秒。
+      const timeout = timeoutMs === undefined ? undefined : Number.isFinite(timeoutMs)
+        ? Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs))) : 1
+      await client.query(timeout === undefined ? 'begin' : `begin; set local statement_timeout = ${timeout}`)
       const value = await work(client)
       await client.query('commit')
       return value
@@ -61,11 +68,7 @@ export class PostgresDb {
    * PostgreSQL 的服务端取消，超时后语句被取消、事务回滚、连接归还连接池（RET-10）。
    */
   async transactionWithin<T>(timeoutMs: number, work: (client: PoolClient) => Promise<T>): Promise<T> {
-    const safe = Number.isFinite(timeoutMs) ? Math.max(1, Math.floor(timeoutMs)) : 1
-    return this.transaction(async client => {
-      await client.query("select set_config('statement_timeout', $1, true)", [String(safe)])
-      return work(client)
-    })
+    return this.transact(work, timeoutMs)
   }
 
   /** 单条语句的服务端超时（内部开事务设置 local statement_timeout）。 */

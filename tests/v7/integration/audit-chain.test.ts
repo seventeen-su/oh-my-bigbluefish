@@ -170,6 +170,19 @@ describe('审计 hash chain + rollback CAS（真实 PostgreSQL）', () => {
     return Number(id)
   }
 
+  it('不同实体并发提交也要锁后取最新链头，出箱序号与 UTC 时间来自同一审计行', async () => {
+    await Promise.all(Array.from({ length: 16 }, (_, i) => create(`独立写入 ${i}`)))
+    const chain = await readChain(db)
+    expect(chain).toHaveLength(16)
+    expect(verifyChain(chain)).toBeUndefined()
+    const events = await db.query<{ id: string; created_at: Date; event_type: string; payload: unknown }>(
+      `select a.id, a.created_at, a.event_type, o.payload from omb.audit_log a join omb.outbox o on a.id = o.event_id`)
+    expect(events.rows).toHaveLength(16)
+    for (const row of events.rows) expect(row.payload).toMatchObject({
+      id: String(row.id), seq: Number(row.id), type: row.event_type, occurredAt: row.created_at.toISOString(),
+    })
+  })
+
   it('给定写入/补丁/归档/取消归档当复算审计链则逐行 hash 与 prev_hash 全部匹配', async () => {
     const id = await create('链头', { note: 'A' })
     const patched = memory('链头二', '正文-链头二', { note: 'B' })

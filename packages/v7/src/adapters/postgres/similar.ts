@@ -70,22 +70,16 @@ function optionalAttributes(attributes: readonly Attribute[]): Attribute[] {
 }
 
 /** 可选属性拼成相似查询正文；`title` 只在正文为空时兜底（与旧实现等价）。 */
-function searchTextOf(attributes: readonly Attribute[], title: string | null): string {
-  const text = optionalAttributes(attributes)
+function optionalText(attributes: readonly Attribute[]): string {
+  return optionalAttributes(attributes)
     .map(attribute => attribute.value.kind === 'static' ? attribute.value.value : attribute.value.cachedValue)
     .filter((value): value is NonNullable<typeof value> => value !== undefined)
     .map(value => typeof value === 'string' ? value : JSON.stringify(value))
     .join('\n')
-  return text.slice(0, SIMILAR_SEARCH_TEXT_MAX) || title || ''
 }
 
-/** 只从可选属性取查询词；共享至少两个长度 ≥2 的 token 才算相似。 */
-function queryTokensOf(attributes: readonly Attribute[]): string[] {
-  const text = optionalAttributes(attributes)
-    .map(attribute => attribute.value.kind === 'static' ? attribute.value.value : attribute.value.cachedValue)
-    .filter((value): value is NonNullable<typeof value> => value !== undefined)
-    .map(value => typeof value === 'string' ? value : JSON.stringify(value))
-    .join('\n')
+/** 共享至少两个长度 ≥2 的 token 才算相似。 */
+function queryTokensOf(text: string): string[] {
   return tokenize(text, SIMILAR_QUERY_TOKEN_LIMIT)
     .filter(token => token.length >= 2 && token.length <= SIMILAR_QUERY_TOKEN_MAX_LENGTH && TSQUERY_TOKEN.test(token))
 }
@@ -97,9 +91,10 @@ function queryTokensOf(attributes: readonly Attribute[]): string[] {
  * 不能把空查询词拼成 `to_tsquery('')`（会抛语法错误）。
  */
 export function similarCandidateQuery(input: SimilarInput): SimilarQuery | undefined {
-  const tokens = queryTokensOf(input.attributes)
+  const text = optionalText(input.attributes)
+  const tokens = queryTokensOf(text)
   if (tokens.length === 0) return undefined
-  const search = searchTextOf(input.attributes, input.title)
+  const search = text.slice(0, SIMILAR_SEARCH_TEXT_MAX) || input.title || ''
   const minShared = Math.min(2, tokens.length)
   return {
     text: `
@@ -120,11 +115,12 @@ export function similarCandidateQuery(input: SimilarInput): SimilarQuery | undef
       matched as materialized (
         select c.*
         from candidates c
-        where (
-          select count(*)
+        where exists (
+          select 1
           from unnest(string_to_array(c.search_text, ' ')) as token(value)
           where token.value = any($6::text[])
-        ) >= $7
+          offset ($7::int - 1) limit 1
+        )
       ),
       ranked as (
         select m.entity_id, m.kind, m.category, m.scope, m.project_key, m.title, m.status,
