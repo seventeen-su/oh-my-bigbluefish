@@ -145,6 +145,16 @@ describe('database schema status client', () => {
     }]))
   })
 
+  it('reflects background Agent wait and permission verification without rendering raw reasons', async () => {
+    const send = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true, version: OMB_VERSION, state: 'pending', pending: [AHEAD], upgrade: 'waiting-agents', reason: 'untrusted' }))
+      .mockResolvedValueOnce(Response.json({ ok: true, version: OMB_VERSION, state: 'ready', pending: [], permissions: 'missing' }))
+    const waiting = await readDatabaseStatus(signal, send)
+    expect(waiting).toEqual({ kind: 'verified', state: 'pending', pending: [AHEAD], upgrade: 'waiting-agents' })
+    expect(databaseCheckLabel(waiting)).toEqual({ label: 'databaseWaitingAgents', tone: 'wait' })
+    expect(databaseCheckLabel(await readDatabaseStatus(signal, send))).toEqual({ label: 'databasePermissionsMissing', tone: 'error' })
+  })
+
   it('never implies readiness for a missing route, an offline host, unsafe data, or a stale client', async () => {
     const send = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 404 }))

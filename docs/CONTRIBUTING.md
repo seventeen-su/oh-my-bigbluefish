@@ -79,7 +79,7 @@ pnpm v7:build
 
 PR 应同时包含失败复现和修复后的回归测试。没有跑过的检查不要写成已验证。
 
-宿主生命周期变更先构建，再将 `OMB_DSH_TEST_INSTALL_DIRS` 指向可解析 DSH 依赖的安装目录（多目录用平台路径分隔符），用隔离测试库运行 `tests/v7/integration/plugin-lifecycle.test.ts`。它在独立 Loader 中装配实际发布物，核对禁用、连接回收、重新启用及技能正文，不启动或修改用户 profile。升级改变时同时覆盖 `tests/v7/integration/schema-readiness.test.ts` 与 `tests/v7/integration/market-upgrade.test.ts`，在独立角色和旧账本上核对只读检查、异库拒绝、取消及原行保留。
+宿主生命周期变更先构建，再将 `OMB_DSH_TEST_INSTALL_DIRS` 指向可解析 DSH 依赖的安装目录（多目录用平台路径分隔符）。在隔离库运行 `tests/v7/integration/plugin-lifecycle.test.ts`，实际 Loader 核对发布物装配、禁用、连接回收、重新启用和技能正文。用 `tests/v7/unit/upgrade-activity-host.test.ts` 验证真实 AgentLoop 的运行、创建、忙闲和卸载事件，不启动或修改用户 profile。升级改变时同时覆盖 `tests/v7/integration/schema-readiness.test.ts` 与 `tests/v7/integration/market-upgrade.test.ts`，用独立角色核对只读状态、默认迁移、异库拒绝、唤醒撤回、原行保留与提交后的权限复核。
 
 召回改动用脱敏的固定候选回放同时检查漏报和误报，再用隔离 PostgreSQL 验证宿主投递。固定候选的命中率不代表线上检出率。旧导入恢复同时覆盖新建库、旧库跨迁移边界、过期确认、事务回滚和二次提交。
 
