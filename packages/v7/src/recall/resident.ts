@@ -1,4 +1,4 @@
-import { evidencePack } from './evidence-pack.js'
+import { compactHitText, EVIDENCE_POOL, evidencePack, visibleEvidence } from './evidence-pack.js'
 import { newId } from '../domain/ids.js'
 import type { StateStatus } from '../domain/entity.js'
 import { estimateTokens } from '../domain/text.js'
@@ -299,25 +299,11 @@ function notifyHits(
   })
 }
 
-const HIT_TEXT_LIMIT = 100
-
-/** 标题/摘要压成一行并截到约 100 字，避免单条命中吃掉整个 T1 预算。 */
-function compactHitText(input: string): string {
-  const text = input.replace(/\s+/g, ' ').trim()
-  if (text.length <= HIT_TEXT_LIMIT) return text
-  let end = HIT_TEXT_LIMIT
-  // 不把代理对（emoji 等）截成半个字符。
-  const last = text.charCodeAt(end - 1)
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1
-  return `${text.slice(0, end)}…`
-}
-
 function compactHit(hit: RecallHit): string {
   const progress = hit.previousStatus && hit.status && hit.previousStatus !== hit.status
     ? `${hit.previousStatus}→${hit.status}` : hit.status
   const label = [hit.category, progress, hit.childCount ? `${hit.childCount}项` : undefined].filter(value => value !== undefined).join('/')
-  const title = (hit.title ?? '').trim()
-  const head = compactHitText(hit.passageOffset !== undefined || !title ? hit.snippet : title)
+  const head = visibleEvidence(hit)
   // 标题与摘要都为空时这条没有可辨识内容；输出空壳只会浪费预算。
   if (head.length === 0) return ''
   const chain = hit.chainMemberships?.[0]
@@ -962,14 +948,14 @@ export async function buildEventRecallText(
     // state_board 通道在没有显式 scope 时仍按 projectKey 收窄，不会跨项目串状态。
     ...(projectKey !== undefined ? { projectKey } : {}),
     ...(context.projectIdentity === undefined ? {} : { projectRoot: context.projectIdentity.projectRoot }),
-    limit: 6,
+    limit: EVIDENCE_POOL,
     sessionId: context.sessionId,
     // T1 先检索、后由宿主实际追加消息；injected 由投递点 markRecallInjected 置 true，
     // 避免 pre-step reject/去重时把候选误记为已注入。
     injected: false,
-  })
+  }, 'injection')
   if (result.hits.length === 0) return ''
-  const candidates = compact(result, 6, excludeEntityIds)
+  const candidates = compact(result, EVIDENCE_POOL, excludeEntityIds)
   const overhead = estimateTokens(injectionHeader(EVENT_RECALL_HEADER) + EVENT_RECALL_PREFIX) + 2
   const compacted = evidencePack(candidates, EVENT_RECALL_MAX_HITS, budgetTokens - overhead)
   if (compacted.length === 0) return ''
@@ -1046,7 +1032,7 @@ function eventRecallEntityReceipts(
       section: EVENT_RECALL_SECTION,
       state: 'kept',
       blockId: entry.hit.entityId,
-      ...(title !== undefined && title.length > 0 ? { title } : {}),
+      ...(title && entry.text.includes(title) ? { title } : {}),
       ...(entry.hit.updatedAt === undefined ? {} : { updatedAt: entry.hit.updatedAt }),
     })
   }

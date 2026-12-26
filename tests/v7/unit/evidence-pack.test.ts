@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
 import { splitEvidence } from '../../../packages/v7/src/adapters/postgres/fragments.js'
 import { estimateTokens } from '../../../packages/v7/src/domain/text.js'
@@ -19,12 +20,33 @@ function row(id: string, title: string, aspect: string) {
 }
 
 describe('有界注意力与局部证据', () => {
+  it('模型按需读取的技能明确实显限制和反证边界', async () => {
+    const memory = await readFile(new URL('../../../skills/omb-memory/SKILL.md', import.meta.url), 'utf8')
+    const recall = await readFile(new URL('../../../skills/omb-recall/SKILL.md', import.meta.url), 'utf8')
+    for (const term of ['800 字符', '否定引用', '数值']) expect(memory).toContain(term)
+    for (const term of ['至多 3 条', '同一窗口', '对应版本间走一跳']) expect(recall).toContain(term)
+  })
+
   it('重复项不以数量取胜，有限预算保留更多独立方面', () => {
     const pool = [row('a', '缓存写入策略', '缓存'), row('b', '缓存写入策略', '缓存'), row('c', '缓存写入策略', '缓存'),
       row('d', '审计升级流程', '审计'), row('e', '连接池容量', '连接池'), row('f', '备份约束', '备份')]
     expect(evidencePack(pool, 3, 300).map(item => item.hit.entityId)).toEqual(['a', 'd', 'e'])
     const tiny = evidencePack([row('long', '长'.repeat(90), '长'), ...pool], 3, 16)
     expect(tiny.map(item => item.hit.entityId)).toEqual(['a', 'd'])
+  })
+
+  it('两个主题的合并复述与前两条联合线性相关，不占第三个注入位', () => {
+    const pool = ['alpha beta', 'delta echo', 'alpha beta delta echo'].map((text, i) => row(String(i), text, 'topic'))
+    expect(evidencePack(pool, 3, 300)).toEqual(pool.slice(0, 2))
+  })
+
+  it('相反结论和变更值不能被相同背景模板吞掉，尾部的新信息可参与竞争', () => {
+    const prefix = '数据库连接池在重试期间使用的默认超时配置'
+    for (const [before, after] of [['允许', '禁止'], ['120', '130']] as const) {
+      const pool = Array.from({ length: 9 }, (_, i) => row(String(i), prefix + before, '连接池'))
+      const correction = row('updated', prefix + after, '连接池')
+      expect(evidencePack([...pool, correction], 3, 300)).toEqual([pool[0], correction])
+    }
   })
 
   it('分片保留 Unicode 位置、窗口边缘和全部正文范围，不复制原文到索引记录', () => {

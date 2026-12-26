@@ -51,6 +51,15 @@ function engineWith(hits: readonly RecallHit[]): RecallEngine {
 }
 
 describe('T1 事件召回文本', () => {
+  it('局部引文中的宽字符不挤掉末尾的证据锚点', async () => {
+    const snippet = `…${'🌿'.repeat(80)} ECONNRESET…`
+    const engine = engineWith([stateHit({ passageOffset: 421, snippet })])
+    const text = await buildEventRecallText(engine, CONTEXT, 'ECONNRESET', 'tool-before', 400)
+    expect(text).toContain(snippet)
+    expect(text).not.toContain('状态标题')
+    expect(estimateTokens(text)).toBeLessThanOrEqual(400)
+  })
+
   it('给定 2000 字标题且预算不足当构建事件召回文本则截断内容而不是只留 header', async () => {
     const engine = engineWith([stateHit({ title: '长'.repeat(2000) })])
 
