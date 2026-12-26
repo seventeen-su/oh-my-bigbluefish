@@ -1,4 +1,4 @@
 // 生成文件（scripts/version.mjs）——不要手改；改 version-manifest.json 后运行 node scripts/version.mjs --write
-export const OMB_VERSION = '7.10.0'
-export const OMB_VERSION_FEATURES = 18
-export const OMB_VERSION_SUBFEATURES = 156
+export const OMB_VERSION = '7.10.1'
+export const OMB_VERSION_FEATURES = 19
+export const OMB_VERSION_SUBFEATURES = 159
