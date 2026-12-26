@@ -1,8 +1,19 @@
-/*! oh-my-bigbluefish v7.10.1 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
+/*! oh-my-bigbluefish v7.10.2 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
 "use strict";
 (() => {
   // plugin/v7/client/copy.ts
   var zh = {
+    databaseTitle: "数据库结构",
+    databaseHint: "安装或更新 OMB 不代表数据库已就绪。此检查只读，不会执行升级。",
+    refreshDatabase: "刷新数据库状态",
+    databaseChecking: "正在检查数据库结构…",
+    databaseReady: "上次检查：数据库结构已就绪。",
+    databasePending: "有待应用的数据库迁移。请按 OMB 安装说明备份数据库，由管理员完成迁移，再刷新状态。",
+    databasePendingFiles: "待应用的迁移",
+    databaseConflict: "数据库结构或迁移记录与此版本不一致。请联系管理员核对目标数据库、权限和 OMB 版本。",
+    databaseUnavailable: "宿主无法检查数据库结构。请检查数据库配置、连接和权限。",
+    databaseStatusUnknown: "无法取得宿主的数据库状态。请确认 OMB 已启用、宿主可访问，再刷新状态。",
+    databaseVersionMismatch: "此页面的 OMB 版本与宿主不一致。请重新加载页面后再检查。",
     title: "长期记忆迁移",
     scope: "快照包含记忆、属性、链、链接、证据、向量和项目身份；不包含会话、审计、看板或后台任务。",
     exportTitle: "导出快照",
@@ -115,6 +126,17 @@
     assignmentUnknown: "未能确认目标选择是否已保存。请先刷新等待列表再操作。"
   };
   var en = {
+    databaseTitle: "Database schema",
+    databaseHint: "Installing or updating OMB does not confirm database readiness. This check is read-only and does not run migrations.",
+    refreshDatabase: "Refresh database status",
+    databaseChecking: "Checking database schema…",
+    databaseReady: "Last check: the database schema was ready.",
+    databasePending: "Database migrations are pending. Follow the OMB installation instructions to back up the database and have an administrator apply the migrations, then refresh.",
+    databasePendingFiles: "Pending migrations",
+    databaseConflict: "The database schema or migration history does not match this version. Ask an administrator to verify the database, permissions, and OMB version.",
+    databaseUnavailable: "The host could not check the database schema. Check the database settings, connection, and permissions.",
+    databaseStatusUnknown: "Could not verify the database status from the host. Make sure OMB is enabled and the host is reachable, then refresh.",
+    databaseVersionMismatch: "The OMB version on this page does not match the host. Reload the page before checking again.",
     title: "Portable memory transfer",
     scope: "Snapshots contain memories, attributes, chains, links, evidence, embeddings and project identities. They exclude sessions, audit history, boards and background jobs.",
     exportTitle: "Export a snapshot",
@@ -232,6 +254,90 @@
       const result = translate?.(key, params);
       return result !== void 0 && result !== key ? result : DICT.zh[key].replace(/\{(\w+)\}/gu, (match, name) => String(params?.[name] ?? match));
     };
+  }
+
+  // packages/v7/src/version.ts
+  var OMB_VERSION = "7.10.2";
+
+  // plugin/v7/client/database-status.ts
+  async function readDatabaseStatus(signal, fetcher = fetch) {
+    try {
+      const response = await fetcher("/omb/transfer/database", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+        headers: { accept: "application/json" },
+        signal
+      });
+      if (!response.ok || response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
+        return { kind: "unknown" };
+      }
+      const body = await response.json();
+      if (typeof body !== "object" || body === null || Array.isArray(body)) return { kind: "unknown" };
+      const { ok, version, state, pending } = body;
+      if (ok !== true || typeof version !== "string") return { kind: "unknown" };
+      if (version !== OMB_VERSION) return { kind: "version-mismatch" };
+      if (state !== "ready" && state !== "pending" && state !== "conflict" && state !== "unavailable" || !Array.isArray(pending) || !pending.every((name) => typeof name === "string" && /^\d{3,}_[a-z0-9_]+\.sql$/u.test(name)) || state === "ready" && pending.length !== 0 || state === "pending" && pending.length === 0) return { kind: "unknown" };
+      return { kind: "verified", state, pending };
+    } catch {
+      return { kind: "unknown" };
+    }
+  }
+  var INITIAL = { kind: "checking" };
+  function createDatabaseCheck(read = readDatabaseStatus) {
+    let snapshot = INITIAL;
+    let current;
+    const listeners = /* @__PURE__ */ new Set();
+    const update = (value) => {
+      if (value === snapshot) return;
+      snapshot = value;
+      for (const listener of listeners) listener();
+    };
+    return {
+      getSnapshot: () => snapshot,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      async refresh() {
+        current?.abort();
+        const controller = new AbortController();
+        current = controller;
+        update(INITIAL);
+        let result;
+        try {
+          result = await read(controller.signal);
+        } catch {
+          result = { kind: "unknown" };
+        }
+        if (current !== controller) return;
+        current = void 0;
+        update(result);
+      },
+      dispose() {
+        current?.abort();
+        current = void 0;
+        snapshot = INITIAL;
+      }
+    };
+  }
+  function databaseCheckLabel(check) {
+    if (check.kind === "checking") return { label: "databaseChecking" };
+    if (check.kind === "unknown") return { label: "databaseStatusUnknown", tone: "wait" };
+    if (check.kind === "version-mismatch") return { label: "databaseVersionMismatch", tone: "wait" };
+    switch (check.state) {
+      case "ready":
+        return { label: "databaseReady", tone: "good" };
+      case "pending":
+        return { label: "databasePending", tone: "wait" };
+      case "conflict":
+        return { label: "databaseConflict", tone: "error" };
+      case "unavailable":
+        return { label: "databaseUnavailable", tone: "wait" };
+    }
   }
 
   // plugin/v7/client/styles.ts
@@ -548,7 +654,7 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
   }
 
   // plugin/v7/client/transfer-model.ts
-  var INITIAL = {
+  var INITIAL2 = {
     phase: null,
     draft: null,
     result: null,
@@ -593,7 +699,7 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
     return { fileName, json, preview, selection, reviewed: verified ? selection : null, requestSelection: requested };
   }
   function createTransferSession(transport = browserTransport) {
-    let state = INITIAL;
+    let state = INITIAL2;
     let pending = null;
     const listeners = /* @__PURE__ */ new Set();
     const update = (next) => {
@@ -637,7 +743,7 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
         const controller = pending;
         pending = null;
         controller?.abort();
-        state = INITIAL;
+        state = INITIAL2;
       },
       download(save) {
         return run("download", "transfer", async (signal) => {
@@ -768,6 +874,54 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
   ];
   function createPanel(React, fallback) {
     const h = React.createElement;
+    function DatabaseSection({ t }) {
+      const id = React.useId();
+      const [database] = React.useState(createDatabaseCheck);
+      const check = React.useSyncExternalStore(database.subscribe, database.getSnapshot);
+      React.useEffect(() => {
+        let mounted = true;
+        queueMicrotask(() => {
+          if (mounted) void database.refresh();
+        });
+        return () => {
+          mounted = false;
+          database.dispose();
+        };
+      }, [database]);
+      const { label, tone } = databaseCheckLabel(check);
+      const checking = check.kind === "checking";
+      const names = check.kind === "verified" && check.state === "pending" ? check.pending : [];
+      return h(
+        "section",
+        { className: "omb-card", "aria-labelledby": id },
+        h(
+          "div",
+          { className: "omb-row" },
+          h(
+            "div",
+            { className: "omb-row__copy" },
+            h("h4", { id, className: "omb-title" }, t("databaseTitle")),
+            h("p", { className: "omb-note" }, t("databaseHint"))
+          ),
+          h("button", {
+            type: "button",
+            className: "omb-btn omb-btn--sm",
+            "aria-disabled": checking || void 0,
+            "aria-busy": checking || void 0,
+            onClick: () => {
+              if (database.getSnapshot().kind !== "checking") void database.refresh();
+            }
+          }, t("refreshDatabase"))
+        ),
+        h("p", { className: "omb-feedback", role: "status", "aria-atomic": true, "data-tone": tone }, t(label)),
+        names.length === 0 ? null : h(
+          "details",
+          { className: "omb-disclosure" },
+          h("summary", null, t("databasePendingFiles")),
+          h("ul", { className: "omb-note" }, ...names.map((name) => h("li", { key: name }, h("code", null, name))))
+        )
+      );
+    }
     function Page(props) {
       const t = translator(props.t ?? fallback);
       const id = React.useId();
@@ -1124,6 +1278,7 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
         "div",
         { ref: root, "data-omb-ui": "settings", "data-omb-settings": "1" },
         h("style", null, STYLE),
+        h(DatabaseSection, { t }),
         h(
           "section",
           { className: "omb-card", "aria-labelledby": `${id}-title` },
