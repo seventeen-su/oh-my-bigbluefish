@@ -44,6 +44,20 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
   })
   afterEach(async () => db.close())
 
+  it('即使工作区 ID 不变，显式指定的目标换了仓库也不能沿用预览', async () => {
+    await recordSource()
+    await write(memory('目标仓库切换'))
+    const fixture = await exportPortableSnapshot(db.db)
+    await resetDatabase()
+    const mapping = { [fixture.projects[0]!.ref]: REBUILT.workspaceId }
+    const preview = await previewPortableImport(db.db, fixture, { mapping, targetProjectRows: [REBUILT] })
+    const replaced = { ...REBUILT, projectId: 'workspace:other', repositoryId: 'git-remote:other' }
+    await expect(importPortableSnapshot(db.db, fixture, {
+      mapping, targetProjectRows: [replaced], expectedPlanToken: preview.planToken,
+    })).rejects.toMatchObject({ code: 'preview-changed' })
+    expect((await db.db.query('select id from omb.entity')).rowCount).toBe(0)
+  })
+
   it('目录名不能证明归属；完整图谱、状态和源项目可往返，等明确工作区再见', async () => {
     await recordSource()
     const pending = await write(memory('等待区偏好记录', PROJECT, { body: TERM, tags: ['偏好'] }))
@@ -140,11 +154,21 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
       expect(await readdir(folder)).toHaveLength(1)
       expect(await call('import', 'POST', { snapshot: fixture, dryRun: false, expectedPlanToken: token })).toMatchObject({ status: 409 })
       expect(await readdir(folder)).toHaveLength(1)
+      const first = call('waiting', 'GET')
+      expect(await call('waiting', 'GET')).toMatchObject({ status: 429 })
+      expect(await first).toMatchObject({ status: 200 })
       const waiting = await call('waiting', 'GET')
       expect(waiting).toMatchObject({ status: 200, payload: { activity: 'busy', groups: [{ projectId: REMOTE, entities: 1 }] } })
       const group = (waiting.payload as { groups: Array<{ id: string }> }).groups[0]
-      expect(await call('waiting', 'POST', { groupId: group?.id, workspaceId: DEFAULT.workspaceId })).toMatchObject({ status: 200 })
+      const expected = { destination: null, entities: 1 }
+      expect(await call('waiting', 'POST', { groupId: group?.id, workspaceId: DEFAULT.workspaceId, expected })).toMatchObject({ status: 200 })
+      expect(await call('waiting', 'POST', { groupId: group?.id, workspaceId: null, expected })).toMatchObject({ status: 409 })
       expect(await call('waiting', 'GET')).toMatchObject({ payload: { groups: [{ requestedWorkspaceId: DEFAULT.workspaceId }] } })
+      const inFlight = call('waiting', 'GET')
+      runtime.dispose()
+      await runtime.drain?.()
+      expect(await inFlight).toMatchObject({ status: 503 })
+      expect(routes.size).toBe(0)
     } finally {
       runtime.dispose()
       if (backup === undefined) delete process.env.OMB_BACKUP_DIR
@@ -187,6 +211,23 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
     await expect(importPortableSnapshot(db.db, snapshot, { ...requested, targetProjectRows: [REBUILT] }))
       .resolves.toMatchObject({ counts: { entities: 1, queuedEntities: 0 } })
     expect(await db.get(source.id)).toBeDefined()
+  })
+
+  it('迁移锁冲突提示重试，单组超出批次后从原组继续且不重复分配', async () => {
+    await recordSource()
+    for (let i = 0; i < 25; i++) await write(memory(`等待分批 ${i}`))
+    const snapshot = await exportPortableSnapshot(db.db)
+    await resetDatabase()
+    await importPortableSnapshot(db.db, snapshot, { targetProjectRows: [DEFAULT] })
+    const assign = (cursor?: string) => assignWaitingBatch(db.db, [REBUILT], () => true, cursor)
+    await db.db.transaction(async client => {
+      await client.query("select pg_advisory_xact_lock(hashtext('omb:portable-import'))")
+      expect(await assign()).toEqual({ moved: 0, more: false, retry: true })
+    })
+    const first = await assign()
+    expect(first).toEqual({ moved: 24, more: true, cursor: '' })
+    expect(await assign(first.cursor)).toEqual({ moved: 1, more: false })
+    expect(await listWaitingProjects(db.db)).toEqual([])
   })
 
   it('检测到中途繁忙则整个短批次回滚；重新空闲后只分配一次', async () => {

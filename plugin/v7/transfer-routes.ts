@@ -62,6 +62,7 @@ export interface TransferRoutesHandle {
   readonly available: boolean
   readonly reason?: string
   dispose(): void
+  drain?(): Promise<void>
 }
 
 const UNAVAILABLE: TransferRoutesHandle = { available: false, reason: '宿主没有可用的 webServer', dispose: () => {} }
@@ -95,6 +96,11 @@ function statusForTransferError(code: string): number {
 async function readJsonBody(req: RouteRequest, maxBytes = MAX_TRANSFER_BYTES): Promise<{ ok: true; value: unknown } | { ok: false; reason: string }> {
   const contentType = headerValue(req, 'content-type')?.split(';', 1)[0]?.trim().toLowerCase()
   if (contentType !== 'application/json') return { ok: false, reason: '请求体必须是 application/json' }
+  const length = headerValue(req, 'content-length')
+  if (length !== undefined && (!/^\d+$/u.test(length) || Number(length) > maxBytes)) {
+    req.resume?.()
+    return { ok: false, reason: '请求体长度非法或超过上限' }
+  }
   const chunks: Buffer[] = []
   let size = 0
   try {
@@ -173,28 +179,46 @@ export function createTransferRoutes(
   if (register === undefined) return UNAVAILABLE
   const server = raw as WebServerLike
 
+  let closed = false
+  const pending = new Set<Promise<void>>()
+  const unregister = (): void => {
+    closed = true
+    for (const dispose of disposers.splice(0)) {
+      try { dispose() } catch { /* 单条路由注销失败不能妨碍其他路由释放。 */ }
+    }
+  }
   const guard = (handler: (req: RouteRequest, res: RouteResponse) => Promise<void>) => async (req: RouteRequest, res: RouteResponse, peer?: unknown): Promise<void> => {
     const denial = transferRouteDenial(ctx, raw, req, peer)
     if (denial !== undefined) {
       fail(res, denial.status, denial.code, denial.message)
       return
     }
-    try {
-      if (options.ready !== undefined && !await options.ready()) {
-        fail(res, 503, 'database-not-ready', 'OMB 数据库尚未就绪；请查看 omb_status')
-        return
-      }
-      await handler(req, res)
-    } catch (error) {
-      const code = error instanceof TransferError ? error.code : 'internal'
-      const message = error instanceof Error ? error.message : String(error)
-      options.logger.warn('导出/导入失败', { code, message })
-      if (!res.headersSent) {
-        fail(res, statusForTransferError(code), code, code === 'internal' ? '导出/导入失败，请查看 OMB 日志' : message)
-      } else {
-        res.destroy?.()
-      }
+    // 一次只接收一份快照，避免多个浏览器同时分配快照、预览和全库备份。
+    if (closed || pending.size > 0) {
+      req.resume?.()
+      return fail(res, closed ? 503 : 429, 'transfer-busy', '迁移服务忙，请稍后再试')
     }
+    const operation = Promise.resolve().then(async () => {
+      try {
+        if (options.ready !== undefined && !await options.ready()) {
+          fail(res, 503, 'database-not-ready', 'OMB 数据库尚未就绪；请查看 omb_status')
+          return
+        }
+        if (closed) return fail(res, 503, 'closing', '迁移服务正在关闭')
+        await handler(req, res)
+      } catch (error) {
+        const code = error instanceof TransferError ? error.code : 'internal'
+        const message = error instanceof Error ? error.message : String(error)
+        options.logger.warn('导出/导入失败', { code, message })
+        if (!res.headersSent) {
+          fail(res, statusForTransferError(code), code, code === 'internal' ? '导出/导入失败，请查看 OMB 日志' : message)
+        } else {
+          res.destroy?.()
+        }
+      }
+    })
+    pending.add(operation)
+    try { await operation } finally { pending.delete(operation) }
   }
 
   const disposers: Array<() => void> = []
@@ -255,7 +279,7 @@ export function createTransferRoutes(
           throw new TransferError('preview-changed', '请重新预览后确认此次迁移')
         }
         const signature = options.targetsSignature?.()
-        const targetsCurrent = (): boolean => signature === options.targetsSignature?.()
+        const targetsCurrent = (): boolean => !closed && signature === options.targetsSignature?.()
         const targetProjectRows = await options.targets?.()
         if (!targetsCurrent()) throw new TransferError('preview-changed', '工作区发生变化，请重新预览')
         const importOptions: ImportOptions = {
@@ -300,13 +324,25 @@ export function createTransferRoutes(
           fail(res, 400, 'body-invalid', '等待区分配需要项目 ID 与工作区 ID')
           return
         }
-        await setWaitingDestination(options.db, groupId, workspaceId, await options.targets?.() ?? [])
+        const expected = value?.['expected'] as { destination?: unknown; entities?: unknown } | undefined
+        if (expected === null || expected === undefined || typeof expected !== 'object'
+          || (expected.destination !== null && typeof expected.destination !== 'string')
+          || typeof expected.entities !== 'number' || !Number.isSafeInteger(expected.entities) || expected.entities < 1) {
+          fail(res, 409, 'waiting-group-absent', '请刷新等待列表后再保存目标')
+          return
+        }
+        const signature = options.targetsSignature?.()
+        const targets = await options.targets?.() ?? []
+        if (closed || signature !== options.targetsSignature?.()) throw new TransferError('invalid-mapping', '工作区清单已变化')
+        await setWaitingDestination(options.db, groupId, workspaceId, targets, {
+          destination: expected.destination, entities: expected.entities,
+        })
         options.requestAssignment?.()
         sendJson(res, 200, { ok: true })
       }),
     }))
   } catch (error) {
-    for (const dispose of disposers) dispose()
+    unregister()
     const reason = error instanceof Error ? error.message : String(error)
     options.logger.warn('导出/导入路由注册失败', { reason })
     return { available: false, reason, dispose: () => {} }
@@ -314,15 +350,7 @@ export function createTransferRoutes(
 
   return {
     available: true,
-    dispose: () => {
-      for (const dispose of disposers) {
-        try {
-          dispose()
-        } catch {
-          // 路由注销失败不阻断插件卸载。
-        }
-      }
-    },
+    dispose: unregister,
+    drain: async () => { await Promise.allSettled(pending) },
   }
 }
-

@@ -280,7 +280,7 @@ describe('client transfer workflow', () => {
     await session.assignWaiting('g1', fallback.workspaceId)
     expect(transport.assignWaiting).not.toHaveBeenCalled()
     await session.assignWaiting('g1', workspace.workspaceId)
-    expect(transport.assignWaiting).toHaveBeenCalledWith('g1', workspace.workspaceId, expect.any(AbortSignal))
+    expect(transport.assignWaiting).toHaveBeenCalledWith('g1', workspace.workspaceId, expect.any(AbortSignal), { destination: null, entities: 2 })
     expect(transport.loadWaiting).toHaveBeenCalledTimes(1)
     expect(session.getSnapshot()).toMatchObject({ waiting: { groups: [{ requestedWorkspaceId: workspace.workspaceId }] }, waitingFeedback: { notice: 'waitingSaved' } })
   })

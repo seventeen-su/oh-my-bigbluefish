@@ -12,11 +12,12 @@ import { messageOf } from './messages.js'
 
 const SETTLE_MS = 350
 const MORE_DELAY_MS = 750
+const MAX_RETRIES = 4
 const WORKSPACE_LIMIT = 5_000
 
 export interface IdleMigrationQueueOptions {
   readonly idle: () => boolean
-  readonly run: (checkIdle: () => boolean) => Promise<{ more: boolean }>
+  readonly run: (checkIdle: () => boolean) => Promise<{ more: boolean; retry?: boolean }>
   readonly onError: (error: unknown) => void
   readonly delayMs?: number
 }
@@ -26,6 +27,7 @@ export function createIdleMigrationQueue(options: IdleMigrationQueueOptions) {
   let closed = false
   let requested = false
   let epoch = 0
+  let retries = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let running: Promise<void> | undefined
 
@@ -37,13 +39,21 @@ export function createIdleMigrationQueue(options: IdleMigrationQueueOptions) {
       requested = false
       const activeEpoch = epoch
       const canWrite = (): boolean => !closed && activeEpoch === epoch && options.idle()
+      const retry = (): void => {
+        if (activeEpoch !== epoch || retries >= MAX_RETRIES) return
+        retries += 1
+        requested = true
+      }
       running = Promise.resolve().then(() => options.run(canWrite)).then(result => {
+        if (result.retry) retry()
+        else retries = 0
         requested ||= result.more || !canWrite()
       }).catch(error => {
+        retry()
         options.onError(error)
       }).finally(() => {
         running = undefined
-        schedule(options.delayMs ?? MORE_DELAY_MS)
+        schedule((options.delayMs ?? MORE_DELAY_MS) * 2 ** retries)
       })
     }, delay)
     timer.unref?.()
@@ -51,6 +61,7 @@ export function createIdleMigrationQueue(options: IdleMigrationQueueOptions) {
 
   return {
     request() {
+      retries = 0
       requested = true
       epoch += 1
       schedule(options.delayMs ?? SETTLE_MS)
@@ -118,25 +129,34 @@ export function createMigrationRuntime(ctx: HostContextLike, options: {
   readonly enabled: boolean
   readonly ready: () => Promise<boolean>
 }) {
+  let cursor: string | undefined
   const queue = createIdleMigrationQueue({
     idle: () => readDshAgentActivity(ctx) === 'idle',
     run: async canWrite => {
       const workspaces = readDshWorkspaceInventory(ctx)
       if (!canWrite() || workspaces === undefined || workspaces.length === 0 || !await options.ready()) return { more: false }
       if (!canWrite() || await waitingCount(options.db) === 0) return { more: false }
-      const signature = inventorySignature(workspaces)
+      const paths = new Map(workspaces.map(workspace => [workspace.id, workspace.path]))
       const valid = (): boolean => {
         if (!canWrite()) return false
         const current = readDshWorkspaceInventory(ctx)
-        return current !== undefined && inventorySignature(current) === signature
+        return current !== undefined && current.length === paths.size
+          && current.every(workspace => paths.get(workspace.id) === workspace.path)
       }
-      const targets = await resolveMigrationTargets(workspaces, valid)
-      return assignWaitingBatch(options.db, targets, valid)
+      const targets = await resolveMigrationTargets(workspaces, canWrite)
+      if (!valid()) return { more: false, retry: true }
+      const result = await assignWaitingBatch(options.db, targets, valid, cursor)
+      if (canWrite() && !result.retry) cursor = result.cursor
+      return result
     },
-    onError: error => options.logger.warn('等待区分配未完成；等待下次工作区或导入事件', { reason: messageOf(error) }),
+    onError: error => options.logger.warn('等待区分配未完成；有限退避后等待下一次事件', { reason: messageOf(error) }),
   })
-  const off = options.enabled ? watchDshMigrationEvents(ctx, { workspaceChanged: queue.request, agentChanged: queue.activityChanged }) : () => {}
-  const request = (): void => { if (options.enabled) queue.request() }
+  const request = (): void => {
+    if (!options.enabled) return
+    cursor = undefined
+    queue.request()
+  }
+  const off = options.enabled ? watchDshMigrationEvents(ctx, { workspaceChanged: request, agentChanged: queue.activityChanged }) : () => {}
   request()
   return {
     request,

@@ -50,15 +50,25 @@ function assertProjects(value: unknown): void {
   }
 }
 
-function assertAttributes(value: unknown, label: string): void {
+// 旧快照的可选字段允许重复序号以外的多值，但实体绑定和必填字段只能有一个真值。
+const BINDING_FIELDS = new Set(['id', 'scope', 'chainRole', 'profileOwner', 'profileKey'])
+
+function assertAttributes(value: unknown, label: string, kind: string): void {
   const attributes = listOf(value, label)
   if (attributes.length > 1_000) snapshotError(`${label} 属性超过 1000 条`)
   const keys = new Set<string>()
+  const singleton = new Set([...BINDING_FIELDS, ...(kind === 'memory' ? ['category']
+    : kind === 'chain' ? ['title', 'group'] : ['title', 'status', 'time'])])
   for (const [index, item] of attributes.entries()) {
     const attribute = recordOf(item, `${label}[${index}]`)
     const name = textOf(attribute['name'], `${label}[${index}].name`, 128)
+    if (name.trim() !== name || name === '__proto__' || [...name].length > 120) snapshotError(`${label}[${index}].name 非法`)
+    if (singleton.has(name)) {
+      if (keys.has(name)) snapshotError(`${label} 重复的绑定或必填属性：${name}`)
+      keys.add(name)
+    }
     const ordinal = attribute['ordinal']
-    if (typeof ordinal !== 'number' || !Number.isInteger(ordinal) || ordinal < 0) snapshotError(`${label}[${index}].ordinal 非法`)
+    if (typeof ordinal !== 'number' || !Number.isInteger(ordinal) || ordinal < 0 || ordinal > 2147483647) snapshotError(`${label}[${index}].ordinal 非法`)
     if (keys.has(`${name}\u0000${ordinal}`)) snapshotError(`${label} 存在重复的属性名/序号：${name}`)
     keys.add(`${name}\u0000${ordinal}`)
     if (attribute['valueKind'] !== 'static' && attribute['valueKind'] !== 'dynamic') snapshotError(`${label}[${index}].valueKind 非法`)
@@ -67,7 +77,6 @@ function assertAttributes(value: unknown, label: string): void {
       snapshotError(`${label}[${index}].confidence 必须在 0..1`)
     }
   }
-  if (keys.size > 1_000) snapshotError(`${label} 属性超过 1000 条`)
 }
 
 function assertEntities(value: unknown): void {
@@ -84,7 +93,7 @@ function assertEntities(value: unknown): void {
     if (entity['scope'] === 'project') optionalText(entity['projectRef'], `entities[${index}].projectRef`, 64)
     optionalText(entity['profileRef'], `entities[${index}].profileRef`, 64)
     optionalText(entity['contentKey'], `entities[${index}].contentKey`, 256)
-    if (typeof entity['revision'] !== 'number' || !Number.isFinite(entity['revision'])) snapshotError(`entities[${index}].revision 非法`)
+    if (typeof entity['revision'] !== 'number' || !Number.isSafeInteger(entity['revision']) || entity['revision'] < 1) snapshotError(`entities[${index}].revision 非法`)
     if (typeof entity['pinned'] !== 'boolean' || typeof entity['isCurrent'] !== 'boolean') snapshotError(`entities[${index}] 缺少布尔字段`)
     textOf(entity['origin'], `entities[${index}].origin`, 512)
     textOf(entity['createdAt'], `entities[${index}].createdAt`, 64)
@@ -98,7 +107,7 @@ function assertEntities(value: unknown): void {
     if (lifecycle === 'superseded' && entity['supersededBy'] === undefined) snapshotError(`entities[${index}] superseded 但缺少 supersededBy`)
     if (lifecycle === 'retracted' && entity['retractedAt'] === undefined) snapshotError(`entities[${index}] retracted 但缺少 retractedAt`)
     const attributes = listOf(entity['attributes'], `entities[${index}].attributes`)
-    assertAttributes(attributes, `entities[${index}].attributes`)
+    assertAttributes(attributes, `entities[${index}].attributes`, kind)
     const byName = new Map<string, Record<string, unknown>>()
     for (const raw of attributes) {
       const attribute = recordOf(raw, `entities[${index}].attributes[]`)
@@ -165,6 +174,7 @@ function assertRelations(root: Record<string, unknown>): void {
     embeddingIds.add(entityId)
     if (typeof embedding['dims'] !== 'number' || !Number.isInteger(embedding['dims']) || embedding['dims'] <= 0) snapshotError(`embeddings[${index}].dims 非法`)
     if (embedding['dims'] !== 512) snapshotError(`embeddings[${index}].dims 与本地 vector(512) 不一致`)
+    textOf(embedding['model'], `embeddings[${index}].model`)
     const vector = listOf(embedding['vector'], `embeddings[${index}].vector`)
     if (vector.length !== embedding['dims']) snapshotError(`embeddings[${index}].vector 长度与 dims 不一致`)
     if (!vector.every(value => typeof value === 'number' && Number.isFinite(value))) snapshotError(`embeddings[${index}].vector 含非数值`)
@@ -184,7 +194,10 @@ function assertDepth(root: Record<string, unknown>): void {
     const { value, depth } = stack.pop()!
     if (typeof value !== 'object' || value === null) continue
     if (depth > 64) snapshotError('快照 JSON 嵌套超过 64 层')
+    if (!Array.isArray(value) && Object.keys(value).some(key => key.includes('\0'))) snapshotError('快照 JSON 键含 NUL')
     for (const item of Object.values(value)) {
+      if (typeof item === 'string' && item.includes('\0')) snapshotError('快照 JSON 字符串含 NUL')
+      if (typeof item === 'number' && !Number.isFinite(item)) snapshotError('快照 JSON 含非有限数值')
       if (typeof item === 'object' && item !== null) stack.push({ value: item, depth: depth + 1 })
     }
   }

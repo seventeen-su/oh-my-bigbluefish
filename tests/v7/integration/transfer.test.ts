@@ -218,6 +218,25 @@ describe('可移植快照', () => {
     await db.close()
   })
 
+  it('预览时拒绝小数版本、损坏的 JSON 和重复绑定，不等到写事务才报错', async () => {
+    const db = store()
+    try {
+      const input = memory('快照约束', { kind: 'global' })
+      await db.write(normalized(input), derived(input))
+      const snapshot = await exportPortableSnapshot(db.db)
+      const entity = snapshot.entities[0]!
+      const category = entity.attributes.find(attribute => attribute.name === 'category')!
+      for (const patch of [
+        { revision: 1.5 }, { salience: Number.NaN }, { origin: 'a\0b' },
+        { attributes: [...entity.attributes, { ...category, ordinal: 99 }] },
+        { attributes: [...entity.attributes, { ...category, name: '__proto__' }] },
+      ]) {
+        await expect(previewPortableImport(db.db, { ...snapshot, entities: [{ ...entity, ...patch }] }))
+          .rejects.toMatchObject({ code: 'invalid-snapshot' })
+      }
+    } finally { await db.close() }
+  })
+
   it('导入接受历史数据中超过 128 字符但不超过 512 字符的 origin/source', async () => {
     const db = store()
     const input = {

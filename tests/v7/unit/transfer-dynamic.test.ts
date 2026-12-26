@@ -244,6 +244,6 @@ describe('可移植动态值格式', () => {
     const service = new DynamicService({ store: store as unknown as Store, resolver: { resolve }, clock: { now: () => new Date(NOW), iso: () => NOW } })
     await service.refreshEntity(entity, { force: true, max: 1 })
     expect(resolve).toHaveBeenCalledExactlyOnceWith(active, expect.any(Object))
-    expect(store.setAttributeCache).toHaveBeenCalledExactlyOnceWith(SOURCE, 'bActive', expect.any(Number), '当前值', NOW)
+    expect(store.setAttributeCache).toHaveBeenCalledExactlyOnceWith(SOURCE, 'bActive', expect.any(Number), '当前值', NOW, undefined, { revision: entity.revision })
   })
 })

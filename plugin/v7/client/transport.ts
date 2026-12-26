@@ -229,8 +229,9 @@ export function createTransferTransport(fetcher: typeof fetch = (input, init) =>
       if (!isWaitingList(value)) throw new TransferIssue('invalidResponse')
       return value
     },
-    async assignWaiting(groupId: string, workspaceId: string | null, signal: AbortSignal): Promise<void> {
-      const value = await requestJson('waiting', signal, JSON.stringify({ groupId, workspaceId }))
+    async assignWaiting(groupId: string, workspaceId: string | null, signal: AbortSignal,
+      expected?: { destination: string | null; entities: number }): Promise<void> {
+      const value = await requestJson('waiting', signal, JSON.stringify({ groupId, workspaceId, expected }))
       if (!recordOf(value) || value.ok !== true) throw new TransferIssue('assignmentUnknown')
     },
   }

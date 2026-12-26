@@ -35,6 +35,21 @@ describe('迁移工作区认证匹配', () => {
 describe('空闲迁移事件调度', () => {
   afterEach(() => vi.useRealTimers())
 
+  it('短暂锁冲突会重试，持续冲突按退避上限停止，新事件可再次唤醒', async () => {
+    vi.useFakeTimers()
+    const run = vi.fn(async () => ({ more: false, retry: true }))
+    const queue = createIdleMigrationQueue({ idle: () => true, run, onError: vi.fn(), delayMs: 10 })
+    queue.request()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(run).toHaveBeenCalledTimes(5)
+    expect(vi.getTimerCount()).toBe(0)
+    queue.request()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(run).toHaveBeenCalledTimes(6)
+    await queue.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('繁忙不写，空闲只合并一次；不存在合格工作时不固定轮询', async () => {
     vi.useFakeTimers()
     let idle = false

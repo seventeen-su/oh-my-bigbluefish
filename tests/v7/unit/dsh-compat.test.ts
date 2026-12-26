@@ -119,6 +119,8 @@ describe('DSH Web 迁移路由的请求准入', () => {
 
   it('跨站与不匹配 Origin 即便有 owner 也拒绝；必要时调用真实形状的 getOrigin()', () => {
     const webServer = { bound: 'https://dsh.example', getOrigin() { return this.bound } }
+    expect(transferRouteDenial(undefined, webServer, { headers: { 'sec-fetch-site': 'same-site' } }, owner)).toMatchObject({ status: 403 })
+    expect(transferRouteDenial(undefined, webServer, { headers: { origin: ['https://dsh.example'] } }, owner)).toMatchObject({ status: 403 })
     expect(transferRouteDenial(undefined, webServer, { headers: { origin: 'https://dsh.example' } }, owner)).toBeUndefined()
     expect(transferRouteDenial(undefined, webServer, {
       headers: { ...allowed.headers, host: 'dsh.example:443' },

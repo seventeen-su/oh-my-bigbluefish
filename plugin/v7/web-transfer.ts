@@ -18,7 +18,9 @@ function singleHeader(headers: HeadersLike, name: string): string | undefined {
 }
 
 function sameOrigin(request: RequestLike, webServer: unknown): boolean {
-  if (singleHeader(request.headers, 'sec-fetch-site') === 'cross-site') return false
+  const site = singleHeader(request.headers, 'sec-fetch-site')
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return false
+  if (Array.isArray(request.headers.origin) || Array.isArray(request.headers.host)) return false
   const origin = singleHeader(request.headers, 'origin')
   if (origin === undefined) return true
   const host = singleHeader(request.headers, 'host')

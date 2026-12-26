@@ -607,10 +607,10 @@ async function buildPlan(
   }
 }
 
-function reviewToken(snapshot: PortableSnapshot, plan: Plan | RecoveryPlan): string {
+function reviewToken(snapshot: PortableSnapshot, plan: Plan | RecoveryPlan, targets: readonly TargetProject[]): string {
   const decisions = 'entities' in plan
     ? plan.entities.map(entity => [entity.source.id, entity.reused ? entity.targetId : entity.remapped ? 'copy' : 'new',
-        entity.binding.waiting, entity.binding.workspaceId ?? null, entity.binding.requestedWorkspaceId ?? null,
+        entity.scope, entity.binding.waiting, entity.binding.workspaceId ?? null, entity.binding.requestedWorkspaceId ?? null,
         entity.assignedWorkspaceId ?? null])
     : plan.candidates.map(({ row, binding }) => [row.id, Number(row.revision), binding.originalProjectKey ?? null,
         binding.requestedWorkspaceId ?? null])
@@ -619,6 +619,13 @@ function reviewToken(snapshot: PortableSnapshot, plan: Plan | RecoveryPlan): str
   const append = (value: unknown): void => { hash.update(JSON.stringify(value)).update('\n') }
   append([snapshot.format, snapshot.formatVersion, snapshot.createdAt, plan.projects, plan.counts,
     'sourceWorkspaceId' in plan ? plan.sourceWorkspaceId : null])
+  // 目录未变但仓库身份可能已变。只校验涉及的目标，不因无关工作区或最近访问时间变化失效。
+  const selected = new Set(plan.projects.map(project => project.matchedWorkspaceId))
+  if ('sourceWorkspaceId' in plan) selected.add(plan.sourceWorkspaceId)
+  const identities = targets.filter(target => selected.has(target.workspaceId))
+    .map(target => [target.workspaceId, target.projectId, target.repositoryId ?? null])
+    .sort(([a], [b]) => String(a).localeCompare(String(b)))
+  append(identities)
   for (const table of [snapshot.schemaMigrations, snapshot.schemaChecksums, snapshot.projects, snapshot.entities,
     snapshot.links, snapshot.chainMembers, snapshot.evidence, snapshot.embeddings, snapshot.dependencies, decisions]) {
     append(table.length)
@@ -627,9 +634,9 @@ function reviewToken(snapshot: PortableSnapshot, plan: Plan | RecoveryPlan): str
   return hash.digest('hex')
 }
 
-function assertReviewed(snapshot: PortableSnapshot, plan: Plan | RecoveryPlan, options: ImportOptions): void {
+function assertReviewed(snapshot: PortableSnapshot, plan: Plan | RecoveryPlan, options: ImportOptions, targets: readonly TargetProject[]): void {
   if (options.targetsCurrent?.() === false
-    || (options.expectedPlanToken !== undefined && options.expectedPlanToken !== reviewToken(snapshot, plan))) {
+    || (options.expectedPlanToken !== undefined && options.expectedPlanToken !== reviewToken(snapshot, plan, targets))) {
     throw new TransferError('preview-changed', '工作区或待处理的记录已改变，请重新预览再确认')
   }
 }
@@ -660,7 +667,7 @@ export async function previewPortableImport(
       counts: plan.counts,
       warnings: plan.warnings,
       mappingRequired: plan.projects.some(project => project.matchedWorkspaceId === undefined),
-      planToken: reviewToken(snapshot, plan),
+      planToken: reviewToken(snapshot, plan, target),
     }
   })
 }
@@ -680,13 +687,13 @@ export async function importPortableSnapshot(
     await tx.query("select pg_advisory_xact_lock(hashtext('omb:portable-import'))")
     if (options.recoverFromWorkspaceId !== undefined) {
       const plan = await planRecovery(tx, snapshot, target, options.recoverFromWorkspaceId, options.mapping, true)
-      assertReviewed(snapshot, plan, options)
+      assertReviewed(snapshot, plan, options, target)
       await applyRecovery(client, plan)
       if (options.targetsCurrent?.() === false) throw new TransferError('preview-changed', '工作区发生变化，请重新预览')
       return { plan, counts: plan.counts }
     }
     const plan = await buildPlan(tx, snapshot, options.mapping, target)
-    assertReviewed(snapshot, plan, options)
+    assertReviewed(snapshot, plan, options, target)
     await insertEntities(tx, plan)
     await insertAttributes(tx, plan)
     await insertBindings(tx, plan.entities.filter(entity => !entity.reused).map(entity => ({ entityId: entity.targetId, binding: entity.binding })))

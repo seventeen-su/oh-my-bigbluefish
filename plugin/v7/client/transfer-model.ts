@@ -208,10 +208,13 @@ export function createTransferSession(transport: TransferTransport = browserTran
     },
     assignWaiting(groupId: string, workspaceId: string | null): Promise<void> {
       const { waiting, waitingFresh } = state
-      if (waiting === null || !waitingFresh || !waiting.groups.some(group => group.id === groupId)
+      const group = waiting?.groups.find(item => item.id === groupId)
+      if (waiting === null || !waitingFresh || group === undefined
         || (workspaceId !== null && !waiting.targetProjects.some(target => target.workspaceId === workspaceId))) return Promise.resolve()
       return run('waitingSaving', 'waitingFeedback', async signal => {
-        await transport.assignWaiting(groupId, workspaceId, signal)
+        await transport.assignWaiting(groupId, workspaceId, signal, {
+          destination: group.requestedWorkspaceId ?? null, entities: group.entities,
+        })
         const groups = waiting.groups.map(group => group.id === groupId
           ? { ...group, requestedWorkspaceId: workspaceId ?? undefined }
           : group)
