@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.7.0 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
+/*! oh-my-bigbluefish v7.7.1 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
 "use strict";
 (() => {
   // plugin/v7/client/copy.ts
@@ -92,7 +92,7 @@
     concurrentConflict: "目标数据库同时发生了变更。请更新预览后再确认。",
     planChanged: "预览之后迁移计划发生了变化。本次确认未执行；请更新预览并重新核对。",
     destinationUnavailable: "所选工作区已不可用或不适用于此迁移。请刷新后重新选择。",
-    waitingGroupAbsent: "等待项目不存在或已处理。请刷新等待列表。",
+    waitingGroupAbsent: "等待项目已变更或已处理。请刷新等待列表。",
     snapshotTooLarge: "快照超过宿主可处理的上限。",
     exportTooLarge: "快照超过宿主的下载上限，未生成下载。",
     backupTooLarge: "导入前备份超过宿主限制，未执行导入。",
@@ -194,7 +194,7 @@
     concurrentConflict: "The target database changed during import. Update the preview before confirming again.",
     planChanged: "The migration plan changed after the preview. This confirmation made no changes. Update the preview and check it again.",
     destinationUnavailable: "The selected workspace is unavailable or not eligible for this migration. Refresh and select a workspace again.",
-    waitingGroupAbsent: "This waiting project no longer exists or has already been assigned. Refresh the waiting list.",
+    waitingGroupAbsent: "This waiting project has changed or has already been assigned. Refresh the waiting list.",
     snapshotTooLarge: "The snapshot exceeds the host limit.",
     exportTooLarge: "The snapshot exceeds the host download limit. No download was created.",
     backupTooLarge: "The pre-import backup exceeds the host limit. The import did not run.",
@@ -506,8 +506,8 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
         if (!isWaitingList(value)) throw new TransferIssue("invalidResponse");
         return value;
       },
-      async assignWaiting(groupId, workspaceId, signal) {
-        const value = await requestJson("waiting", signal, JSON.stringify({ groupId, workspaceId }));
+      async assignWaiting(groupId, workspaceId, signal, expected) {
+        const value = await requestJson("waiting", signal, JSON.stringify({ groupId, workspaceId, expected }));
         if (!recordOf(value) || value.ok !== true) throw new TransferIssue("assignmentUnknown");
       }
     };
@@ -680,10 +680,14 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
       },
       assignWaiting(groupId, workspaceId) {
         const { waiting, waitingFresh } = state;
-        if (waiting === null || !waitingFresh || !waiting.groups.some((group) => group.id === groupId) || workspaceId !== null && !waiting.targetProjects.some((target) => target.workspaceId === workspaceId)) return Promise.resolve();
+        const group = waiting?.groups.find((item) => item.id === groupId);
+        if (waiting === null || !waitingFresh || group === void 0 || workspaceId !== null && !waiting.targetProjects.some((target) => target.workspaceId === workspaceId)) return Promise.resolve();
         return run("waitingSaving", "waitingFeedback", async (signal) => {
-          await transport.assignWaiting(groupId, workspaceId, signal);
-          const groups = waiting.groups.map((group) => group.id === groupId ? { ...group, requestedWorkspaceId: workspaceId ?? void 0 } : group);
+          await transport.assignWaiting(groupId, workspaceId, signal, {
+            destination: group.requestedWorkspaceId ?? null,
+            entities: group.entities
+          });
+          const groups = waiting.groups.map((group2) => group2.id === groupId ? { ...group2, requestedWorkspaceId: workspaceId ?? void 0 } : group2);
           return { waiting: { ...waiting, groups }, waitingFeedback: { notice: "waitingSaved" } };
         });
       }

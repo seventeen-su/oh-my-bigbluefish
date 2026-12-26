@@ -41,6 +41,8 @@ $env:OMB_TEST_DATABASE_URL = "postgres://omb_migrator:<migrator-password>@127.0.
 
 `v7:db:setup` 不再内置 `postgres` 超管默认；目标库/扩展缺失时才需要 `OMB_ADMIN_DATABASE_URL`。
 
+`pnpm v7:bench` 必须显式指定 `OMB_BENCH_DATABASE_URL`，库名含独立的 `test` 或 `bench` 段。基准默认清空夹具并重建索引，复用模式仍会写入；只使用可丢弃的隔离库。小规模运行只能验证流程，不能作为全量性能达标证据。
+
 ### 安装器自动初始化
 
 插件包的 `postinstall` 会调用 `scripts/v7-install.mjs`。DSH/插件市场安装时允许执行安装脚本，并在启动 DSH 前设置 `OMB_INSTALL_DATABASE_URL`、`OMB_ADMIN_DATABASE_URL`（必要时）和 `OMB_RUNTIME_ROLE`，即可由安装器完成建库/扩展/迁移/授权，不需要手敲 `node` 命令。没有这些变量时安装器会跳过初始化，插件启动时会明确报告缺少 `databaseUrl`；也可以用 `OMB_INSTALL_SETUP=0` 显式关闭，`OMB_INSTALL_STRICT=1` 让初始化失败中止安装。

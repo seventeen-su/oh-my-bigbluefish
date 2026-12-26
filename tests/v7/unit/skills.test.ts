@@ -334,3 +334,18 @@ describe('skills 说明与实现一致', () => {
     expect(state).toContain('不是全表扫描')
   })
 })
+
+it('技能明确召回、动态缓存、后台投递和冲突保护的协议边界', async () => {
+  const body = (name: string) => readFile(join(SKILLS_ROOT, name, 'SKILL.md'), 'utf8')
+  expect(await body('omb-recall')).toContain('实际来源种子')
+  const memory = await body('omb-memory')
+  expect(memory).toContain('跨项目读取不借用')
+  expect(memory).toContain('相似建议暂不可用')
+  expect(await body('omb-state')).toContain('失效、过期或报错的缓存不推进状态')
+  const consolidate = await body('omb-consolidate')
+  expect(consolidate).toContain('双方均为 `kept`')
+  expect(consolidate).toContain('首次并发创建时，锁内重查')
+  expect(consolidate).toContain('跳过同名冲突')
+  expect(consolidate).toContain('模型不匹配的向量')
+  expect(consolidate).toContain('锁内复核两端版本，在同一事务')
+})
