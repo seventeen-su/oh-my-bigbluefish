@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.9.0 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
+/*! oh-my-bigbluefish v7.10.0 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
 "use strict";
 (() => {
   // plugin/v7/client/copy.ts

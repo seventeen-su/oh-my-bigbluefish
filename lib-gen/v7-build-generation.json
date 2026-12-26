@@ -1,15 +1,15 @@
 {
-  "generation": 112,
-  "outDir": "v7-g112",
+  "generation": 113,
+  "outDir": "v7-g113",
   "entry": "plugin/v7/index.ts",
   "artifact": "plugin/v7/index.js",
   "clientEntry": "plugin/v7/client.ts",
   "clientArtifact": "client.js",
-  "clientBytes": 64847,
-  "clientSha256": "f9f0ea40b0113bf32f2498a6de6100e03bac2e448d2bb5bb1011f8d20de5f667",
-  "bytes": 1959868,
-  "sha256": "4469dcb206c1f08308670532fd868a5167540d00246f9cc9f5ff79a57b7fc476",
-  "version": "7.9.0",
+  "clientBytes": 64848,
+  "clientSha256": "8ac6b74e89065e79332ad80ba3b0f2c1b662b45d9a9174262a96ba50718e7b6e",
+  "bytes": 1986730,
+  "sha256": "a3239db28784069776b863a8c7db98de8f80489ebf422fd9218fa149e030cf1b",
+  "version": "7.10.0",
   "node": "v24.23.0",
-  "builtAt": "2026-12-26T10:07:27.557Z"
+  "builtAt": "2026-12-26T11:26:42.276Z"
 }
