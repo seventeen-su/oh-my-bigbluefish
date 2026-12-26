@@ -1,12 +1,16 @@
 import { z } from 'zod'
 import type { LinkInput } from '../../domain/link.js'
-import type { PatchEntityInput, WriteEntityInput } from '../../domain/entity.js'
+import { CATEGORIES, STATE_STATUSES, type WriteEntityInput } from '../../domain/entity.js'
+import { MAX_CHAIN_MEMBERS } from '../../domain/chain.js'
+import { entityFieldError } from '../../app/remember.js'
+import type { UpdateInput } from '../../app/update.js'
 import type { RawAttributeValue } from '../../domain/dynamic-spec.js'
 import type { OmbError, Result } from '../../domain/errors.js'
 import { isPlainObject } from '../../domain/json.js'
 import type { RetractInput, SupersedeInput } from '../../domain/lifecycle.js'
 import { MAX_TITLE } from '../../domain/validation.js'
 import type { Logger } from '../../ports/jobs.js'
+import { scanInjectionRisk } from '../../security/trust.js'
 import type { HostContextLike, HostToolDefinition, HostToolsLike, ToolContext } from './host.js'
 import { asRecord, readTools, sessionFromExec } from './host.js'
 import { projectIdentityResolver, type ProjectIdentityResolver } from '../git/identity.js'
@@ -25,7 +29,7 @@ const JSON_VALUE = z.unknown()
  * 保证模型看得见约束、超限输入也不会让 zod 逐元素累积 issue。
  */
 const MAX_ID_CHARS = 64
-const MAX_GROUP_ITEMS = 64
+const MAX_GROUP_ITEMS = MAX_CHAIN_MEMBERS
 const MAX_STATUS_ITEMS = 32
 const MAX_QUERY_CHARS = 4_096
 const MAX_TIME_CHARS = 128
@@ -36,67 +40,62 @@ const MAX_ERROR_ISSUES = 3
 const MAX_ERROR_ISSUE_CHARS = 240
 const MAX_ERROR_CHARS = 1024
 
-const STATUS_VALUES = ['completed', 'in_progress', 'waiting', 'blocked', 'not_started', 'discarded'] as const
-const statusValue = z.enum(STATUS_VALUES)
+const statusValue = z.enum(STATE_STATUSES)
 const idText = z.string().min(1).max(MAX_ID_CHARS)
-
-const rememberSchema = z.object({
-  kind: z.enum(['memory', 'state', 'chain']).describe('memory=常规事实/线索/事件（任务明细）；state=状态机；chain=思维链/组/画像'),
-  category: z.enum(['fact', 'clue', 'event']).optional(),
-  scope: z.enum(['global', 'project']).optional().describe('缺省 project；global 用于用户画像/跨项目偏好；项目事实与工作区画像用 project'),
-  title: z.string().max(MAX_TITLE).optional().describe('memory 可选；state/chain 必填，必须放顶层，不要放 attrs'),
-  status: statusValue.optional().describe('state 必填，放顶层；更新状态用 omb_update'),
-  time: z.string().max(MAX_TIME_CHARS).optional().describe('state 必填，放顶层'),
-  group: z.array(z.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional()
-    .describe('chain 成员实体 ID 数组（可为空；可嵌套链）；放顶层，不要放 attrs。创建时是初始成员；后续用 omb_update 更新时同样是整体替换，不是追加'),
-  profile: z.enum(['user', 'workspace']).optional()
-    .describe('chain 专用：user=跨项目用户画像；workspace=当前项目的工作区画像。工作区画像只放稳定约定（架构/目录/命令/测试发布流程/协作方式），随阶段增量更新；任务流水账用 memory'),
-  attrs: z.record(z.string(), JSON_VALUE).optional()
-    .describe('普通静态属性；{"$dynamic":{...}} 是动态属性。title/status/time/group 等必填字段用顶层，不要在这里重复。偏好用 tags:["偏好"]；推断偏好正文写证据/推断依据/置信度'),
-  confidence: z.number().min(0).max(1).optional().describe('0..1；推断的偏好/画像保留证据并可用较低置信度'),
+const members = z.array(idText).max(MAX_GROUP_ITEMS)
+const properties = {
+  title: z.string().max(MAX_TITLE).optional(),
+  status: statusValue.optional().describe('completed/discarded 自动归档'),
+  time: z.string().max(MAX_TIME_CHARS).optional(),
+  category: z.enum(CATEGORIES).optional(),
   pinned: z.boolean().optional(),
-  origin: z.string().max(MAX_ORIGIN_CHARS).optional()
-    .describe('已废弃：来源/actor 由宿主会话派生，传入会被覆盖并记录越权审计'),
+  confidence: z.number().min(0).max(1).optional(),
+}
+
+const rememberSchema = z.strictObject({
+  kind: z.enum(['memory', 'state', 'chain']),
+  ...properties,
+  scope: z.enum(['global', 'project']).optional().describe('默认当前项目'),
+  group: members.optional().describe('成员 id，可嵌套链'),
+  profile: z.enum(['user', 'workspace']).optional().describe('仅 chain：跨项目用户画像或当前工作区稳定约定'),
+  attrs: z.record(z.string(), JSON_VALUE).optional().describe('正文 body；偏好另加 tags:["偏好"]，跨项目读取'),
+  origin: z.string().max(MAX_ORIGIN_CHARS).optional().describe('已废弃，来源由宿主确定'),
 })
 
 const recallSchema = z.object({
   query: z.string().min(1).max(MAX_QUERY_CHARS),
   scope: z.enum(['global', 'project']).optional(),
-  category: z.enum(['fact', 'clue', 'event']).optional(),
+  category: z.enum(CATEGORIES).optional(),
   status: z.array(statusValue).max(MAX_STATUS_ITEMS).optional(),
   includeArchived: z.boolean().optional(),
-  includeHistory: z.boolean().optional(),
-  includeSuperseded: z.boolean().optional().describe('历史检索：允许已被取代/已被证伪的旧事实进入结果（带生命周期标记）'),
+  includeHistory: z.boolean().optional().describe('含状态快照'),
+  includeSuperseded: z.boolean().optional().describe('含已取代/证伪的旧事实；指定时间窗时默认开启'),
   expand: z.enum(['none', 'links', 'chain', 'both']).optional(),
   hops: z.union([z.literal(1), z.literal(2)]).optional(),
   limit: z.number().int().min(1).max(50).optional(),
   timeFrom: z.string().max(MAX_TIME_CHARS).optional(),
   timeTo: z.string().max(MAX_TIME_CHARS).optional(),
+  explain: z.boolean().optional().describe('显示通道、分数和依据'),
 })
 
-const updateSchema = z.object({
+const updateSchema = z.strictObject({
   id: idText,
-  expectedRevision: z.number().int().positive().describe('必须带；从 recall/history 读取，避免覆盖并发修改'),
-  attrs: z.record(z.string(), z.union([JSON_VALUE, z.null()])).optional(),
-  title: z.string().max(MAX_TITLE).optional(),
-  status: statusValue.optional(),
-  time: z.string().max(MAX_TIME_CHARS).optional(),
-  category: z.enum(['fact', 'clue', 'event']).optional(),
-  group: z.array(z.string().max(MAX_ID_CHARS)).max(MAX_GROUP_ITEMS).optional()
-    .describe('chain 成员整体替换：必须包含全部现有成员；只传新增成员会删除其余成员，group=[] 清空。先用 recall/expand 取当前成员'),
-  pinned: z.boolean().optional(),
-  confidence: z.number().min(0).max(1).optional(),
+  expectedRevision: z.number().int().positive().describe('取写入回执或 omb_history 的当前 revision；冲突先复核'),
+  ...properties,
+  attrs: z.record(z.string(), JSON_VALUE).optional().describe('按键修改，null 删除'),
+  appendGroup: members.min(1).optional().describe('仅 chain：保留旧成员，按序去重追加；与 group 互斥'),
+  group: members.optional().describe('整体替换，遗漏即删除；[] 清空'),
 })
 
 const linkSchema = z.object({
-  from: idText.optional().describe('关系起点；relation=supersedes 时是取代者（新结论）'),
-  to: idText.optional().describe('关系终点；relation=supersedes 时是被取代者（旧结论）'),
+  from: idText.optional(),
+  to: idText.optional(),
   relation: z.string().min(1).max(64).optional(),
   directed: z.boolean().optional(),
   strength: z.number().min(0).max(1).optional(),
   allowArchived: z.boolean().optional(),
-  reason: z.string().min(1).max(200).optional().describe('relation=supersedes 时的取代原因'),
-  effectiveAt: z.string().max(MAX_TIME_CHARS).optional().describe('relation=supersedes 时的生效时间（ISO 8601，可回溯）'),
+  reason: z.string().min(1).max(200).optional(),
+  effectiveAt: z.string().max(MAX_TIME_CHARS).optional().describe('取代生效时间，ISO 8601'),
   unlinkId: idText.optional(),
 }).refine(value => value.unlinkId !== undefined || (value.from !== undefined && value.to !== undefined && value.relation !== undefined), {
   message: '要么给 unlinkId，要么给 from/to/relation',
@@ -104,17 +103,17 @@ const linkSchema = z.object({
 
 const historySchema = z.object({
   id: idText,
-  limit: z.number().int().min(1).max(100).optional(),
+  limit: z.number().int().min(0).max(100).optional().describe('最多返回的状态快照数，0 只查当前'),
 })
 
 const adminSchema = z.object({
   action: z.enum(['audit', 'rollback', 'archive', 'unarchive', 'supersede', 'retract', 'replay']),
   auditId: z.number().int().positive().optional(),
-  targetId: idText.optional().describe('archive/unarchive/supersede/retract 的目标实体；supersede 时是被取代的旧实体'),
-  newId: idText.optional().describe('supersede 用：取代者（新实体）id'),
-  effectiveAt: z.string().max(MAX_TIME_CHARS).optional().describe('supersede/retract 的生效时间（ISO 8601）'),
-  topic: z.string().min(1).max(MAX_ID_CHARS).optional().describe('replay 用：按 outbox topic 重放 dead 行'),
-  outboxId: z.number().int().positive().optional().describe('replay 用：按 omb.outbox.id 重放单条 dead 行'),
+  targetId: idText.optional().describe('归档/恢复/取代/证伪的目标（旧）'),
+  newId: idText.optional().describe('supersede 的新实体'),
+  effectiveAt: z.string().max(MAX_TIME_CHARS).optional().describe('取代/证伪生效时间，ISO 8601'),
+  topic: z.string().min(1).max(MAX_ID_CHARS).optional().describe('replay 按主题，与 outboxId 二选一'),
+  outboxId: z.number().int().positive().optional().describe('replay 单条'),
   reason: z.string().min(1).max(200).optional(),
   limit: z.number().int().min(1).max(100).optional(),
 })
@@ -126,7 +125,7 @@ export interface ToolRuntime {
   context(exec: unknown): Promise<ToolContext | undefined>
   remember(input: WriteEntityInput, context: ToolContext): Promise<Result<string>>
   recall(input: RecallToolArgs, context: ToolContext): Promise<Result<string>>
-  update(input: PatchEntityInput, context: ToolContext): Promise<Result<string>>
+  update(input: UpdateInput, context: ToolContext): Promise<Result<string>>
   link(input: LinkInput, context: ToolContext): Promise<Result<string>>
   unlink(id: string, context: ToolContext): Promise<Result<string>>
   /**
@@ -194,16 +193,24 @@ function formatError(error: OmbError): string {
     }
     const rendered = fields.slice(0, 10).map(item => {
       if (!isPlainObject(item)) return ''
+      // 冲突差异来自属性真源，可能含不可见成员，不能把它当成可回填的成员列表。
+      if (item['field'] === 'group') return 'group: 用 omb_history 复核成员'
       return `${String(item['field'])}: incoming=${clip(item['incoming'])} current=${clip(item['current'])}`
     }).filter(part => part.length > 0)
     if (rendered.length > 0) lines.push(`conflictingFields=${rendered.join('; ')}`)
   }
-  const text = lines.join('\n')
-  return text.length <= MAX_ERROR_CHARS * 2 ? text : `${text.slice(0, MAX_ERROR_CHARS * 2)}…`
+  return lines.join('\n')
 }
 
 function resultOf(result: Result<string>): { ok: boolean; text: string } {
-  return result.ok ? { ok: true, text: result.value } : { ok: false, text: formatError(result.error) }
+  if (result.ok) return { ok: true, text: result.value }
+  const message = formatError(result.error)
+  const text = message.length <= MAX_ERROR_CHARS * 2 ? message : `${message.slice(0, MAX_ERROR_CHARS * 2)}…`
+  // 版本冲突也可能回显旧标题、正文或凭据，不能让错误路径绕过读出隔离。
+  if (scanInjectionRisk(text).risk === 'high') {
+    return { ok: false, text: `${result.error.code}: 高风险错误详情已隔离，请核对输入或用 omb_history 查询当前版本` }
+  }
+  return { ok: false, text }
 }
 
 interface ArrayLimit {
@@ -213,7 +220,7 @@ interface ArrayLimit {
 
 const REMEMBER_ARRAY_LIMITS: readonly ArrayLimit[] = [{ field: 'group', max: MAX_GROUP_ITEMS }]
 const RECALL_ARRAY_LIMITS: readonly ArrayLimit[] = [{ field: 'status', max: MAX_STATUS_ITEMS }]
-const UPDATE_ARRAY_LIMITS: readonly ArrayLimit[] = [{ field: 'group', max: MAX_GROUP_ITEMS }]
+const UPDATE_ARRAY_LIMITS: readonly ArrayLimit[] = [...REMEMBER_ARRAY_LIMITS, { field: 'appendGroup', max: MAX_GROUP_ITEMS }]
 
 type ParsedArgs<Schema extends z.ZodType> =
   | { readonly ok: true; readonly data: z.output<Schema> }
@@ -277,7 +284,14 @@ interface BuiltRemember {
   readonly error?: string
 }
 
+function reservedBinding(attrs: Record<string, unknown> | undefined): boolean {
+  return Object.keys(attrs ?? {}).some(name => ['chainRole', 'profileOwner', 'profileKey'].includes(name.trim()))
+}
+
 function buildRemember(input: z.infer<typeof rememberSchema>, context: ToolContext): BuiltRemember {
+  const shape = entityFieldError(input.kind, input)
+  if (shape !== undefined) return { error: `invalid-input: ${shape.message}` }
+  if (reservedBinding(input.attrs)) return { error: 'invalid-input: 画像绑定由宿主生成，创建时只传顶层 profile' }
   if (input.profile !== undefined && input.kind !== 'chain') {
     return { error: 'invalid-input: profile 只能用于 kind=chain' }
   }
@@ -368,12 +382,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_remember',
-    '记录记忆/状态/思维链。先判形状：memory（category 必填；问题/过程/结论都可写，正文 attrs.body，标题顶层 title 或 attrs.title）；'
-      + 'state（title/status/time 放顶层；推进用 omb_update+expectedRevision；只有状态机有历史）；'
-      + 'chain（title/group 放顶层；group 可为空，可嵌套链；施工中边做边追加，不要最后才建；更新已有链时 group 是整体替换，必须传全部现有成员）。'
-      + '画像用 chain(profile=user|workspace) 绑定，链可初始为空；项目事实/决定不要塞画像。偏好用 memory(tags=["偏好"])，跨项目读取。'
-      + '顺序：问题→memory(clue)/state；施工中→建链并追加过程；结论→memory(fact)+update(completed)+link。'
-      + '返回相似属性/记忆/归档冲突；先复用/去重/建链再写。细节用 skill 加载 omb-memory/omb-state。',
+    '新建 memory（事实/线索/事件，必填 category）、state（title/status/time 放顶层，跟踪进度）或 chain（title/group 放顶层，链可初始为空，施工中边做边追加）。',
     toolParameters(rememberSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(rememberSchema, rawArgs, REMEMBER_ARRAY_LIMITS)
@@ -390,7 +399,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_recall',
-    '用户提到“上次/之前/原来的决定”，或当前任务需要项目状态、旧结论、错误签名、相关链接时调用。默认只返回当前有效（active）条目；问“去年/迁移之前是什么”时给 timeFrom/timeTo 或 includeSuperseded=true 查历史，结果会标注“已被取代/已被证伪”，不能当当前事实。沿链接/思维链展开用 expand；旧事实改用 includeSuperseded。空结果=无强相关记忆，不是库里没有；不要用低相关结果凑答案。',
+    '按具体主题、路径或错误码查过去决定和任务进度。默认只查当前有效记录；无强相关记忆不代表不存在。',
     toolParameters(recallSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(recallSchema, rawArgs, RECALL_ARRAY_LIMITS)
@@ -403,15 +412,19 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_update',
-    '实体有明确 id、需要改属性/状态/标题时调用。status/title/time 用顶层；状态机更新必须带 expectedRevision（从 recall/history 读取），会自动存档历史快照。chain 的 group 是整体替换而不是追加：必须包含全部现有成员（先 recall/expand 取当前 group），只传新增成员会删除其余成员；group=[] 清空。嵌套链也允许。归档/取消归档用 omb_admin。',
+    '按 id 修改记录。仅 state 可推进 status/time 并留快照；仅 memory 可改 category。链追加用 appendGroup，重排才用 group。',
     toolParameters(updateSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(updateSchema, rawArgs, UPDATE_ARRAY_LIMITS)
       if (!parsed.ok) return { ok: false, text: parsed.text }
+      if (parsed.data.appendGroup !== undefined && parsed.data.group !== undefined) {
+        return { ok: false, text: 'invalid-input: 追加用 appendGroup，整体替换用 group，不能同时传' }
+      }
+      if (reservedBinding(parsed.data.attrs)) return { ok: false, text: 'invalid-input: 不能修改宿主画像绑定' }
       const context = await runtime.context(exec)
       if (context === undefined) return { ok: false, text: 'missing-session: 无法确定会话/项目' }
       const rawAttrs = parsed.data.attrs as Record<string, RawAttributeValue | null> | undefined
-      const patch: PatchEntityInput = {
+      const patch: UpdateInput = {
         id: parsed.data.id,
         ...(parsed.data.expectedRevision !== undefined ? { expectedRevision: parsed.data.expectedRevision } : {}),
         ...(rawAttrs !== undefined ? { attrs: rawAttrs } : {}),
@@ -420,6 +433,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
         ...(parsed.data.time !== undefined ? { time: parsed.data.time } : {}),
         ...(parsed.data.category !== undefined ? { category: parsed.data.category } : {}),
         ...(parsed.data.group !== undefined ? { group: parsed.data.group } : {}),
+        ...(parsed.data.appendGroup !== undefined ? { appendGroup: parsed.data.appendGroup } : {}),
         ...(parsed.data.pinned !== undefined ? { pinned: parsed.data.pinned } : {}),
         ...(parsed.data.confidence !== undefined ? { confidence: parsed.data.confidence } : {}),
       }
@@ -429,7 +443,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_link',
-    '两个实体之间存在依赖/来源/冲突/合并自等关系时调用；relation 用短英文。relation=supersedes 是生命周期操作：from 是取代者（新结论）、to 是被取代者（旧结论），旧条目会在同一事务里变成 superseded 并退出普通召回（不需要再 archive）；reason/effectiveAt 可选。需要建组用 omb_remember(kind=chain)。',
+    '用 from/to/relation 建关系，或用 unlinkId 取消。supersedes 从新指向旧，旧结论退出普通召回，不再归档。',
     toolParameters(linkSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(linkSchema, rawArgs)
@@ -459,7 +473,7 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_history',
-    '需要查看状态机历史版本，或确认一条记忆是否已被取代/被谁取代、有效期从何时到何时时调用；历史不可回滚，只返回快照与生命周期事实。',
+    '按 id 查当前 revision、生命周期、状态或链的直接成员。状态快照只读，不能回滚。',
     toolParameters(historySchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(historySchema, rawArgs)
@@ -472,14 +486,14 @@ export function createToolDefinitions(runtime: ToolRuntime): HostToolDefinition[
 
   add(
     'omb_status',
-    '需要确认数据库/队列/嵌入/索引是否可用时调用。只报实测读数；未测量会明确写“未测量”。',
+    '检查数据库、队列、嵌入和索引可用性。',
     toolParameters(z.object({})),
     async () => resultOf(await runtime.status()),
   )
 
   add(
     'omb_admin',
-    '需要查看审计、回滚某次后台操作、手工归档/取消归档、取代/证伪一条记忆，或重放 dead outbox 事件时调用；supersede 需要 targetId（旧）+ newId（新），retract 需要 targetId（被证伪）；rollback 只支持有 inverse 的审计记录；replay 用 outboxId 或 topic 二选一（都缺省会被拒绝），把 dead 行重置为 pending 并写一条 outbox-replay 审计。',
+    '查审计、归档/恢复、取代/证伪、重放死信。rollback 仅可撤销有逆操作的 auditId。',
     toolParameters(adminSchema),
     async (rawArgs, exec) => {
       const parsed = parseToolArgs(adminSchema, rawArgs)

@@ -304,13 +304,15 @@ describe('v7 工具输入上限与校验失败摘要', () => {
     expect(definition.description).toContain('chain（title/group 放顶层')
     expect(definition.description).toContain('施工中边做边追加')
     expect(definition.description).toContain('链可初始为空')
+    expect(definition.description).toContain('必填 category')
   })
 
   it('工具说明明确 omb_update 的 group 是整体替换而非追加', () => {
     const stub = stubRuntime()
     const definition = toolOf(stub.runtime, 'omb_update')
-    expect(definition.description).toContain('整体替换而不是追加')
-    expect(definition.description).toContain('必须包含全部现有成员')
-    expect(definition.description).toContain('只传新增成员会删除其余成员')
+    expect(definition.description).toContain('追加用 appendGroup')
+    const params = propertiesOf(stub.runtime, 'omb_update')
+    expect(propertyOf(params, 'group')).toMatchObject({ description: expect.stringContaining('整体替换，遗漏即删除') })
+    expect(propertyOf(params, 'appendGroup')).toMatchObject({ minItems: 1, maxItems: 64, description: expect.stringContaining('与 group 互斥') })
   })
 })

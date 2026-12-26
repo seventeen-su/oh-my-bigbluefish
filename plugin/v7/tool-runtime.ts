@@ -34,7 +34,7 @@ import type {
 import type { ToolContext } from '../../packages/v7/src/adapters/dsh/host.js'
 import type { RecallService } from '../../packages/v7/src/app/recall.js'
 import type { RememberService } from '../../packages/v7/src/app/remember.js'
-import type { UpdateService } from '../../packages/v7/src/app/update.js'
+import type { UpdateInput, UpdateService } from '../../packages/v7/src/app/update.js'
 import { evidenceForWrite } from '../../packages/v7/src/app/evidence.js'
 import {
   AUDIT_DENIED_ACTION,
@@ -47,7 +47,9 @@ import {
   type EntityScopeFact,
 } from '../../packages/v7/src/domain/audit.js'
 import { err, forbidden, notFound, ok, OmbFailure, type OmbError, type Result } from '../../packages/v7/src/domain/errors.js'
-import type { Entity, PatchEntityInput, Scope, WriteEntityInput } from '../../packages/v7/src/domain/entity.js'
+import { isCategory, isStateStatus, type Entity, type Scope, type WriteEntityInput } from '../../packages/v7/src/domain/entity.js'
+import { getAttribute } from '../../packages/v7/src/domain/entity-access.js'
+import { MAX_CHAIN_MEMBERS } from '../../packages/v7/src/domain/chain.js'
 import type { JsonValue } from '../../packages/v7/src/domain/json.js'
 import type { LinkInput } from '../../packages/v7/src/domain/link.js'
 import type { Clock } from '../../packages/v7/src/ports/clock.js'
@@ -68,12 +70,9 @@ function lifecycleLines(entity: Entity): string[] {
     detail = `${entity.supersededAt === undefined ? '' : `（${entity.supersededAt}）`}`
       + `${entity.supersededBy === undefined ? '' : `，取代者 ${entity.supersededBy}`}`
   } else if (entity.lifecycle === 'retracted') {
-    detail = `${entity.retractedAt === undefined ? '' : `（${entity.retractedAt}）`}`
-      + `${entity.retractedReason === undefined ? '' : `，原因 ${entity.retractedReason}`}`
+    detail = entity.retractedAt === undefined ? '' : `（${entity.retractedAt}）`
   }
-  const archived = entity.archivedAt === undefined
-    ? ''
-    : `；已归档${entity.archiveReason === undefined ? '' : `（${entity.archiveReason}）`}`
+  const archived = entity.archivedAt === undefined ? '' : `；已归档（${entity.archivedAt}）`
   return [`生命周期：${label}${detail}${window}${archived}`]
 }
 
@@ -198,6 +197,37 @@ async function requireWriteScope(
 }
 
 const ENTITY_ID_PATTERN = /^(?:mem|st|sv|ch)_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+
+/** 只投影更新所需的结构字段，绝不求值或转发任意属性、动态缓存和工作区键。 */
+async function currentRecord(store: PostgresStore, entity: Entity): Promise<string> {
+  const field = (name: string): JsonValue | undefined => {
+    const attr = getAttribute(entity, name)
+    return attr?.value.kind === 'static' ? attr.value.value : undefined
+  }
+  const head = `${entity.kind} ${entity.id}`
+  if (entity.kind === 'state_version') return `${head} rev=${entity.revision}（历史快照，只读）`
+  const current = `${head} revision=${entity.revision}`
+  if (entity.kind === 'memory') {
+    const category = field('category')
+    return isCategory(category) ? `${current} category=${category}` : current
+  }
+  if (entity.kind === 'state') {
+    const status = field('status')
+    const time = field('time')
+    return current + (isStateStatus(status) ? ` status=${status}` : '')
+      + (typeof time === 'string' && Number.isFinite(Date.parse(time)) ? ` time=${new Date(time).toISOString()}` : '')
+  }
+  const group = field('group')
+  const withheld = `${current}（无法核对全部成员，不可据此替换 group）`
+  if (!Array.isArray(group) || group.length > MAX_CHAIN_MEMBERS
+    || !group.every((id): id is string => typeof id === 'string' && ENTITY_ID_PATTERN.test(id))) return withheld
+  if (group.length > 0) {
+    // 未分配的成员及父状态不可见的快照都不回显；部分列表不能伪装成可整体替换的 group。
+    const members = await readAuthorizationTargets(store.db, group)
+    if (members.some(member => member.scope === undefined)) return withheld
+  }
+  return `${current} group=${JSON.stringify(group)}`
+}
 
 /** 从 outbox 事件载荷里收集实体 id（递归、有深度上限；只认稳定 id 前缀）。 */
 function entityIdsInPayload(value: JsonValue | undefined, out: Set<string>, depth = 0): void {
@@ -342,7 +372,7 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
       if (unavailable !== undefined) return unavailable
       return recallService.recall(input, context)
     },
-    async update(input: PatchEntityInput, context: ToolContext): Promise<Result<string>> {
+    async update(input: UpdateInput, context: ToolContext): Promise<Result<string>> {
       const unavailable = await requireReady()
       if (unavailable !== undefined) return unavailable
       try {
@@ -475,17 +505,15 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
         // 历史是只读引用：跨项目读取允许（共享知识），目标仍必须可证明存在。
         const access = deniedOf(await requireEntityAccess(store, principal, 'history', [id], 'reference'))
         if (access.denied !== undefined) return err(access.denied)
-        const [entity, versions] = await Promise.all([
-          store.get(id, { includeArchived: true }),
-          store.history(id, limit),
-        ])
-        const lines: string[] = []
-        if (entity !== undefined) lines.push(...lifecycleLines(entity))
-        // 历史快照按版本列出；没有状态历史时也要给出生命周期事实，不能只说“暂无”。
-        if (versions.length === 0) {
-          lines.push(entity === undefined ? `实体 ${id} 不存在` : `状态机 ${id} 暂无历史版本`)
-        } else {
-          lines.push(...versions.map(version => `${version.id} rev=${version.revision} status=${version.status} time=${version.time}`))
+        const entity = await store.get(id, { includeArchived: true })
+        if (entity === undefined) return err(notFound(`实体不存在：${id}`))
+        const lines = [await currentRecord(store, entity), ...lifecycleLines(entity)]
+        if (entity.kind === 'state' && limit > 0) {
+          const versions = await store.history(id, limit)
+          if (versions.length === 0) lines.push('暂无历史版本')
+          else lines.push(...versions.map(version => `${version.id} rev=${version.revision} status=${version.status} time=${version.time}`))
+          const more = (entity.historyCount ?? 0) - versions.length
+          if (more > 0) lines.push(`另有 ${more} 个更早快照${limit < 100 ? '，可增大 limit' : ''}`)
         }
         return ok(lines.join('\n'))
       } catch (error) {

@@ -4,6 +4,7 @@
  * 这些函数不读宿主、不查库、不保存状态；宿主形状的解析集中在 `asRecord` 与这里的
  * 提取函数，钩子层只负责把结果拼进注入消息与工具返回值。
  */
+import { scanInjectionRisk } from '../../packages/v7/src/security/trust.js'
 import { asRecord } from '../../packages/v7/src/adapters/dsh/host.js'
 import { OmbFailure, err, type Result } from '../../packages/v7/src/domain/errors.js'
 import type { RememberService } from '../../packages/v7/src/app/remember.js'
@@ -18,9 +19,26 @@ export function resultError(error: unknown): Result<never> {
   return err({ code: 'internal', message: messageOf(error) })
 }
 
+/** billion-context 原生清单、代理别名及旧 DSH 适配层：压缩/解压不是新证据。 */
+const CONTEXT_TOOLS = /^(?:(?:bili_)?(?:compress|decompress|search_context|absorb)|acp_(?:cache|delegate(?:_cancel|_wait)?|read_original_image|restore|retire|retrieve|rewrite|rule|status|summary))$/u
+export function contextTool(name: unknown): boolean {
+  return typeof name === 'string' && CONTEXT_TOOLS.test(name)
+}
+
+/** 兼容传递完整历史而非本步 inbox 的宿主；只观察有界尾窗，不反查压缩存档。 */
+export function inboxTail(messages: unknown): unknown[] {
+  return Array.isArray(messages) ? messages.slice(-64) : []
+}
+
+export function contextReplay(text: string, message?: Record<string, unknown>): boolean {
+  if ([message?.['id'], message?.['msgId'], message?.['messageId']]
+    .some(id => typeof id === 'string' && /^acp_(?:summary|retrieved|turn_sep)_/u.test(id))) return true
+  return /^(?:\[Compressed conversation section\]|<acp_(?:summary|retrieved)(?:[ _>]|$)|\[ACP(?:\]|[ :])|This is an automatically generated checkpoint condensing an earlier span of the conversation)/iu.test(text.trimStart())
+}
+
 export function lastUserText(messages: unknown): string | undefined {
   if (!Array.isArray(messages)) return undefined
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
+  for (let index = messages.length - 1; index >= Math.max(0, messages.length - 64); index -= 1) {
     const message = typeof messages[index] === 'object' && messages[index] !== null ? messages[index] as Record<string, unknown> : undefined
     if (message === undefined) continue
     const source = typeof message['source'] === 'object' && message['source'] !== null ? message['source'] as Record<string, unknown> : undefined
@@ -29,6 +47,7 @@ export function lastUserText(messages: unknown): string | undefined {
     // 否则检索/注入文本会反过来触发记忆检查点，形成自激。
     if (kind !== undefined ? kind !== 'user' : message['role'] !== 'user') continue
     const text = visibleText(message['content'])
+    if (contextReplay(text, message)) return undefined
     if (text.trim().length > 0) return text.trim()
   }
   return undefined
@@ -36,15 +55,16 @@ export function lastUserText(messages: unknown): string | undefined {
 
 export function lastToolText(messages: unknown): string | undefined {
   if (!Array.isArray(messages)) return undefined
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
+  for (let index = messages.length - 1; index >= Math.max(0, messages.length - 64); index -= 1) {
     const message = typeof messages[index] === 'object' && messages[index] !== null ? messages[index] as Record<string, unknown> : undefined
     if (message === undefined) continue
     const source = typeof message['source'] === 'object' && message['source'] !== null ? message['source'] as Record<string, unknown> : undefined
     if (source?.['kind'] !== 'tool' && message['role'] !== 'tool') continue
     // 最新工具是 OMB 时不回退到更早的工具；兼容缺少工具名的宿主回显。
     if ([source?.['name'], source?.['toolName'], message['name'], message['toolName']]
-      .some(name => typeof name === 'string' && name.startsWith('omb_'))) return undefined
+      .some(name => contextTool(name) || (typeof name === 'string' && name.startsWith('omb_')))) return undefined
     const text = visibleText(message['content']).trim()
+    if (contextReplay(text, message)) return undefined
     if (/^(?:\[OMB |已(?:写入|更新) (?:memory|chain|state) |命中 \d+ 条（trace |无强相关记忆)/u.test(text)) return undefined
     if (text) return text
   }
@@ -55,19 +75,13 @@ export function lastToolText(messages: unknown): string | undefined {
 export function lastRoundsText(messages: unknown, rounds: number): string | undefined {
   if (!Array.isArray(messages) || rounds <= 0) return undefined
   const texts: string[] = []
-  for (let index = messages.length - 1; index >= 0 && texts.length < rounds; index -= 1) {
+  for (let index = messages.length - 1; index >= Math.max(0, messages.length - 64) && texts.length < rounds; index -= 1) {
     const message = typeof messages[index] === 'object' && messages[index] !== null ? messages[index] as Record<string, unknown> : undefined
     if (message === undefined) continue
-    const content = message['content']
-    const text = typeof content === 'string'
-      ? content
-      : Array.isArray(content)
-        ? content.map(block => {
-            if (typeof block === 'string') return block
-            const record = typeof block === 'object' && block !== null ? block as Record<string, unknown> : undefined
-            return typeof record?.['text'] === 'string' ? record['text'] as string : ''
-          }).filter(Boolean).join('\n')
-        : ''
+    const source = asRecord(message['source'])
+    if ([source?.['name'], source?.['toolName'], message['name'], message['toolName']].some(contextTool)) continue
+    const text = visibleText(message['content'])
+    if (contextReplay(text, message)) continue
     if (text.trim().length > 0) texts.push(text.trim())
   }
   return texts.length === 0 ? undefined : texts.reverse().join('\n')
@@ -87,6 +101,14 @@ export function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<
   })
 }
 
+/** 建议来自库中的其它实体，不能借成功回执注入多行指令或凭据。 */
+function suggestion(text: string): string {
+  const value = text.slice(0, 512).replace(/\s+/gu, ' ').trim()
+  if (scanInjectionRisk(value).risk === 'high') return '[已隔离]'
+  const chars = Array.from(value)
+  return chars.length > 64 ? `${chars.slice(0, 63).join('')}…` : value
+}
+
 export function formatWrite(result: Awaited<ReturnType<RememberService['remember']>>): string {
   if (!result.ok) return ''
   const written = result.value
@@ -98,13 +120,13 @@ export function formatWrite(result: Awaited<ReturnType<RememberService['remember
   const lines = [`已写入 ${written.entity.kind} ${written.entity.id}（revision ${written.entity.revision}，嵌入 ${written.embedding}${reused}）`]
   if (written.suggestionsUnavailable) lines.push('相似建议暂不可用，写入已提交，无需重试。')
   if (written.similarAttributes.length > 0) {
-    lines.push(`相似属性：${written.similarAttributes.slice(0, 8).map(item => `${item.name}(${item.usageCount})`).join('、')}`)
+    lines.push(`相似属性：${written.similarAttributes.slice(0, 8).map(item => `${suggestion(item.name)}(${item.usageCount})`).join('、')}`)
   }
   if (written.similarEntities.length > 0) {
-    lines.push(`相似记忆：${written.similarEntities.slice(0, 5).map(item => `${item.title ?? item.id}(${item.id})`).join('；')}`)
+    lines.push(`相似记忆：${written.similarEntities.slice(0, 5).map(item => `${suggestion(item.title ?? item.id)}(${item.id})`).join('；')}`)
   }
   if (written.archivedMatches.length > 0) {
-    lines.push(`已归档冲突：${written.archivedMatches.slice(0, 3).map(item => `${item.title ?? item.id}(${item.id})`).join('；')}`)
+    lines.push(`已归档冲突：${written.archivedMatches.slice(0, 3).map(item => `${suggestion(item.title ?? item.id)}(${item.id})`).join('；')}`)
   }
   return lines.join('\n')
 }
@@ -132,13 +154,24 @@ export function memoryWriteReceipt(result: unknown, args: unknown): { id: string
 
 /** 从 DSH content block 数组提取可检索文本；图片等非文本块跳过。 */
 export function contentText(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.map(contentText).filter(part => part.length > 0).join('\n')
-  const record = asRecord(value)
-  if (record === undefined) return ''
-  if (typeof record['text'] === 'string') return record['text']
-  if (typeof record['content'] === 'string') return record['content']
-  return ''
+  // 部分宿主使用 {content: string} 传递工具结果。迭代读取，避免深递归和整个归档的拼接。
+  const stack: unknown[] = [value]
+  const parts: string[] = []
+  let remaining = 16_384
+  for (let n = 0; n <= 128 && stack.length && remaining > 0; n++) {
+    const block = stack.pop()
+    if (Array.isArray(block)) {
+      for (let i = Math.min(block.length, 128 - n) - 1; i >= 0; i--) stack.push(block[i])
+      continue
+    }
+    const record = asRecord(block)
+    const text = typeof block === 'string' ? block : record?.['text'] ?? record?.['content']
+    if (typeof text !== 'string' || !text || record?.['type'] === 'reasoning') continue
+    const part = text.slice(0, remaining)
+    parts.push(part)
+    remaining -= part.length + 1
+  }
+  return parts.join('\n')
 }
 
 /**
@@ -149,17 +182,22 @@ export function contentText(value: unknown): string {
  * 不认识的新块类型也跳过，宁可漏记一次，也不把内部推理写进长期记忆提醒。
  */
 export function visibleText(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.map(visibleText).filter(part => part.length > 0).join('\n')
-  const record = asRecord(value)
-  if (record === undefined) return ''
-  const type = record['type']
-  if (type === 'text' || type === 'output_text') {
-    return typeof record['text'] === 'string' ? record['text'] : ''
+  // 只读可见文本，且不先对压缩回放的百万块 map/join 再截断。
+  const parts: string[] = []
+  let remaining = 16_384
+  const blocks = Array.isArray(value) ? value : [value]
+  for (let i = 0; i < Math.min(128, blocks.length) && remaining > 0; i++) {
+    const block: unknown = blocks[i]
+    const record = asRecord(block)
+    const type = record?.['type']
+    if (type !== undefined && type !== 'text' && type !== 'output_text') continue
+    const text = typeof block === 'string' ? block : record?.['text']
+    if (typeof text !== 'string' || !text) continue
+    const piece = text.slice(0, remaining)
+    parts.push(piece)
+    remaining -= piece.length + 1
   }
-  // 旧宿主/测试可能传裸 { text } 块（没有 type）；这里仍视为可见文本。
-  if (type === undefined && typeof record['text'] === 'string') return record['text']
-  return ''
+  return parts.join('\n')
 }
 
 export function toolResultText(result: unknown): string {

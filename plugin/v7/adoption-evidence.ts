@@ -17,7 +17,7 @@
  */
 import { asRecord } from '../../packages/v7/src/adapters/dsh/host.js'
 import { entityReceiptsOf } from '../../packages/v7/src/app/adoption.js'
-import { contentText, eventText, visibleText } from './messages.js'
+import { contentText, contextReplay, contextTool, eventText, visibleText } from './messages.js'
 import { toolFailed } from './t1.js'
 
 /** 一条被注入过、可以被引用/使用的命中；updatedAt 用于识别“引用时已过期”。 */
@@ -211,10 +211,6 @@ function assistantContent(data: Record<string, unknown> | undefined): string {
   return data === undefined ? '' : visibleText(data['content'])
 }
 
-function recordContent(record: Record<string, unknown> | undefined): string {
-  return record === undefined ? '' : contentText(record['content'])
-}
-
 function taskSnapshotText(task: Record<string, unknown> | undefined): string {
   if (task === undefined) return ''
   return [task['subject'], task['description']]
@@ -235,21 +231,24 @@ export function evidenceFromSessionEvent(type: string, data: unknown): readonly 
     // 模型自述：只产生 Reference 候选，永远不在此产生 Validation。
     // DSH 真实事件把消息放在 data.message；测试/简化宿主也允许直接 data.content。
     const message = asRecord(dataRecord['message'])
-    const text = message === undefined ? recordContent(dataRecord) : assistantContent(message)
-    return text.trim().length > 0 ? [{ kind: 'assistant-text', text }] : []
+    const source = asRecord(message?.['source'] ?? dataRecord['source'])
+    if (source?.['kind'] !== undefined && source['kind'] !== 'model') return []
+    const text = assistantContent(message ?? dataRecord)
+    return !contextReplay(text, message ?? dataRecord) && text.trim().length > 0 ? [{ kind: 'assistant-text', text }] : []
   }
 
   if (type === 'user/message') {
     const source = asRecord(dataRecord['source'])
     // 只认人类用户；T1 自己注入的 plugin:oh-my-bigbluefish/v7 消息不算确认。
     if (source?.['kind'] !== 'user') return []
-    const text = recordContent(dataRecord)
-    return text.trim().length > 0 ? [{ kind: 'user-message', text }] : []
+    const text = visibleText(dataRecord['content'])
+    return !contextReplay(text, dataRecord) && text.trim().length > 0 ? [{ kind: 'user-message', text }] : []
   }
 
   if (type === 'tool/call') {
     const callId = typeof dataRecord['callId'] === 'string' ? dataRecord['callId'] : undefined
     const toolName = typeof dataRecord['name'] === 'string' ? dataRecord['name'] : undefined
+    if (contextTool(toolName)) return []
     const text = eventText(dataRecord['arguments'])
     return text.trim().length > 0
       ? [{
@@ -264,6 +263,7 @@ export function evidenceFromSessionEvent(type: string, data: unknown): readonly 
   if (type === 'tool/result') {
     const message = asRecord(dataRecord['message'])
     const source = asRecord(message?.['source'])
+    if ([source?.['name'], source?.['toolName'], message?.['name'], message?.['toolName'], dataRecord['name']].some(contextTool)) return []
     const callId = typeof message?.['toolCallId'] === 'string'
       ? message['toolCallId']
       : typeof source?.['callId'] === 'string'
@@ -274,6 +274,7 @@ export function evidenceFromSessionEvent(type: string, data: unknown): readonly 
       .filter((part): part is string => typeof part === 'string' && part.length > 0)
       .join(' ')
     const text = [contentText(message?.['content']), errorText].filter(part => part.length > 0).join('\n')
+    if (contextReplay(text, message)) return []
     const isError = message?.['isError'] === true || error !== undefined
     return [{
       kind: 'tool-result',

@@ -1,8 +1,8 @@
 import type { Clock } from '../ports/clock.js'
 import type { WriteOptions, WriteResult } from '../ports/store.js'
-import type { WriteEntityInput } from '../domain/entity.js'
+import type { EntityKind, PatchEntityInput, WriteEntityInput } from '../domain/entity.js'
 import { validationError } from '../domain/validation-result.js'
-import { err, ok, type Result, type OmbError } from '../domain/errors.js'
+import { err, invalid, ok, type Result, type OmbError } from '../domain/errors.js'
 import { deriveReferences, deriveSearchText, deriveTriggers, normalizeWrite } from '../domain/validation.js'
 import { populateEmbedding, type EmbeddingDeps, type EmbeddingStatus } from './embedding.js'
 
@@ -27,10 +27,32 @@ export type RememberOptions = Pick<
   'commandId' | 'correlationId' | 'evidence' | 'actor' | 'source'
 >
 
+/** 在创建参数分流、补丁合并之前检查意图，避免不适用的字段被静默丢弃。 */
+export function entityFieldError(kind: EntityKind, fields: {
+  readonly category?: PatchEntityInput['category']
+  readonly status?: PatchEntityInput['status']
+  readonly time?: PatchEntityInput['time']
+  readonly group?: PatchEntityInput['group']
+  readonly appendGroup?: PatchEntityInput['group']
+}): OmbError | undefined {
+  if (kind === 'state_version') return invalid('历史版本只读，请更新原状态机')
+  if (fields.category !== undefined && kind !== 'memory') return invalid(`kind=${kind} 不接受 category；事实、线索和事件用 memory`)
+  if ((fields.status !== undefined || fields.time !== undefined) && kind !== 'state') {
+    return invalid(`kind=${kind} 不接受顶层 status/time；跟踪进度请用 state`)
+  }
+  if (fields.group !== undefined || fields.appendGroup !== undefined) {
+    if (kind !== 'chain') return invalid(`kind=${kind} 不接受 group/appendGroup；组织成员请用 chain`)
+    if (fields.group !== undefined && fields.appendGroup !== undefined) return invalid('group 是整体替换，不能同时用 appendGroup 追加')
+  }
+  return undefined
+}
+
 export class RememberService {
   constructor(private readonly deps: RememberDeps) {}
 
   async remember(input: WriteEntityInput, options: RememberOptions = {}): Promise<Result<RememberOutput>> {
+    const shape = entityFieldError(input.kind, input)
+    if (shape !== undefined) return err(shape)
     const normalized = normalizeWrite(input)
     if (!normalized.ok) return err(validationError(normalized.errors))
     const derived = {

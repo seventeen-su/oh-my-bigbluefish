@@ -51,6 +51,9 @@ import {
   contentText,
   eventText,
   lastToolText,
+  contextReplay,
+  contextTool,
+  inboxTail,
   lastUserText,
   memoryWriteReceipt,
   messageOf,
@@ -116,15 +119,15 @@ function positionOf(
 function assistantMessagesOf(messages: unknown): ClaimedAssistantText[] {
   if (!Array.isArray(messages)) return []
   const claims: ClaimedAssistantText[] = []
-  for (const raw of messages) {
+  for (const raw of inboxTail(messages)) {
     const record = asRecord(raw)
     if (record === undefined) continue
     const source = asRecord(record['source'])
-    const assistant = record['role'] === 'assistant' || source?.['kind'] === 'model'
+    const assistant = source?.['kind'] === undefined ? record['role'] === 'assistant' : source['kind'] === 'model'
     if (!assistant) continue
     // 只取可见正文：assistant/message 的 content 还包含 reasoning 块。
     const text = visibleText(record['content'])
-    if (text.trim().length === 0) continue
+    if (contextReplay(text, record) || text.trim().length === 0) continue
     const turn = typeof record['turn'] === 'number' ? record['turn'] : undefined
     const step = typeof record['step'] === 'number' ? record['step'] : undefined
     claims.push({ text, ...positionOf(turn, step) })
@@ -136,10 +139,11 @@ function assistantMessagesOf(messages: unknown): ClaimedAssistantText[] {
 function subagentSettlementsOf(messages: unknown): SubagentSettlementObservation[] {
   if (!Array.isArray(messages)) return []
   const claims: SubagentSettlementObservation[] = []
-  for (const raw of messages) {
+  for (const raw of inboxTail(messages)) {
     const record = asRecord(raw)
     const source = asRecord(record?.['source'])
     if (source?.['kind'] !== 'subagent-settled') continue
+    if (contextReplay(visibleText(record?.['content']), record)) continue
     const childSessionId = typeof source['senderSessionId'] === 'string' ? source['senderSessionId'] : undefined
     const stopReason = typeof source['stopReason'] === 'string' ? source['stopReason'] : undefined
     claims.push({
@@ -281,14 +285,17 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     // 助手侧结论：真实事件是 assistant/message；只进检查点账本，不产生采用证据。
     if (type === 'assistant/message') {
       const message = asRecord(dataRecord?.['message'])
+      const source = asRecord(message?.['source'] ?? dataRecord?.['source'])
+      if (source?.['kind'] !== undefined && source['kind'] !== 'model') return
       const text = visibleText(message?.['content'] ?? dataRecord?.['content'])
-      if (text.trim().length > 0) {
+      if (!contextReplay(text, message ?? dataRecord) && text.trim().length > 0) {
         session.observeAssistantMessage(sessionId, text, eventPosition)
       }
     }
     // 子代理结算：父会话可见的 user/message（source.kind='subagent-settled'）。
     // 子代理会话没有 omb_* 工具，所以由父会话代写它的发现。
     if (type === 'user/message') {
+      if (contextReplay(visibleText(dataRecord?.['content']), dataRecord)) return
       const settlement = subagentSettlementOfEvent(data)
       if (settlement !== undefined) session.observeSubagentSettled(sessionId, settlement, eventPosition)
     }
@@ -312,7 +319,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     }
     const actionable = evidence.filter(item => item.kind !== 'task-state')
     const ingestion = actionable.length === 0 ? undefined : session.ingestEvidence(sessionId, actionable)
-    if (type.startsWith('compaction/')) {
+    if (['compaction/start', 'compaction/summary', 'compaction/prune', 'compaction/end'].includes(type)) {
       session.observeCompaction(
         sessionId,
         type,
@@ -326,7 +333,8 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       session.clearT1Content(sessionId)
       // DSH 没有 pre-compaction 钩子：compaction/start 是最早可观察点，检查点留到下一次
       // pre-step。summary 有真实摘要文本时用它做重召回查询，start/end 不塞 JSON。
-      const focus = eventFocusText(type, data).slice(0, 4_000)
+      const summary = eventFocusText(type, data).slice(0, 4_000)
+      const focus = contextReplay(summary, dataRecord) ? '' : summary
       const existing = session.pendingT1.get(sessionId)
       if (focus.trim().length > 0 || existing === undefined) {
         session.pendingT1.set(sessionId, { scenario: 'session-start', query: focus })
@@ -365,7 +373,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     const record = asRecord(exec)
     const callId = typeof record?.['callId'] === 'string' ? record['callId'] : undefined
     const name = typeof record?.['name'] === 'string' ? record['name'] : ''
-    if (callId === undefined || name.length === 0 || name.startsWith('omb_')) return
+    if (callId === undefined || name.length === 0 || contextTool(name) || name.startsWith('omb_')) return
     const argumentsText = eventText(record?.['arguments'])
     const raw = [name, argumentsText].filter(part => part.length > 0).join('\n').slice(0, 8_000)
     if (raw.trim().length === 0) return
@@ -455,12 +463,13 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         }
       }
       // OMB 自己的工具结果不需要再被 OMB 召回，避免自激。
-      if (name.length === 0 || name.startsWith('omb_')) return decision
+      if (name.length === 0 || contextTool(name) || name.startsWith('omb_')) return decision
       const context = await deps.resolveContext(exec)
       if (context === undefined) return decision
       const sessionId = context.sessionId
       const argumentsText = eventText(execRecord?.['arguments'])
       const resultText = toolResultText(result)
+      if (contextReplay(resultText, resultRecord)) return decision
       const raw = [name, argumentsText, resultText].filter(part => part.length > 0).join('\n').slice(0, 8_000)
       if (raw.trim().length === 0) return decision
       const failed = toolFailed(resultRecord?.['isError'] === true, resultText)
@@ -626,6 +635,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
           // （DB 未就绪/启动失败）时保持旧的 engine/stats 路径，行为与没有读模型前一致。
           deps.boards(),
           {
+            ...(userText ? { intent: userText.slice(-1200) } : {}),
             ...(session.currentTaskId(sessionId) === undefined ? {} : { taskId: session.currentTaskId(sessionId) }),
             ...(excludeEntityIds === undefined ? {} : { excludeEntityIds }),
             ...(store.residentProfiles === undefined

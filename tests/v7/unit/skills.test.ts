@@ -138,10 +138,10 @@ describe('registerSkills', () => {
     expect(observation.complete).toBe(true)
     expect(observation.candidates.map(candidate => candidate.name)).toEqual([...OMB_SKILL_NAMES])
     expect(observation.candidates.map(candidate => candidate.description)).toEqual([
-      '任务开始/推进/收尾时主动记录问题、过程、结论、偏好、项目事实或工作区画像；需要去重、归档或组织思维链时用。',
-      '任务涉及过去决定、旧结论、项目状态、错误签名、相关链接，或用户说上次/之前/原来时用；检索与展开规则。',
-      '任务开始/推进/阻塞/完成，或需要状态机、历史版本、建链顺序时用；状态、归档与历史规则。',
-      '需要查看/回滚后台巩固、合并冲突、清理低显著度记忆、核对证据来源时用；巩固调度、幂等与证据规则。',
+      '记录问题、尝试、结论或用户纠正，维护画像和偏好，去重、建链或取代旧事实时用。',
+      '查上次决定、旧事实、任务进度或错误签名，按 id 读当前版本和链成员，解释召回或空结果时用。',
+      '跟踪同一任务的开始、推进、阻塞与完成，查状态快照、处理版本冲突或重新开启任务时用。',
+      '需要查看或回滚后台巩固、核对重叠关系、低活跃记忆再发现与证据来源时用；说明调度和幂等边界。',
     ])
     for (const candidate of observation.candidates) {
       expect(candidate.provider).toBe('omb-v7')
@@ -309,7 +309,27 @@ describe('skills 说明与实现一致', () => {
     expect(recall).toContain('严格门')
   })
 
-  it('生命周期、证据、幂等与调度说明和 7.4.x 实现一致', async () => {
+  it('默认路径区分进度与证据，提示追加、只读版本、冲突和按需解释', async () => {
+    const host = fakeHost()
+    registerSkills(host.ctx, recordingLogger().logger)
+    const skills = await contentsOf(providerOf(host))
+    const body = (name: string) => skills.get(name)?.content ?? ''
+    const memory = body('omb-memory')
+    const state = body('omb-state')
+    const recall = body('omb-recall')
+    expect(memory.length + state.length + recall.length).toBeLessThan(5000)
+    for (const text of [memory, state, recall]) {
+      expect(text).toContain('appendGroup')
+      expect(text).toContain('omb_history(id, limit=0)')
+    }
+    expect(memory).toContain('漏传即删除')
+    expect(state).toContain('一个目标用一个 state id')
+    expect(state).toContain('不要直接加一重试')
+    expect(recall).toContain('explain=true')
+    expect(recall).toContain('只有实际可见命中才计曝光')
+  })
+
+  it('生命周期、证据、幂等与调度说明和实现一致', async () => {
     const host = fakeHost()
     registerSkills(host.ctx, recordingLogger().logger)
     const contents = await contentsOf(providerOf(host))
@@ -327,6 +347,8 @@ describe('skills 说明与实现一致', () => {
     expect(recall).toContain('无强相关记忆')
     expect(recall).toContain('至少 3 个内容切面')
     const consolidate = contents.get('omb-consolidate')?.content ?? ''
+    expect(consolidate).toContain('content_overlap')
+    expect(consolidate).toContain('不自动归档')
     expect(consolidate).toContain('不是全表扫描周期')
     expect(consolidate).toContain('utilityConfidence')
     expect(consolidate).toContain('不产生** user 证据')

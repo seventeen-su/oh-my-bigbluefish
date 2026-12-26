@@ -569,8 +569,9 @@ export function createT1Session(deps: {
       sessionId: injection.sessionId,
       taskId,
       source: 'omb_recall',
-      injected: true,
+      injected: hits.length > 0 || (injection.quarantinedIds?.length ?? 0) > 0,
       keptIds: hits.map(hit => hit.id),
+      quarantinedIds: injection.quarantinedIds ?? [],
       hits: receiptHitInputs(hits),
     })
     if (hits.length === 0) return

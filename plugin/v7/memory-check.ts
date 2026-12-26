@@ -18,6 +18,7 @@
  * 恢复失败不阻塞宿主：只记录错误，退回进程内状态，下一次写入再尝试保存。
  */
 import { createHash } from 'node:crypto'
+import { scanInjectionRisk } from '../../packages/v7/src/security/trust.js'
 import {
   DURABLE_SIGNAL_LABELS,
   assistantSignalAlreadyWritten,
@@ -193,14 +194,8 @@ const CHECKPOINT_BUDGET_CHARS = 800
  */
 const ONBOARDING_TEXT = [
   '[OMB 记忆协议｜会话开始]',
-  'OMB 是长期记忆：问题→过程→结论能被接手；尝试/歧路也要留，只写结论会丢过程。',
-  '1. 发现问题：memory(category=clue) 或 state(in_progress/blocked)。',
-  '2. 施工中：先建链骨架（title；group 可空），每写一条过程/歧路就追加为成员；不要最后才总结。',
-  '3. 有结论：memory(fact)+证据+未决，update(state completed)，再 omb_link 补血缘。',
-  '画像：先分用户画像（跨项目身份/环境/工具链）与工作区画像（当前项目稳定约定）。工作区画像随开发增量更新，任务流水账写普通 memory。',
-  '偏好：从反复选择、纠正、工作方式中提炼，memory(tags=["偏好"])，正文写证据与置信度；一次指令不算。',
-  '自主记录/检索是长期授权，除非用户明确拒绝；omb_recall 空=无强相关记忆；自动召回为空不注入。',
-  '细节用 skill 加载 omb-memory/omb-recall/omb-state。',
+  '问题→过程→结论：先查旧决定；有新证据再记，进度变了更新原状态，不重复写。',
+  '自主记录/检索是长期授权，用户拒绝则停。字段示例见 omb-memory。',
 ].join('\n')
 
 /** OMB 自己的注入/工具回显：这些文本不能反过来被当成助手结论。 */
@@ -214,7 +209,17 @@ function compact(input: string): string {
   return input.replace(/\s+/g, ' ').trim()
 }
 
+// 先筛掉高风险内容，再生成摘录和检查点快照；不能只在渲染时隐藏凭据。
+function unsafeCheckpoint(input: string): boolean {
+  for (let start = 0; start < input.length; start += 3584) {
+    if (scanInjectionRisk(input.slice(start, start + 4096)).risk === 'high') return true
+  }
+  return false
+}
+
 function excerpt(input: string, limit = MAX_EXCERPT): string {
+  if (unsafeCheckpoint(input)) return '[已隔离]'
+
   const text = compact(input)
   if (text.length <= limit) return text
   let end = limit
@@ -319,7 +324,7 @@ export class MemoryCheckpointLedger {
   /** 观察一条**真实用户**消息；同一 turn 的同一文本只处理一次。 */
   observeUserMessage(sessionId: string, text: string, position: MemoryPosition = {}): void {
     const trimmed = text.trim()
-    if (trimmed.length === 0) return
+    if (trimmed.length === 0 || unsafeCheckpoint(trimmed)) return
     this.hydrateLater(sessionId)
     const state = this.stateOf(sessionId)
     const digest = hash(trimmed)
@@ -347,7 +352,7 @@ export class MemoryCheckpointLedger {
     const trimmed = text.trim()
     if (trimmed.length === 0) return
     // OMB 自己的注入/工具结果被模型原样转述时，不能当成新结论。
-    if (isOmbEcho(trimmed)) return
+    if (isOmbEcho(trimmed) || unsafeCheckpoint(trimmed)) return
     this.hydrateLater(sessionId)
     const state = this.stateOf(sessionId)
     const digest = hash(compact(trimmed))
@@ -836,6 +841,7 @@ export class MemoryCheckpointLedger {
     const lines: string[] = []
     for (const entry of state.forced) {
       // 每个强制检查点只展示一次；不再隔步/跨轮二次提醒。
+      if (lines.length >= 4) break
       if (entry.renders > 0) continue
       entry.renders += 1
       entry.lastRenderTurn = position.turn
@@ -863,7 +869,10 @@ export class MemoryCheckpointLedger {
    * 过期后由 `renderNow` 记 expired，不再催促。
    */
   private pendingText(state: SessionMemory, position: MemoryPosition): string {
+    // 纠正优先于待核实的旧说法；未选中的项不记 shown，仍可在有效期内补位。
+    const priority = (item: PendingSignal): number => item.kind === 'correction' ? 2 : item.kind === 'constraint' ? 1 : 0
     const fresh = state.pending.filter(item => item.renders === 0)
+      .sort((a, b) => priority(b) - priority(a)).slice(0, 3)
     if (fresh.length === 0) return ''
     for (const item of fresh) {
       item.renders += 1
