@@ -72,9 +72,9 @@ async function openLoaderHost(location: string): Promise<LoaderHost> {
   }
 }
 
-async function loaderStatus(host: LoaderHost): Promise<string> {
-  const result = await host.tools.get('omb_status')?.execute({}, EXEC)
-  if (result?.ok !== true) throw new Error(`宿主 omb_status 失败：${result?.text ?? '没有注册 omb_status'}`)
+async function loaderCall(host: LoaderHost, name: string, args: object, callId?: string): Promise<string> {
+  const result = await host.tools.get(name)?.execute(args, { ...EXEC, callId })
+  if (result?.ok !== true) throw new Error(`宿主 ${name} 失败：${result?.text ?? '工具未注册'}`)
   return result.text
 }
 
@@ -292,10 +292,18 @@ describe('插件热开关：apply/dispose 生命周期', () => {
           const markdown = await readFile(resolve(PROJECT, 'skills', name, 'SKILL.md'), 'utf8')
           expect((await host.skills.get(name))?.content).toBe(markdown.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u, '').trim())
         }
-        expect(await loaderStatus(host)).toContain('jobs=on')
+        expect(await loaderCall(host, 'omb_status', {})).toContain('jobs=on')
         for (const application of ['omb-v7-outbox', 'omb-v7-timer', 'omb-v7-projection']) {
           expect(await countConnections(application)).toBe(1)
         }
+        const created = await loaderCall(host, 'omb_remember', {
+          kind: 'state', scope: 'global', title: '卸载回归的状态', status: 'waiting', time: '2026-01-01T00:00:00Z',
+        }, 'loader-created')
+        const id = /^已写入 state (st_[0-9a-f-]+)（revision 1/u.exec(created)?.[1]
+        if (id === undefined) throw new Error(`宿主没有返回有效的状态回执：${created}`)
+        const patch = { id, expectedRevision: 1, status: 'completed' }
+        const first = await loaderCall(host, 'omb_update', patch, 'loader-completed')
+        expect(first).toMatch(/（revision 2）；历史 sv_[0-9a-f-]+$/u)
 
         await host.loader.update('omb-v7', { disabled: true })
         // 实际卸载返回时就应完成清理，而不是稍后碰巧结束。
@@ -306,8 +314,13 @@ describe('插件热开关：apply/dispose 生命周期', () => {
         await expectNoOmbConnections()
 
         await host.loader.update('omb-v7', { disabled: false })
-        expect(await loaderStatus(host)).toContain('previousTeardown=ok')
+        expect(await loaderCall(host, 'omb_status', {})).toContain('previousTeardown=ok')
         expect(host.tools.definitions()).toHaveLength(7)
+        // 已归档的首次结果由持久审计恢复，而不是依赖原装配实例的缓存。
+        expect(await loaderCall(host, 'omb_update', patch, 'loader-completed'))
+          .toBe(`${first}；同一调用重试，已返回首次更新结果`)
+        const snapshots = await observer.query('select id from omb.entity where version_of = $1', [id])
+        expect(snapshots.rows).toHaveLength(1)
       } finally {
         await host.fiber.dispose()
       }

@@ -131,16 +131,21 @@ export function formatWrite(result: Awaited<ReturnType<RememberService['remember
   return lines.join('\n')
 }
 
+const PATCH_REPLAY_NOTE = '；同一调用重试，已返回首次更新结果'
+
 export function formatPatch(result: Awaited<ReturnType<UpdateService['update']>>): string {
   if (!result.ok) return ''
   const patched = result.value
   return `已更新 ${patched.entity.kind} ${patched.entity.id}（revision ${patched.entity.revision}）` +
-    (patched.history === undefined ? '' : `；历史 ${patched.history.id}`)
+    (patched.history === undefined ? '' : `；历史 ${patched.history.id}`) +
+    (patched.deduped === 'command' ? PATCH_REPLAY_NOTE : '')
 }
 
-/** 只接收格式化成功回执的首个实体。相似建议、历史 ID、分组成员和表达式不是写入正文。 */
+/** 只认首行的实际写入；更新回放、相似建议、历史 ID 和成员引用不产生新写入证据。 */
 export function memoryWriteReceipt(result: unknown, args: unknown): { id: string; text: string } | undefined {
-  const id = /^已(?:写入|更新) (?:memory|state|chain) ((?:mem|st|ch|chn|grp)_[0-9a-f-]{36})（revision \d+/u.exec(toolResultText(result))?.[1]
+  const [firstLine = ''] = toolResultText(result).split('\n', 1)
+  if (firstLine.endsWith(PATCH_REPLAY_NOTE)) return undefined
+  const id = /^已(?:写入|更新) (?:memory|state|chain) ((?:mem|st|ch|chn|grp)_[0-9a-f-]{36})（revision \d+/u.exec(firstLine)?.[1]
   if (!id) return undefined
   const input = asRecord(args)
   const attrs = asRecord(input?.['attrs'])

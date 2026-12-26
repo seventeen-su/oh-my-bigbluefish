@@ -37,8 +37,9 @@ user-invocable: false
 ## 写入幂等
 
 1. **工具调用 commandId**：`omb_remember`/`omb_update` 用宿主 `callId` 合成稳定键
-   （`tool:<tool>:<session>:call:<callId>`）；同一调用重试命中 `audit_log.command_id` 唯一索引，
-   返回首次结果，不重复写实体/审计。
+   （`tool:<tool>:<session>:call:<callId>`）；同一调用重试返回首次回执，不重复修改实体。
+   `omb_update` 仍核对授权与等待分配；已归档或组已改动也可回放原修订和历史，不计新写入。
+   新工具调用仍须带当前修订；同一调用标识不能换目标或改参数。
 2. **内容幂等**：内容指纹 = kind + scope + category + 全部非易失属性（含 title/body/时间属性）。
    完全相同内容复用原实体，**新证据并入原实体证据集**并写 `EvidenceAdded` 事件；
    不同项目/不同时间/不同内容（相似但不等）的事实照常并存。

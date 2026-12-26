@@ -1,14 +1,15 @@
 import type { DynamicCacheGuard } from '../../domain/dependency.js'
 import type { PoolClient } from 'pg'
 import type { Attribute, Entity, PatchEntityInput, StateStatus, StateVersion } from '../../domain/entity.js'
-import type { AuditAuthorization } from '../../domain/audit.js'
+import { entityAccessDecision, type AuditAuthorization } from '../../domain/audit.js'
 import { attributeValue, scopeOf } from '../../domain/entity-access.js'
-import { OmbFailure, conflict, internal, invalid, notFound } from '../../domain/errors.js'
+import { OmbFailure, conflict, forbidden, internal, invalid, notFound } from '../../domain/errors.js'
 import { newId } from '../../domain/ids.js'
-import { isPlainObject, type JsonValue } from '../../domain/json.js'
+import { isPlainObject, jsonEqual, type JsonValue } from '../../domain/json.js'
 import type { EntityLifecycle, RetractResult, SupersedeResult } from '../../domain/lifecycle.js'
 import { deriveReferences, deriveSearchText, deriveTriggers, normalizeWrite, type NormalizedWrite } from '../../domain/validation.js'
 import type { AuditEntry, RollbackResult } from '../../ports/observability.js'
+import type { PatchResult, PreparedPatch, ToolPatchContext } from '../../ports/store.js'
 import {
   duplicateCommandFailure,
   patchConflictFields,
@@ -37,11 +38,13 @@ import {
 } from './dependency.js'
 import { boardProjectionsFor, boardProjectionsForRename, PostgresProjectionTaskStore } from './projection.js'
 import { autoArchivedAt, buildViewValues, mapEntity, type EntityRow } from './rows.js'
-import { insertAudit, insertEvent, lockTransferTargets, nextStreamVersion, pendingTransferIds } from './writer-audit.js'
+import { insertAudit, insertEvent, lockTransferTargets, nextStreamVersion, pendingTransferIds, readAuthorizationTargets } from './writer-audit.js'
 import { contentHashOf, insertEvidence } from './writer-evidence.js'
 import { createLinkCommand, firstAvailableAssociation, unlinkCommand } from './writer-links.js'
+import { findPriorToolPatch, replayToolPatch, toolPatchScope } from './writer-patch-replay.js'
 import { rollbackAudit } from './writer-rollback.js'
 import {
+  canonicalJson,
   mapPgError,
   noopOutcome,
   nowIso,
@@ -503,24 +506,74 @@ export class AttributeWriter implements CommandWriter {
     }
   }
 
+  /** 先锁定命令与当前实体，再决定回放首次结果或准备新补丁。 */
+  async patchTool(
+    requested: PatchEntityInput,
+    prepare: (entity: Entity) => PreparedPatch,
+    context: ToolPatchContext,
+  ): Promise<PatchResult> {
+    const { id, expectedRevision } = requested
+    if (expectedRevision === undefined || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+      throw new OmbFailure(invalid('expectedRevision 必须是正整数'))
+    }
+    const meta = systemCommandMeta(context.actor, 'tool:omb_update', { commandId: context.commandId })
+    return this.db.transaction(async client => {
+      // 与 execute() 使用同一把命令锁；等待首个提交者后，用新语句快照读回执。
+      await client.query('select pg_advisory_xact_lock(hashtext($1))', [meta.commandId])
+      const prior = await findPriorToolPatch(client, meta.commandId)
+      const current = (await client.query<EntityRow>('select * from omb.entity where id = $1 for update', [id])).rows[0]
+      if (current === undefined) throw new OmbFailure(notFound(`实体不存在：${id}`))
+      // 实体锁内重新读取可见范围，也能看见等待锁期间提交的归属转移。
+      const [target] = await readAuthorizationTargets(client, [id])
+      if (target?.scope === undefined) throw new OmbFailure(notFound(`实体不存在：${id}`))
+      const access = entityAccessDecision(context.tenant, [target])
+      if (!access.allowed) throw new OmbFailure(forbidden(access.message, { reason: access.reason }))
+      if (prior === undefined && current.archived_at !== null) throw new OmbFailure(notFound(`实体不存在或已归档：${id}`))
+
+      const requestKey = createHash('sha256').update(canonicalJson(requested)).digest('hex')
+      if (prior !== undefined) return replayToolPatch(client, prior, current, target.scope, context, expectedRevision, requestKey, prepare)
+      const oldEntity = mapEntity(current, await selectAttributes(asAttributeQuery(client), id))
+      if (!jsonEqual(toolPatchScope(oldEntity.attributes), target.scope)) throw new OmbFailure(notFound(`实体不存在：${id}`))
+      const { input, patch } = prepare(oldEntity)
+      if (input.id !== id || patch.id !== id || patch.expectedRevision !== expectedRevision) {
+        throw new OmbFailure(invalid('更新目标或 expectedRevision 与工具请求不一致'))
+      }
+      const outcome = await this.applyPatch(client, current, oldEntity, input, patch, meta, requestKey)
+      if (outcome.entity === undefined) throw new OmbFailure(internal('更新没有返回实体'))
+      return { entity: outcome.entity, ...(outcome.history === undefined ? {} : { history: outcome.history }) }
+    })
+  }
+
   private async patchEntity(
     client: PoolClient,
     input: NormalizedWrite,
     patch: PatchEntityInput,
     meta: CommandMeta,
   ): Promise<CommandOutcome> {
-    const now = nowIso()
-    const contentHash = contentHashOf(input)
     const current = await this.lockAvailableEntity(client, input.id)
     if (current === undefined) throw new OmbFailure(notFound(`实体不存在：${input.id}`))
     if (current.archived_at !== null) throw new OmbFailure({ code: 'archived', message: `实体已归档：${input.id}` })
+    const oldEntity = mapEntity(current, await selectAttributes(asAttributeQuery(client), input.id))
+    return this.applyPatch(client, current, oldEntity, input, patch, meta)
+  }
+
+  private async applyPatch(
+    client: PoolClient,
+    current: EntityRow,
+    oldEntity: Entity,
+    input: NormalizedWrite,
+    patch: PatchEntityInput,
+    meta: CommandMeta,
+    requestKey?: string,
+  ): Promise<CommandOutcome> {
+    const now = nowIso()
+    const contentHash = contentHashOf(input)
     if (current.kind !== input.kind) throw new OmbFailure(conflict(`实体类型不能从 ${current.kind} 改为 ${input.kind}`))
     // 条件更新：缺失 expectedRevision 直接拒绝，绝不回退到“写最新版本”。
     if (patch.expectedRevision === undefined) {
       throw new OmbFailure(invalid('PatchEntity 必须携带 expectedRevision（禁止无条件覆盖）'))
     }
-    const oldAttributes = await selectAttributes(asAttributeQuery(client), input.id)
-    const oldEntity = mapEntity(current, oldAttributes)
+    const oldAttributes = oldEntity.attributes
     if (Number(current.revision) !== patch.expectedRevision) {
       // 冲突差异在行锁内计算：oldAttributes 是当前已提交状态，与 incoming 成对返回。
       const currentStatus = textAttribute(oldEntity, 'status')
@@ -622,8 +675,10 @@ export class AttributeWriter implements CommandWriter {
     // 旧内容上的证据不会被新内容冒用。
     await insertEvidence(client, input.id, meta.evidence, contentHash)
     const revision = Number(updated.revision)
+    const { attributes, ...receipt } = mapEntity(updated, persisted)
     // 写前/写后都传：之前属于看板、之后不属于时要让 projector 收到 revision 去删旧行。
-    await this.enqueueProjections(client, input.id, revision, [oldEntity, mapEntity(updated, persisted)])
+    const entity = { ...receipt, attributes }
+    await this.enqueueProjections(client, input.id, revision, [oldEntity, entity])
     const payload: Record<string, JsonValue> = {
       entityId: input.id,
       entityKind: input.kind,
@@ -651,12 +706,13 @@ export class AttributeWriter implements CommandWriter {
       }),
       after: toJson({
         revision,
-        attributes: input.attributes,
+        attributes: requestKey === undefined ? input.attributes : attributes,
         pinned: updated.pinned,
         confidence: updated.confidence,
         origin: updated.origin,
         archivedAt: iso(updated.archived_at) ?? null,
         archiveReason: updated.archive_reason,
+        ...(requestKey === undefined ? {} : { requestKey, receipt, ...(history === undefined ? {} : { historyId: history.id }) }),
       }),
       inverse: toJson({
         action: 'restore',
@@ -674,7 +730,7 @@ export class AttributeWriter implements CommandWriter {
       events: [event],
       revision,
       projectionToken: projectionToken(input.id, revision, event),
-      entity: mapEntity(updated, persisted),
+      entity,
       ...(history !== undefined ? { history } : {}),
     }
   }

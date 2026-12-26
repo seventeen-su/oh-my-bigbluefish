@@ -50,7 +50,7 @@ import { err, forbidden, notFound, ok, OmbFailure, type OmbError, type Result } 
 import { isCategory, isStateStatus, type Entity, type Scope, type WriteEntityInput } from '../../packages/v7/src/domain/entity.js'
 import { getAttribute } from '../../packages/v7/src/domain/entity-access.js'
 import { MAX_CHAIN_MEMBERS } from '../../packages/v7/src/domain/chain.js'
-import type { JsonValue } from '../../packages/v7/src/domain/json.js'
+import { isPlainObject, type JsonValue } from '../../packages/v7/src/domain/json.js'
 import type { LinkInput } from '../../packages/v7/src/domain/link.js'
 import type { Clock } from '../../packages/v7/src/ports/clock.js'
 import type { RetractInput, SupersedeInput } from '../../packages/v7/src/domain/lifecycle.js'
@@ -381,14 +381,23 @@ export function createToolRuntime(deps: ToolRuntimeDeps): ToolRuntime {
         await recordForgedProvenance(store, principal, 'update', claimedOrigin, [rest.id])
         const access = deniedOf(await requireEntityAccess(store, principal, 'update', [rest.id]))
         if (access.denied !== undefined) return err(access.denied)
-        // 更新同样有稳定 commandId：工具重试不会重复 bump revision/写第二条审计。
+        // 稳定 callId 的更新还在事务内复核当前授权，不能用预检与重放之间的移交窗口。
         const result = await updateService.update(rest, {
           commandId: toolCommandId('omb_update', context, rest),
           actor: principal.actor.id,
           source: principal.source,
+          ...(context.callId?.trim() ? { toolAuthorization: principal.tenant === undefined ? {} : { tenant: principal.tenant } } : {}),
         })
-        if (result.ok) await markSessionCooldown(context, [result.value.entity.id])
-        return result.ok ? ok(formatPatch(result)) : result
+        if (!result.ok) {
+          const details = result.error.details
+          const reason = isPlainObject(details) ? details['reason'] : undefined
+          if (result.error.code === 'forbidden' && (reason === 'cross-project' || reason === 'unknown-tenant')) {
+            return err(await denyWithAudit(store, principal, 'update', reason, [rest.id]))
+          }
+          return result
+        }
+        if (result.value.deduped === undefined) await markSessionCooldown(context, [result.value.entity.id])
+        return ok(formatPatch(result))
       } catch (error) {
         return resultError(error)
       }

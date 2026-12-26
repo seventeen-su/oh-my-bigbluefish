@@ -1,4 +1,5 @@
 import type { Entity, EntityKind, PatchEntityInput } from '../domain/entity.js'
+import type { AuditAuthorization } from '../domain/audit.js'
 import { getAttribute, isArchived } from '../domain/entity-access.js'
 import { MAX_CHAIN_MEMBERS } from '../domain/chain.js'
 import { entityFieldError } from './remember.js'
@@ -8,8 +9,7 @@ import { deriveReferences, deriveSearchText, deriveTriggers, normalizeWrite } fr
 import type { Clock } from '../ports/clock.js'
 import type { Embedder } from '../ports/embedding.js'
 import type { JobQueue, Logger } from '../ports/jobs.js'
-import type { Store, WriteOptions } from '../ports/store.js'
-import type { PatchResult } from '../ports/store.js'
+import type { PatchResult, PreparedPatch, Store, WriteOptions } from '../ports/store.js'
 import { preparePatchWrite } from './commands/patch.js'
 import { embeddingBody, embeddingText, populateEmbedding, type EmbeddingStatus } from './embedding.js'
 
@@ -34,7 +34,10 @@ export interface UpdateServiceDeps {
 }
 
 /** 更新的幂等/证据与执行者参数；`commandId` 让工具重试不重复 bump revision。 */
-export type UpdateOptions = WriteOptions
+export interface UpdateOptions extends WriteOptions {
+  /** 仅由带稳定 callId 的工具入口提供；空对象表示宿主未解析到项目，只能写 global。 */
+  readonly toolAuthorization?: Pick<AuditAuthorization, 'tenant'>
+}
 
 export interface UpdateInput extends PatchEntityInput {
   /** 调用方只给新增成员。持久层仍接收完整 group 和调用方原始的 expectedRevision。 */
@@ -93,30 +96,44 @@ export class UpdateService {
       if (!Number.isInteger(patch.expectedRevision) || patch.expectedRevision < 1) {
         return err(invalid('expectedRevision 必须是正整数', { field: 'expectedRevision' }))
       }
-      const entity = await this.deps.store.get(patch.id, { includeArchived: false })
-      if (entity === undefined) return err(notFound(`实体不存在或已归档：${patch.id}`))
-      if (isArchived(entity)) return err({ code: 'archived', message: `实体已归档：${patch.id}` })
-      // 不接受“猜未来版本”：若并发写恰好推进到该版本，旧快照合成的补丁会越过 CAS。
-      if (patch.expectedRevision > entity.revision) {
-        return err({ code: 'conflict', message: '版本超前，请先用 omb_history 复核当前内容',
-          details: { expectedRevision: patch.expectedRevision, currentRevision: entity.revision } })
+      const expectedRevision = patch.expectedRevision
+      let bodyBefore = ''
+      const prepare = (entity: Entity): PreparedPatch => {
+        if (isArchived(entity)) throw new OmbFailure({ code: 'archived', message: `实体已归档：${patch.id}` })
+        // 不接受“猜未来版本”：若并发写恰好推进到该版本，旧快照合成的补丁会越过 CAS。
+        if (expectedRevision > entity.revision) {
+          throw new OmbFailure({ code: 'conflict', message: '版本超前，请先用 omb_history 复核当前内容',
+            details: { expectedRevision, currentRevision: entity.revision } })
+        }
+        const resolved = resolvePatch(entity, patch)
+        if (!resolved.ok) throw new OmbFailure(resolved.error)
+        bodyBefore = embeddingBody(entity.kind, entity.attributes)
+        const normalized = normalizeWrite(preparePatchWrite(entity, resolved.value))
+        if (!normalized.ok) throw new OmbFailure(validationError(normalized.errors))
+        return { input: normalized.value, patch: resolved.value }
       }
-      const resolved = resolvePatch(entity, patch)
-      if (!resolved.ok) return resolved
-      // 正文要在 patch 前取，与写后属性做比较。
-      const bodyBefore = embeddingBody(entity.kind, entity.attributes)
-      const normalized = normalizeWrite(preparePatchWrite(entity, resolved.value))
-      if (!normalized.ok) return err(validationError(normalized.errors))
-      const derived = {
-        searchText: deriveSearchText(normalized.value.attributes),
-        triggers: deriveTriggers(normalized.value.attributes),
-        references: deriveReferences(normalized.value.attributes),
+
+      const { toolAuthorization, commandId, actor } = options
+      let result: PatchResult
+      if (toolAuthorization !== undefined && this.deps.store.patchTool !== undefined) {
+        if (!commandId || !actor || options.source !== 'tool:omb_update') {
+          return err(invalid('工具更新必须携带可信的命令标识和执行者'))
+        }
+        result = await this.deps.store.patchTool(patch, prepare, { ...toolAuthorization, commandId, actor })
+      } else {
+        const entity = await this.deps.store.get(patch.id, { includeArchived: false })
+        if (entity === undefined) return err(notFound(`实体不存在或已归档：${patch.id}`))
+        const { input, patch: resolved } = prepare(entity)
+        result = await this.deps.store.patch(input, resolved, {
+          searchText: deriveSearchText(input.attributes),
+          triggers: deriveTriggers(input.attributes),
+          references: deriveReferences(input.attributes),
+        }, options)
       }
-      const result = await this.deps.store.patch(normalized.value, resolved.value, derived, options)
       // 重复命令返回首次结果：没有发生新写入，不能重建向量/改判失败。
       if (result.deduped !== undefined) return ok(result)
       // 只有写入成功之后才可能失效/入队：失败路径不能留下 stale 标记或队列任务。
-      const embedding = await this.refreshEmbedding(entity.kind, normalized.value.id, bodyBefore)
+      const embedding = await this.refreshEmbedding(result.entity.kind, result.entity.id, bodyBefore)
       return ok(embedding === undefined ? result : { ...result, embedding })
     } catch (error) {
       if (error instanceof OmbFailure) return err(error.error)

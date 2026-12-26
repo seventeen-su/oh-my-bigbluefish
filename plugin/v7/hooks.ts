@@ -435,7 +435,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       const name = typeof execRecord?.['name'] === 'string' ? execRecord['name'] : ''
       const callId = typeof execRecord?.['callId'] === 'string' ? execRecord['callId'] : undefined
       const resultRecord = asRecord(result)
-      // 成功的记忆写入在这里销账；即使下一步 pre-step 还没到，检查点也应尽快关闭。
+      // 实际的记忆写入在这里销账；回放旧更新回执不能再销账或延长冷却。
       if ((name === 'omb_remember' || name === 'omb_update') && resultRecord?.['isError'] !== true) {
         const writtenSessionId = sessionFromExec(exec)?.sessionId
         if (writtenSessionId !== undefined) {

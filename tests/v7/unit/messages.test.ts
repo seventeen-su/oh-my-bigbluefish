@@ -36,6 +36,14 @@ describe('消息可见正文提取', () => {
     expect(memoryWriteReceipt({ content: `写入失败\n${content}` }, args)).toBeUndefined()
   })
 
+  it('更新重试回包保留首次修订和历史，但不是新的写入证据', () => {
+    const id = 'st_0123abcd-4567-4123-8123-123456abcdef'
+    const content = `已更新 state ${id}（revision 2）；历史 stv_0123abcd-4567-4123-8123-123456abcdef`
+    const args = { status: 'completed' }
+    expect(memoryWriteReceipt({ content }, args)).toEqual({ id, text: 'completed' })
+    expect(memoryWriteReceipt({ content: `${content}；同一调用重试，已返回首次更新结果` }, args)).toBeUndefined()
+  })
+
   it('兼容旧宿主的裸 text 块与字符串', () => {
     expect(visibleText('纯字符串')).toBe('纯字符串')
     expect(visibleText([{ text: '裸块' }])).toBe('裸块')

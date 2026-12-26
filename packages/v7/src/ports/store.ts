@@ -9,7 +9,7 @@ import type {
   StateVersion,
 } from '../domain/entity.js'
 import type { DependencyAttributeRef, DependencyStaleMark } from '../domain/dependency.js'
-import type { AuditAuthorization } from '../domain/audit.js'
+import type { AuditAuthorization, AuditTenant } from '../domain/audit.js'
 import type { EvidenceInput } from '../domain/evidence.js'
 import type { JsonValue } from '../domain/json.js'
 import type { Expansion, Link, LinkInput } from '../domain/link.js'
@@ -118,6 +118,18 @@ export interface WriteOptions {
   readonly source?: string
 }
 
+/** 宿主提供的稳定更新调用上下文；没有租户时只能修改全局实体。 */
+export interface ToolPatchContext {
+  readonly commandId: string
+  readonly actor: string
+  readonly tenant?: AuditTenant
+}
+
+export interface PreparedPatch {
+  readonly input: NormalizedWrite
+  readonly patch: PatchEntityInput
+}
+
 export interface ReadOptions {
   readonly includeArchived?: boolean
   readonly includeHistory?: boolean
@@ -221,6 +233,10 @@ export interface Store {
   get(id: string, options?: ReadOptions): Promise<Entity | undefined>
   /** `patch.expectedRevision` 必填；缺失由适配器拒绝（invalid-input）。 */
   patch(input: NormalizedWrite, patch: PatchEntityInput, derived: DerivedWrite, options?: WriteOptions): Promise<PatchResult>
+  /** 先检查工具更新是否重放，再读取当前属性准备新补丁；旧审计在原写前镜像上核对。 */
+  patchTool?(
+    patch: PatchEntityInput, prepare: (entity: Entity) => PreparedPatch, context: ToolPatchContext,
+  ): Promise<PatchResult>
   /**
    * 归档。`expectedRevision` 用于自动归档/遗忘的 CAS：调用方用选择时读到的版本，
    * 新更新先提交时归档失败而不是把新状态归档。缺省只用于人工显式归档。

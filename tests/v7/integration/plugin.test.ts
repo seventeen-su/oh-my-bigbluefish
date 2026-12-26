@@ -2484,6 +2484,45 @@ describe('v7 plugin entry', () => {
     dispose()
   })
 
+  it('已完成状态的更新重放不会通过真实插件钩子延长召回冷却', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, { databaseUrl: TEST_DATABASE_URL, autoMigrate: true, jobs: false })
+    const db = new PostgresStore(TEST_DATABASE_URL)
+    try {
+      const session = { id: 'update-replay-cooldown', header: { cwd: PROJECT } }
+      const agent = { session }
+      const first = await host.tools.get('omb_remember')?.execute({
+        kind: 'state', title: '核对离线导入', status: 'in_progress', time: '2026-06-01T12:00:00Z',
+      }, { agent })
+      expect(first?.ok).toBe(true)
+      const id = /st_[0-9a-f-]{36}/u.exec(first?.text ?? '')?.[0]
+      expect(id).toBeDefined()
+      const patch = { id, expectedRevision: 1, status: 'completed' }
+      const exec = { agent, name: 'omb_update', callId: 'update-replay-before-archive', arguments: patch }
+      const postExecute = host.listeners.get('tools/post-execute')
+      const preStep = host.listeners.get('agent/pre-step')
+      const readCooldown = () => db.db.query<{ recorded_turn: number }>(
+        'select recorded_turn from omb.recall_cooldown where session_id = $1 and entity_id = $2',
+        [session.id, id],
+      )
+      await preStep?.({ agent, messages: [], turn: 1, step: 1 }, async () => ({ kind: 'enter', messages: [] }))
+      const committed = await host.tools.get('omb_update')?.execute(patch, exec)
+      expect(committed?.ok).toBe(true)
+      await postExecute?.(exec, { content: committed?.text }, async () => ({ kind: 'accept' }))
+      expect((await readCooldown()).rows).toEqual([{ recorded_turn: 1 }])
+
+      await preStep?.({ agent, messages: [], turn: 2, step: 1 }, async () => ({ kind: 'enter', messages: [] }))
+      const replayed = await host.tools.get('omb_update')?.execute(patch, { ...exec, turn: 2 })
+      expect(replayed?.ok).toBe(true)
+      expect(replayed?.text).toContain(committed?.text)
+      expect(replayed?.text).toContain('同一调用重试')
+      await postExecute?.(exec, { content: replayed?.text }, async () => ({ kind: 'accept' }))
+      expect((await readCooldown()).rows).toEqual([{ recorded_turn: 1 }])
+    } finally {
+      await Promise.all([dispose(), db.close()])
+    }
+  })
+
   it('T0 偏好同样尊重记录会话冷却，其他会话立即可见', async () => {
     const host = fakeHost()
     const dispose = apply(host.ctx, {

@@ -19,7 +19,9 @@ import type {
   DerivedWrite,
   LinkResult,
   PatchResult,
+  PreparedPatch,
   ReadOptions,
+  ToolPatchContext,
   ChainRoute,
   ProfileChainMember,
   ProfileChainOutline,
@@ -413,6 +415,12 @@ export class PostgresStore implements Store {
         ...(outcome.deduped === 'command' ? { deduped: 'command' as const } : {}),
       }
     })
+  }
+
+  async patchTool(
+    patch: PatchEntityInput, prepare: (entity: Entity) => PreparedPatch, context: ToolPatchContext,
+  ): Promise<PatchResult> {
+    return this.run(() => this.writer.patchTool(patch, prepare, context))
   }
 
   async archive(
