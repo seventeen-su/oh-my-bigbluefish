@@ -156,7 +156,7 @@ export interface T1Session {
   /** 已经消费过 T1 的步键（pre-step 或工具结果）。 */
   readonly t1Step: Map<string, string>
   /** T0 常驻段缓存（按 turn 失效）。 */
-  readonly residentCache: Map<string, { readonly turn: number | undefined; readonly text: string }>
+  readonly residentCache: Map<string, { readonly turn: number | undefined; readonly text: string; readonly keptIds: readonly string[] }>
   /** 已投递 T1 的跨 step 内容指纹（session+query+result，不含 turn/step）。 */
   readonly lastT1: Map<string, string>
   /** 同一段注入文本在 90 步/7 轮窗口内不重复注入；压缩事件会清空重计。 */
@@ -242,7 +242,7 @@ export function createT1Session(deps: {
   const prefetchedT1 = new Map<string, { readonly sessionId: string; readonly promise: Promise<PrefetchedT1> }>()
   const currentStep = new Map<string, { readonly turn: number; readonly step: number; readonly key: string }>()
   const t1Step = new Map<string, string>()
-  const residentCache = new Map<string, { readonly turn: number | undefined; readonly text: string }>()
+  const residentCache = new Map<string, { readonly turn: number | undefined; readonly text: string; readonly keptIds: readonly string[] }>()
   const lastT1 = new Map<string, string>()
   const contentWindow = new T1ContentWindow()
   const memory = new MemoryCheckpointLedger({

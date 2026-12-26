@@ -7,6 +7,14 @@
 
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
 
+/** 请求查阅现有记忆是触发条件，不是所查事实。保留后面的实际主题。 */
+const MEMORY_REQUEST = /^(?:\s*\d{1,2}[.、)]\s*)?(?:请|帮我)?(?:根据|结合|参考|基于|查阅|查找|查询|回顾)(?:现有|已有|之前的|过去的|保存的|历史|项目|长期)?(?:数据[与和、])?记忆(?!体|力|卡|模块|功能|系统|机制|提醒|插件|库)[，,：:\s]*/u
+
+export function memoryRequestTopic(text: string): string | undefined {
+  const prefix = MEMORY_REQUEST.exec(text)
+  return prefix ? text.slice(prefix[0].length).trim() : undefined
+}
+
 export function normalizeText(input: string): string {
   return input.normalize('NFKC').trim().toLowerCase()
 }

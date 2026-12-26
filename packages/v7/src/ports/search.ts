@@ -67,6 +67,7 @@ export interface ChannelHit {
 }
 
 export interface EntitySummary {
+  readonly pinned?: boolean
   readonly id: string
   readonly kind: EntityKind
   readonly title?: string

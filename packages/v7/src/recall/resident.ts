@@ -454,11 +454,13 @@ function compactProfiles(
     const label = outline.owner === 'user' ? '用户画像' : '工作区画像'
     const summary = outline.summary?.trim()
     const head = (summary || outline.title).replace(/\s+/g, ' ').trim()
-    let line = `${label}：${head}（${outline.id}）`
+    const display = head === label || head.startsWith(`${label}：`) || head.startsWith(`${label}:`) ? head : `${label}：${head}`
+    let line = `${display}（${outline.id}）`
     if (!fits(line)) continue
     const visible: ResidentHit[] = []
     for (const member of outline.members.slice(0, 6)) {
-      const next = `${line}${visible.length === 0 ? '；索引：' : '、'}${member.title ?? member.id}（${member.id}）`
+      if (entities.some(hit => hit.id === member.id) || visible.some(hit => hit.id === member.id)) continue
+      const next = `${line}${visible.length === 0 ? '；索引：' : '、'}${member.title?.trim() || ''}（${member.id}）`
       if (!fits(next)) continue
       visible.push(residentEntity(member.id, member.title, member.updatedAt))
       line = next
@@ -482,6 +484,14 @@ function compactProfiles(
   }
 }
 
+/** 历史数据可能把一次发布记录也打上偏好标签。只排除明确的版本完成标题；
+ * 不以正文中的版本、范围或普通工具名判断，置顶和明确偏好规则优先。 */
+function isReleaseReport(item: EntitySummary): boolean {
+  const title = item.title?.trim().slice(0, 180)
+  if (!title || item.pinned || /^(?:偏好|约定|用户边界|preference|policy)\s*[:：]/iu.test(title)) return false
+  return /(?:^|[^\d.])v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?\s*(?:已(?:完成|发布|部署|上线|验收)|发布完成|released|shipped)(?:$|[\s:：，,。；;（(])/iu.test(title)
+}
+
 function compactSummaries(
   items: readonly EntitySummary[],
   prefix: string,
@@ -494,13 +504,24 @@ function compactSummaries(
   const limit = sectionTokenBudget(budgetTokens, share)
   const kept: EntitySummary[] = []
   const parts: string[] = []
+  let overflow: { item: EntitySummary; label: string } | undefined
   for (const item of items) {
     if (kept.length >= max) break
-    const label = `${item.title ?? item.snippet}（${item.id}）`
+    if (kept.some(hit => hit.id === item.id)) continue
+    const head = item.title?.trim() || item.snippet
+    const label = `${name === 'preferences' && !kept.length ? head.replace(/^偏好[:：]\s*/u, '') : head}（${item.id}）`
     const next = kept.length === 0 ? `${prefix}${label}` : `${prefix}${[...parts, label].join('；')}`
-    if (kept.length > 0 && estimateTokens(next) > limit) break
+    if (estimateTokens(next) > limit) {
+      overflow ??= { item, label }
+      continue
+    }
     kept.push(item)
     parts.push(label)
+  }
+  // 都超出分段预算时仍让装配器裁决首项，保留全局预算丢弃的段级证据。
+  if (!kept.length && overflow) {
+    kept.push(overflow.item)
+    parts.push(overflow.label)
   }
   if (kept.length === 0) return undefined
   return {
@@ -881,7 +902,7 @@ export async function buildResident(
   const loadPreferences = async (): Promise<readonly EntitySummary[] | undefined> => {
     if (options.residentPreferences !== undefined) {
       const items = await readDirectWithTimeout(
-        options.residentPreferences(preferenceLimit, directTimeoutMs),
+        options.residentPreferences(Math.min(20, preferenceLimit + 6 + excluded.size), directTimeoutMs),
         directTimeoutMs,
       )
       return items === undefined || excluded.size === 0
@@ -926,8 +947,15 @@ export async function buildResident(
       ),
     legacyMode ? loadMemories() : undefined,
   ])
-  const profileSnapshot = directProfiles
-  const fallbackPreferenceItems = directPreferences ?? (legacy === undefined ? undefined : visibleSummaries(legacy.preferences))
+  const directProfileCandidate = directProfiles === undefined ? undefined : compactProfiles(directProfiles, budgetTokens, profileLimit)
+  // 只去除已经装入画像的成员，未装下的条目仍可竞争偏好预算；不修改记忆或标签。
+  const indexed = new Set(directProfileCandidate?.entities.map(item => item.id))
+  const selectedPreferences = directPreferences?.filter(item => {
+    if (indexed.has(item.id) || isReleaseReport(item)) return false
+    indexed.add(item.id)
+    return true
+  })
+  const fallbackPreferenceItems = selectedPreferences ?? (legacy === undefined ? undefined : visibleSummaries(legacy.preferences))
   let candidates: ResidentCandidate[]
   let recalledStates: RecallResult | undefined
   let fallbackReason: string | undefined
@@ -944,8 +972,8 @@ export async function buildResident(
 
   if (boardOutcome?.snapshot !== undefined && staleReason === undefined) {
     usedBoards = true
-    const profileCandidate = profileSnapshot !== undefined
-      ? compactProfiles(profileSnapshot, budgetTokens, profileLimit)
+    const profileCandidate = directProfiles !== undefined
+      ? directProfileCandidate
       : legacyMode
         ? compactBoardSummaries(
             visible(boardOutcome.snapshot.profile ?? []),
@@ -1030,8 +1058,8 @@ export async function buildResident(
       const hit = stateById.get(item.id)
       return hit === undefined ? [] : [hit]
     })
-    const profileCandidate = profileSnapshot !== undefined
-      ? compactProfiles(profileSnapshot, budgetTokens, profileLimit)
+    const profileCandidate = directProfiles !== undefined
+      ? directProfileCandidate
       : legacyMode && memories !== undefined && memories.profile.length > 0
         ? compactSummaries(memories.profile, '画像：', profileLimit, budgetTokens, 'profile', RESIDENT_SECTION_SHARES.profile)
         : undefined

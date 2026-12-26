@@ -35,6 +35,17 @@ describe('主动记忆信号识别', () => {
     expect(detectDurableSignals('不是 A，而是 B')[0]).toMatchObject({ kind: 'correction', strength: 'strong' })
   })
 
+  it.each(['你还记得我的偏好吗？', '我的项目用的是哪个版本？', '上次仓库用的是 pnpm 还是 npm？',
+    '为什么自动召回会重复注入我的偏好', 'Do you remember my project settings?'])('询问既有信息不作为新要求：%s', text => {
+    expect(detectDurableSignals(text)).toEqual([])
+  })
+
+  it('保留带问句的明确约束和后续更正', () => {
+    expect(detectDurableSignals('我还是喜欢使用 pnpm。')[0]?.kind).toBe('preference')
+    expect(detectDurableSignals('以后不要重复提醒，记住了吗？')[0]?.kind).toBe('preference')
+    expect(detectDurableSignals('还记得我用什么吗？更正：改用 pnpm。').map(item => item.kind)).toEqual(['correction'])
+  })
+
   it('弱约束只返回 weak，供上层过滤掉，不主动提醒', () => {
     expect(detectDurableSignals('确保提醒机制和频率合理，时间线默认的是每24步')[0]).toMatchObject({
       strength: 'weak',
@@ -47,6 +58,12 @@ describe('主动记忆信号识别', () => {
     expect(detectDurableSignals('这个函数要改成 async')).toEqual([])
     expect(detectDurableSignals('完成任务1后执行任务2')).toEqual([])
     expect(detectDurableSignals('我需要彻底高效优质的解决该问题')).toEqual([])
+  })
+
+  it('弱要求不挤掉后面的纠正；行内代码只作为内容保留，不作为分类依据', () => {
+    const signals = detectDurableSignals('必须完成；务必检查；默认配置；更正：端口不是 `8080`，而是 `8181`')
+    expect(signals).toContainEqual(expect.objectContaining({ kind: 'correction', text: '更正：端口不是 `8080`，而是 `8181`' }))
+    expect(detectDurableSignals('检查 `remember()` 的参数')).toEqual([])
   })
 
   it('忽略代码块里的记忆措辞', () => {
@@ -100,6 +117,32 @@ describe('助手侧结论信号', () => {
     expect(detectAssistantSignals('我先读一下文件，然后改函数。')).toEqual([])
     expect(detectAssistantSignals('这个函数的返回值是数组。')).toEqual([])
     expect(detectAssistantSignals('好的，继续。')).toEqual([])
+  })
+
+  it.each([
+    '升级迁移会把识别出旧版本和能证明某条记录的归属分开：版本只触发检查，证据不足时不自动搬动数据。',
+    '我会先排查根因，再补回归测试。',
+    '接下来先确认是否会导致数据丢失。',
+    '本轮已完成可验证问题的修复和架构改进，但不把测试通过等同于所有功能绝对无遗漏。',
+    '| `abc1234` | 同步组件 2.1.1 协议与安装产物 |',
+    '未决问题：无。',
+  ])('不把计划、免责声明、提交索引或空未决当结论：%s', text => {
+    expect(detectAssistantSignals(text)).toEqual([])
+  })
+
+  it.each([
+    ['新配置触发了死锁，连接池耗尽。', 'finding'],
+    ['排查发现根因是租约过期。', 'finding'],
+    ['重试后仍然构建失败。', 'project-state'],
+    ['| `abc1234` | 新版本 2.1.2 已部署 |', 'project-state'],
+    ['已定位到生产端缓存失效，接下来补回归测试。', 'finding'],
+    ['测试通过，新增 42 条用例。', 'finding'],
+    ['回归测试未覆盖批量导入。', 'project-state'],
+    ['| 保存失败 | 根因是连接池耗尽 |', 'finding'],
+    ['| `abc1234` | 未解决：上传仍不兼容 |', 'project-state'],
+    ['我会先修复缓存，另一个问题尚未确认。', 'open-question'],
+  ])('保留已观察的结果、问题和未决：%s', (text, kind) => {
+    expect(detectAssistantSignals(text)[0]?.kind).toBe(kind)
   })
 
   it('忽略围栏代码里的内容，但保留行内代码中的版本/链接', () => {
@@ -189,6 +232,30 @@ describe('写入正文与信号摘录的重合判定', () => {
   it('只有共享主题词但没有结论标记时不销账', () => {
     const origin = '以后用 pnpm 管理依赖'
     expect(writtenSignalMatches('以后用 pnpm 管理依赖', '在 pnpm 目录里翻了一下', origin)).toBe(false)
+  })
+
+  it.each([
+    ['以后用 pnpm', '结论：pnpm 测试通过'],
+    ['以后用 pnpm', '以后不用 pnpm'],
+    ['以后用 pnpm 管理依赖', '尝试用 pnpm 管理依赖，待确认'],
+    ['版本 12.13.14 已完成导入', '版本 12.13.14 已完成导出'],
+    ['以后用 pnpm 管理依赖', '以后用 npm 管理依赖'],
+    ['端口是 5432', '端口是 54321'],
+    ['默认 Node 22', '已确认默认 Node 24'],
+    ['版本 2.1.1', '已升级到版本 2.1.10'],
+    ['版本 2.1.1 导入失败', '版本 2.1.1 导入成功'],
+    ['commit abc1234 修复缓存未刷新', 'commit abc1234 更新许可证'],
+    ['版本 2.1.1 已升级至 2.1.2', '版本 2.1.1 已完成测试'],
+    ['不是 A，而是 B', '不是 A，而是 C'],
+  ])('不是同一事实就不销账：%s / %s', (signal, write) => {
+    expect(writtenSignalMatches(signal, write)).toBe(false)
+  })
+
+  it('同一消息其他句子的锚点和高覆盖不能代替该句的证据', () => {
+    const origin = '以后用 pnpm 管理依赖；本机数据库版本是 2.1.1，已完成测试和配置'
+    const write = '本机数据库版本是 2.1.1，已完成测试和配置'
+    expect(writtenSignalMatches('以后用 pnpm 管理依赖', write, origin)).toBe(false)
+    expect(writtenSignalMatches('本机数据库版本是 2.1.1，已完成测试和配置', write, origin)).toBe(true)
   })
 
   it('空信号/空写入永不匹配，避免无内容销账', () => {

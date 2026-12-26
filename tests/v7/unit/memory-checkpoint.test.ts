@@ -200,6 +200,53 @@ describe('助手侧结论检查点', () => {
     expect(clean.render('s2', { turn: 1, step: 1 })).not.toContain('[OMB 记忆检查点]')
   })
 
+  const recorded = JSON.stringify({
+    kind: 'memory', category: 'fact', title: '组件 2.1.1 全项目改进本地验收通过，未部署',
+    attrs: { body: '本轮 abc1234、ab45cd7、b08dea2、daa4338；并发与缓存调整，验证通过。' },
+  })
+  const recap = [
+    '已完成本轮全项目审查、修复与优化，版本由 **2.1.0 升级至 2.1.1**。',
+    '| `abc1234` | 同步插件 2.1.1 协议与安装产物 |',
+    '本轮已完成可验证问题的修复和架构改进，但不把测试通过等同于所有功能绝对无遗漏。',
+  ].join('\n')
+
+  it('脱敏回放：先成功写验收结论，再出版本摘要、提交表和免责声明，无重复候选', async () => {
+    const ledger = new MemoryCheckpointLedger()
+    await ledger.noteWriteAsync('s', { turn: 1, step: 3 }, { text: recorded })
+    ledger.noteWrite('s', { turn: 1, step: 4 }, { text: '链更新' })
+    ledger.observeAssistantMessage('s', recap, { turn: 1, step: 5 })
+    expect(ledger.pendingCount('s')).toBe(0)
+    expect(ledger.render('s', { turn: 1, step: 6 })).not.toContain('[OMB 记忆检查点]')
+    ledger.observeAssistantMessage('s', '组件 2.1.1 已部署。根因是响应缓存过期。升级至 2.1.2 版本。', { turn: 1, step: 7 })
+    expect(ledger.pendingCount('s')).toBe(3)
+    ledger.observeUserMessage('s', '更正：版本 2.1.1 没有部署。', { turn: 2, step: 1 })
+    expect(ledger.render('s', { turn: 2, step: 1 })).toContain('纠正/更正')
+  })
+
+  it('相同版本的其他写入、空写入、另一会话或已过期的证据不压掉新结论', () => {
+    for (const [session, text, turn, step] of [
+      ['s', '', 1, 2], ['s', '确认使用版本 2.1.1 做对照测试', 1, 2], ['other', recorded, 1, 2],
+      ['s', recorded, 4, 1], ['s', recorded, 1, 13],
+    ] as const) {
+      const ledger = new MemoryCheckpointLedger()
+      ledger.noteWrite(session, { turn: 1, step: 1 }, { text })
+      ledger.observeAssistantMessage('s', recap, { turn, step })
+      expect(ledger.render('s', { turn, step })).toContain('2.1.0 升级至 2.1.1')
+    }
+  })
+
+  it('已写的助手复述不占新信号名额，不跨压缩窗口抑制提醒', () => {
+    const ledger = new MemoryCheckpointLedger()
+    const text = '根因是缓存失效。第一阶段完成。已修复报表导出。'
+    ledger.noteWrite('s', { turn: 1, step: 1 }, { text })
+    ledger.observeAssistantMessage('s', `${text}根因是任务分配越界。`, { turn: 1, step: 2 })
+    expect(ledger.pendingCount('s')).toBe(1)
+    expect(ledger.render('s', { turn: 1, step: 2 })).toContain('任务分配越界')
+    ledger.observeCompaction('s', 'compaction/end', 'cmp', { turn: 1, step: 3 })
+    ledger.observeAssistantMessage('s', text, { turn: 1, step: 4 })
+    expect(ledger.render('s', { turn: 1, step: 4 })).toContain('缓存失效')
+  })
+
   it('OMB 自己的注入/工具回显不当作助手结论', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeAssistantMessage(
@@ -261,6 +308,24 @@ describe('压缩/任务完成/子代理结算强制检查点', () => {
     const text = ledger.render('s1', { turn: 1, step: 1 })
     expect(text.match(/\[OMB 记忆检查点｜压缩前\]/g)).toHaveLength(1)
     expect(text).toContain('compaction/end')
+  })
+
+  it('同一展示窗口合并无 ID 的 prune 与带 ID 的压缩阶段，不跨事务合并', () => {
+    for (const pruneFirst of [true, false]) {
+      const ledger = new MemoryCheckpointLedger()
+      if (pruneFirst) ledger.observeCompaction('s', 'compaction/prune')
+      ledger.observeCompaction('s', 'compaction/start', 'first')
+      if (!pruneFirst) ledger.observeCompaction('s', 'compaction/prune')
+      ledger.observeCompaction('s', 'compaction/end', 'first')
+      expect(ledger.forcedCount('s')).toBe(1)
+      ledger.observeCompaction('s', 'compaction/end', 'second')
+      expect(ledger.forcedCount('s')).toBe(2)
+      const text = ledger.render('s')
+      expect(text.match(/压缩已发生/g)).toHaveLength(2)
+      expect(text).not.toContain('compaction/prune')
+      ledger.observeCompaction('s', 'compaction/end', 'second')
+      expect(ledger.render('s')).toBe('')
+    }
   })
 
   it('任务完成用真实 task 字段（subject/description）提醒写结论/证据/未决问题', () => {
@@ -333,6 +398,14 @@ describe('压缩/任务完成/子代理结算强制检查点', () => {
     expect(ledger.render('s1', { turn: 1, step: 2 })).not.toContain('[OMB 记忆检查点')
   })
 
+  it('任务和子代理按正文销账，不要求复述宿主 ID，只有 ID 不算证据', () => {
+    const ledger = new MemoryCheckpointLedger()
+    ledger.observeTaskCompleted('s', { taskId: 'team:task-62', text: '重新设计任务依赖通知' })
+    ledger.observeSubagentSettled('s', { childSessionId: 'child-4', text: '数据同步失败原因是旧连接已释放' })
+    expect(ledger.noteWrite('s', {}, { text: '已提交 team:task-62、child-4' }).matchedForced).toBe(0)
+    expect(ledger.noteWrite('s', {}, { text: '已完成重新设计任务依赖通知，数据同步失败原因是旧连接已释放。' }).matchedForced).toBe(2)
+  })
+
   it('无关的小写入不清空待办信号与强制检查点', () => {
     const ledger = new MemoryCheckpointLedger()
     ledger.observeCompaction('s1', 'compaction/start', 'cmp-1')
@@ -367,6 +440,23 @@ describe('检查点持久化与转化事件', () => {
     }
   }
 
+  it('合并压缩事件跨恢复保持同一个事件键；近期写入不复制进会话快照', async () => {
+    const journal = new FakeJournal()
+    const first = new MemoryCheckpointLedger({ journal })
+    first.observeCompaction('s', 'compaction/prune', undefined, { turn: 1, step: 1 })
+    first.observeCompaction('s', 'compaction/end', 'a', { turn: 1, step: 1 })
+    await first.noteWriteAsync('s', { turn: 1, step: 1 }, { text: '短期比对用的内容' })
+    await first.flush()
+    expect(JSON.stringify(journal.states.get('s'))).not.toContain('短期比对用的内容')
+    const second = new MemoryCheckpointLedger({ journal })
+    await second.ready('s')
+    second.observeCompaction('s', 'compaction/end', 'a', { turn: 1, step: 2 })
+    await second.renderAsync('s', { turn: 1, step: 2 })
+    await second.flush()
+    expect(journal.events.map(event => event.event)).toEqual(['detected', 'shown'])
+    expect(new Set(journal.events.map(event => event.checkpointKey)).size).toBe(1)
+  })
+
   it('热重载后能从持久化状态恢复待办信号与能力卡状态', async () => {
     const journal = new FakeJournal()
     const first = new MemoryCheckpointLedger({ journal })
@@ -393,6 +483,16 @@ describe('检查点持久化与转化事件', () => {
     expect(events).toContain('detected')
     expect(events).toContain('written_same_turn')
     expect(events).toContain('fallback')
+  })
+
+  it('晚到的写入不会把已过期的候选转为写入或兜底', async () => {
+    const journal = new FakeJournal()
+    const ledger = new MemoryCheckpointLedger({ journal })
+    ledger.observeUserMessage('s', '以后用 pnpm', { turn: 1, step: 1 })
+    const result = await ledger.noteWriteAsync('s', { turn: 1, step: 13 }, { text: '以后用 pnpm' })
+    await ledger.flush()
+    expect(result).toMatchObject({ matchedSignals: 0, remainingSignals: 0 })
+    expect(journal.events.map(event => event.event)).toEqual(['detected', 'expired'])
   })
 
   it('跨轮写入记 written_cross_turn，过期记 expired', async () => {

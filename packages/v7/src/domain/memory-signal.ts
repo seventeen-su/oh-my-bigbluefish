@@ -65,7 +65,7 @@ const CODE_FENCE = /```[\s\S]*?```/g
 const INLINE_CODE = /`[^`\n]*`/g
 
 /** 明确的记忆/偏好措辞：出现即可认为用户希望跨会话保留。 */
-const PREFERENCE = /(?:记住|记一下|记下|别忘|不要忘|以后|今后|下次|往后|每次|总是|永远|千万别|不要再|别再|偏好|我喜欢|我不喜欢|我习惯|我要求|我希望|我倾向|我更(?:喜欢|愿意)|prefer|from\s+now\s+on|\balways\b|\bnever\b|\bremember\b)/i
+const PREFERENCE = /(?:记住|记一下|记下|别忘|不要忘|以后|今后|下次|往后|每次|总是|永远|千万别|不要再|别再|偏好|我(?:还是|仍然|一直|更)?不?喜欢|我习惯|我要求|我希望|我倾向|我更(?:喜欢|愿意)|prefer|from\s+now\s+on|\balways\b|\bnever\b|\bremember\b)/i
 
 /** 明确的决定/结论措辞：不把普通代码修改指令（“改成 async”）算进来。 */
 const DECISION = /(?:我们决定|我决定|已经决定|决定(?:用|采用|选|改)|定稿|最终(?:方案|决定)|就用|采用|按这个来|结论是|定为|设为默认|we\s+decided|\bdecision\b|we(?:'ll|\s+will)\s+use|final\s+(?:plan|decision))/i
@@ -92,7 +92,9 @@ const PROJECT_FACT = /(?:仓库|项目|路径|端口|版本|环境|数据库|生
 const PROJECT_ASSERTION = /(?:是|用|在|为|：|:)/
 
 /** 助手侧：根因/定位/触发点。 */
-const ROOT_CAUSE = /(?:根因|根本原因|原因是|问题出在|问题在于|定位到|定位在|导致(?:了)?|触发(?:了)?|root\s+cause|caused\s+by|the\s+(?:issue|problem|bug)\s+(?:is|was))/i
+const ROOT_CAUSE = /(?:(?:根因|根本原因)\s*(?:是|在|为|[:：])|原因是|问题出在|问题在于|定位到|定位在|导致|触发了|触发(?:异常|故障|错误|死锁|超时|崩溃|回滚)|root\s+cause\s*(?:is|was|:)|caused\s+by|the\s+(?:issue|problem|bug)\s+(?:is|was))/i
+/** 先剔除待验证的因果词和假设中的成功措辞，保留同句中其它已经发生的结果。 */
+const HYPOTHETICAL = /(?:是否|可能|如果|假如|避免|防止|看看|接下来|打算|准备|计划|我会先)[^，,：:]{0,18}?(?:导致|触发|根因|原因是|定位到|测试通过|验证通过)|(?:不把|不能把|不应把|不要把|即使|即便|假设)\s*(?:测试|验证|验收)通过|(?:测试|验证|验收)通过\s*(?:不等于|不意味着|不代表|并非)/gu
 
 /** 助手侧：明确结论/验证结果，而不是普通解释。 */
 const CONCLUSION = /(?:结论(?:是|为|：|:)|排障结论|已确认|确认(?:了|为)|验证(?:通过|成功)|测试通过|修复(?:了|完成)|已修复|解决(?:了|完成)|已解决|最终(?:结论|方案))/i
@@ -101,15 +103,15 @@ const CONCLUSION = /(?:结论(?:是|为|：|:)|排障结论|已确认|确认(?:�
 const STAGE_DONE = /(?:阶段(?:完成|收尾|结束)|第[0-9一二三四五六七八九十]+阶段(?:完成|结束)|第[0-9一二三四五六七八九十]+步(?:完成|结束|做完)|已完成(?:第[0-9一二三四五六七八九十]+阶段|阶段|任务|全部)|任务(?:完成|结束)|全部完成|收尾完成|验收通过|里程碑|phase\s*\d+\s*(?:done|complete)|stage\s+\d+\s+(?:done|complete))/i
 
 /** 助手侧：项目里的错误、回归、缺失与未覆盖项。 */
-const PROJECT_ISSUE = /(?:遗漏|漏掉|漏了|缺少|缺失|未覆盖|未实现|未处理|没有覆盖|缺陷|回归|regression|失败原因|无法(?:运行|解析|启动|加载)|不兼容|破坏性|已知限制)/i
+const PROJECT_ISSUE = /(?:遗漏|漏掉|漏了|缺少|缺失|未覆盖|未实现|未处理|没有覆盖|缺陷|回归(?!测试|用例|验证|检查)|regression(?!\s+tests?)|失败原因|(?:构建|测试|部署|启动|安装|运行|加载|验证|重试)失败|无法(?:运行|解析|启动|加载)|不兼容|破坏性|已知限制)/i
 
 /** “0 errors”“no error”“没有错误”不能算项目错误。 */
 const NEGATED_ISSUE = /(?:\b(?:no|zero|without)\b\s+(?:obvious\s+)?(?:errors?|failures?|bugs?|issues?)|0\s*(?:errors?|failures?|bugs?)|(?:没有|无|未发现|不存在)(?:明显)?(?:的)?(?:错误|失败|缺陷|遗漏|问题))/gi
 
-/** 版本：只有语义化版本且有版本/发布上下文，或明确的 OMB/DSH 版本。 */
-const VERSION_CONTEXT = /(?:版本|version|发布|release|升级|bump|tag)/i
-const SEMVER = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/
-const PRODUCT_VERSION = /(?:OMB|DSH|oh-my-bigbluefish|插件|包)\s*v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/i
+/** 版本只依赖语义上下文，不以产品名作判断依据。 */
+const VERSION_CONTEXT = /(?:版本|\bversion\b|发布|\brelease\b|升级|\bbump\b|\btag\b|部署|上线|回滚|已提交|已完成|验收|安装了|当前使用)/i
+const SEMVER = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/i
+const COMMIT_INDEX = /^\|?\s*`?[0-9a-f]{7,40}`?\s*\|/iu
 
 /** commit：哈希必须有 commit/提交/sha/HEAD 上下文，避免把随机十六进制当提交。 */
 const COMMIT_CONTEXT = /(?:commit|提交|sha|哈希|HEAD|revision)/i
@@ -128,12 +130,7 @@ const SHORT_CONFIRMATION = /^(?:好|好的|好啊|好滴|好呀|可以|可以的
 const PROPOSAL = /(?:方案|计划|步骤|建议|我准备|我打算|我计划|接下来(?:我)?(?:会|先|将)|下一步(?:我)?(?:会|先|将)|可以这样|按以下|执行计划|分[0-9一二三四五六七八九十]+步|先[^。！？!?\n]{0,40}再|proposal|\bplan\b|\bsteps?\b|i(?:'ll|\s+will)|let's|we\s+could)/i
 const NUMBERED_PLAN = /(?:^|\n)\s*(?:1[.、)]|一[、.]|第一步)/
 
-/** 去掉代码块，避免把代码里的 `以后`/`记住` 或路径当成用户长期信号。 */
-function withoutCode(input: string): string {
-  return input.replace(CODE_FENCE, ' ').replace(INLINE_CODE, ' ')
-}
-
-/** 助手文本只去掉围栏代码：行内代码里的版本/提交/链接往往正是要记的证据。 */
+/** 行内代码里的版本/提交/链接往往正是要记的证据；用户侧在分类时另行遮蔽。 */
 function withoutFencedCode(input: string): string {
   return input.replace(CODE_FENCE, ' ')
 }
@@ -152,23 +149,20 @@ function excerpt(input: string, limit = MAX_SIGNAL_TEXT): string {
   return `${text.slice(0, end)}…`
 }
 
-function sentences(input: string): string[] {
-  return withoutCode(input)
-    // 中文标点和换行是可靠边界；英文句点不切，避免把路径/版本号切碎。
-    .split(/[。！？!?；;\n]+/)
+function sentences(input: string, keepQuestion = false): string[] {
+  // 中文标点和换行是可靠边界；英文句点不切，避免把路径/版本号切碎。
+  return withoutFencedCode(input)
+    .split(keepQuestion ? /[。！!；;\n]+|(?<=[?？])/u : /[。！？!?；;\n]+/u)
     .map(part => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, '').trim())
     .filter(part => part.length > 0)
 }
 
-/** 助手侧分句：保留行内代码，只去掉围栏代码。 */
-function assistantSentences(input: string): string[] {
-  return withoutFencedCode(input)
-    .split(/[。！？!?；;\n]+/)
-    .map(part => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, '').trim())
-    .filter(part => part.length > 0)
-}
+/** 查已有偏好或环境不是新断言；问句后另起的纠正和明确指令仍独立判定。 */
+const LOOKUP_QUESTION = /^(?:(?:请问|你还记得|还记得|你记得|为什么|怎么|如何|是否|有没有|能否|能不能)|(?:我的?|上次|之前|这个|当前|项目|仓库|本机|环境|数据库|端口|版本|偏好)[^，,]{0,80}(?:哪个|哪些|是什么|是多少|在哪里|在哪儿|是否|[吗呢?？]$)|(?:do you remember|what (?:is|are|was|were)|which|why|how)\b)/iu
+const EXPLICIT_RULE = /(?:请记住|记一下|我决定|我们决定|以后(?:不要|必须|统一)|每次(?:都|必须)|不要再|禁止|不允许|更正[：:]|纠正[：:])/u
 
 function classify(sentence: string): { kind: DurableSignalKind; strength: 'strong' | 'weak' } | undefined {
+  if (LOOKUP_QUESTION.test(sentence.trim()) && !EXPLICIT_RULE.test(sentence)) return undefined
   if (CORRECTION.test(sentence)) return { kind: 'correction', strength: 'strong' }
   if (PREFERENCE.test(sentence)) return { kind: 'preference', strength: 'strong' }
   if (DECISION.test(sentence)) return { kind: 'decision', strength: 'strong' }
@@ -191,12 +185,16 @@ function hasProjectIssue(sentence: string): boolean {
 /** 助手侧分类：顺序即优先级，证据类（链接/版本/提交）先于泛化的结论。 */
 function classifyAssistant(sentence: string): DurableSignalKind | undefined {
   if (GITHUB_LINK.test(sentence)) return 'project-state'
-  if ((VERSION_CONTEXT.test(sentence) && SEMVER.test(sentence)) || PRODUCT_VERSION.test(sentence)) return 'project-state'
-  if (COMMIT_CONTEXT.test(sentence) && COMMIT_HASH.test(sentence)) return 'project-state'
-  if (ROOT_CAUSE.test(sentence) || CONCLUSION.test(sentence)) return 'finding'
-  if (STAGE_DONE.test(sentence)) return 'stage'
+  // 提交索引里的版本和短哈希只是索引，仍检查该行是否另有实质结论、风险或遗留问题。
+  if (!COMMIT_INDEX.test(sentence) || /(?:已|未)(?:发布|部署|上线|回滚|升级|提交)/u.test(sentence)) {
+    if (VERSION_CONTEXT.test(sentence) && SEMVER.test(sentence)) return 'project-state'
+    if (COMMIT_CONTEXT.test(sentence) && COMMIT_HASH.test(sentence)) return 'project-state'
+  }
+  const asserted = sentence.replace(HYPOTHETICAL, ' ')
+  if (ROOT_CAUSE.test(asserted) || CONCLUSION.test(asserted)) return 'finding'
+  if (STAGE_DONE.test(asserted)) return 'stage'
   if (hasProjectIssue(sentence)) return 'project-state'
-  if (OPEN_QUESTION.test(sentence)) return 'open-question'
+  if (OPEN_QUESTION.test(sentence.replace(/(?:未决|遗留)(?:问题|事项)?\s*[:：]\s*(?:暂无|无|没有)(?=$|[，,])/gu, ' '))) return 'open-question'
   return undefined
 }
 
@@ -211,16 +209,18 @@ export function detectDurableSignals(input: string, limit = MAX_SIGNALS): Durabl
   const limitValue = Number.isSafeInteger(limit) ? Math.max(1, Math.min(MAX_SIGNALS, limit)) : MAX_SIGNALS
   const seen = new Set<string>()
   const signals: DurableSignal[] = []
-  for (const sentence of sentences(input)) {
-    const text = excerpt(sentence)
+  const weak: DurableSignal[] = []
+  for (const sentence of sentences(input, true)) {
+    const text = excerpt(sentence.replace(/[?？]$/u, ''))
     if (text.length === 0 || seen.has(text)) continue
-    const classified = classify(sentence)
-    if (classified === undefined) continue
+    const classified = classify(sentence.replace(INLINE_CODE, ' '))
+    if (classified === undefined || (classified.strength === 'weak' && weak.length >= limitValue)) continue
     seen.add(text)
-    signals.push({ ...classified, text, source: 'user' })
+    const group = classified.strength === 'strong' ? signals : weak
+    group.push({ ...classified, text, source: 'user' })
     if (signals.length >= limitValue) break
   }
-  return signals
+  return [...signals, ...weak].slice(0, limitValue)
 }
 
 /**
@@ -229,7 +229,11 @@ export function detectDurableSignals(input: string, limit = MAX_SIGNALS): Durabl
  * 只返回 strong：根因/排障结论、阶段完成、项目错误与遗漏、版本/commit/GitHub 链接、未决问题。
  * 普通解释、代码修改过程、工具调用前言都不返回；调用方还必须按内容哈希去重，避免每步刷屏。
  */
-export function detectAssistantSignals(input: string, limit = MAX_ASSISTANT_SIGNALS): DurableSignal[] {
+export function detectAssistantSignals(
+  input: string,
+  limit = MAX_ASSISTANT_SIGNALS,
+  alreadyCovered?: (signal: DurableSignal) => boolean,
+): DurableSignal[] {
   if (input.trim().length === 0) return []
   const limitValue = Number.isSafeInteger(limit)
     ? Math.max(1, Math.min(MAX_ASSISTANT_SIGNALS, limit))
@@ -240,14 +244,16 @@ export function detectAssistantSignals(input: string, limit = MAX_ASSISTANT_SIGN
     : input
   const seen = new Set<string>()
   const signals: DurableSignal[] = []
-  for (const sentence of assistantSentences(scoped)) {
+  for (const sentence of sentences(scoped)) {
     if (sentence.length < 6) continue
     const kind = classifyAssistant(sentence)
     if (kind === undefined) continue
     const text = excerpt(sentence)
     if (text.length === 0 || seen.has(text)) continue
     seen.add(text)
-    signals.push({ kind, strength: 'strong', text, source: 'assistant' })
+    const signal = { kind, strength: 'strong', text, source: 'assistant' } as const
+    if (alreadyCovered?.(signal)) continue
+    signals.push(signal)
     if (signals.length >= limitValue) break
   }
   return signals
@@ -342,8 +348,47 @@ function topicTokens(text: string): string[] {
   )))]
 }
 
-function latinConcrete(token: string): boolean {
-  return /^[a-z0-9][a-z0-9_.-]{2,}$/iu.test(token)
+const RULE = /(?:决定|规则|统一|以后|今后|不再|必须|禁止|采用|定为|默认|偏好|改用|约定|不要)/u
+const PROHIBITION = /(?:不用|不要|不得|不许|禁止|不再|不允许|不能|严禁)/u
+const NEGATIVE_RESULT = /(?:失败|错误|异常|未通过|未完成|未解决|未修复|未部署|不兼容|缺失|遗漏|无法)/u
+const RELEASE_DONE = /(?:已完成|验收通过|已升级|升级完成|已交付|已发布)/u
+const RELEASE_TARGET = /(?:升级|更新|提升|变更)(?:到|至|为)\s*(v?\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?)\b/iu
+
+/** 折叠常见 Markdown 强调，不丢失版本、目录、数字和标识符的边界。 */
+function comparable(text: string): string {
+  return normalizeText(compact(text).replace(/\*\*|`/gu, ''))
+}
+
+function containsSignal(signal: string, written: string): boolean {
+  if (signal.length < 2) return false
+  // 端口、版本、包名等不能在更长的标识符中间命中。
+  for (let index = written.indexOf(signal); index !== -1; index = written.indexOf(signal, index + 1)) {
+    const suffix = written.slice(index + signal.length)
+    if (/^[\w]/u.test(signal) && /\w/u.test(written[index - 1] ?? '')) continue
+    if (/\w$/u.test(signal) && /^(?:\w|[.+-]\w)/u.test(suffix)) continue
+    return true
+  }
+  return false
+}
+
+/**
+ * 在生成提醒前，只有原句或带相同目标版本、完成断言和工作内容的摘要才视为复述。
+ * 例如验收结论常只记新版本，不含升级前版本。新增部署、风险、提交等不能只靠版本被吸收。
+ */
+export function assistantSignalAlreadyWritten(signal: DurableSignal, write: string): boolean {
+  const text = comparable(signal.text)
+  const written = comparable(write)
+  if (containsSignal(text, written)) return true
+  if (signal.kind !== 'project-state' || !RELEASE_DONE.test(text)) return false
+  const target = RELEASE_TARGET.exec(text)?.[1]
+  if (target === undefined || NEGATIVE_RESULT.test(text) || OPEN_QUESTION.test(text) || hasProjectIssue(text)) return false
+  // 只略去摘要框架和源版本。保留的工作对象、额外数字、提交等必须全部出现在同一条验收记录。
+  const work = text.replace(RELEASE_TARGET, ' ').replace(/(?:由|从)\s*v?\d+\.\d+\.\d+\b/u, ' ')
+    .replace(/(?:本轮|本次|已完成|版本|审查|优化|修复|改进)/gu, ' ')
+    .match(/[\p{L}\p{N}]{2,}|\d/gu)
+  if (!work) return false
+  return written.split(/[。！？!?；;\n]/u).some(part =>
+    RELEASE_DONE.test(part) && anchorTokens(part).includes(target) && work.every(token => part.includes(token)))
 }
 
 /**
@@ -351,9 +396,9 @@ function latinConcrete(token: string): boolean {
  *
  * 不是只看“候选短句有没有被原样写进去”。实际写入常常是同一件事的另一个角度：
  * - 原文包含 → 直接命中；
- * - 具体锚点（ID/版本/commit/路径/引号短语）在写入里出现 → 命中；
- * - 候选短句覆盖不够时，用**完整用户消息**补足主题覆盖；写入带结论/证据标记才生效；
- * - 具体英文/数字词（如 pnpm、1.2.3）与结论同时出现，也视为处理了同一件事。
+ * - 数字、版本和具体锚点需一致；仅共有一个项目、工具或版本不是同一事实；
+ * - 短句证据优先，完整用户消息只作佐证，不能用另一句的高重合跨条目销账；
+ * - 极短偏好改写需要用词一致且写入本身包含决定或规则。
  *
  * 宁可漏销账（下一次新信号还会提醒），也不让无关小写入吞掉提醒；但不再要求逐字复述。
  */
@@ -367,46 +412,55 @@ export function matchWrittenSignal(
   if (signal.length === 0 || written.length === 0) {
     return { score: 0, matched: 0, required: 1, contains: false }
   }
-  const normalizedSignal = normalizeText(signal)
-  const normalizedWritten = normalizeText(written)
-  const contains = normalizedSignal.length >= 2 && normalizedWritten.includes(normalizedSignal)
-  if (contains) {
+  const normalizedSignal = comparable(signal)
+  const normalizedWritten = comparable(written)
+  if (containsSignal(normalizedSignal, normalizedWritten)) {
     return { score: 1, matched: 1, required: 1, contains: true, via: 'contains' }
   }
+  const miss = { score: 0, matched: 0, required: 1, contains: false }
   const writtenTokens = new Set(tokenize(written, 2048))
-  const anchors = [...anchorTokens(signal), ...(originText === undefined ? [] : anchorTokens(originText))]
-  if (anchors.some(anchor => normalizedWritten.includes(anchor))) {
-    return { score: 1, matched: 1, required: 1, contains: false, via: 'anchor' }
+  const anchors = anchorTokens(signal)
+  if (anchors.some(anchor => !containsSignal(anchor, normalizedWritten))) return miss
+  const concrete = normalizedSignal.match(/[a-z0-9]+/gu) ?? []
+  const missing = concrete.filter(token => !writtenTokens.has(token))
+  if (NEGATIVE_RESULT.test(signal) && !NEGATIVE_RESULT.test(written)) return miss
+  if (/^(?:以后|今后|不要再|禁止)/u.test(signal)
+    && (!RULE.test(written) || PROHIBITION.test(signal) !== PROHIBITION.test(written))) return miss
+  const conclusion = WRITE_CONCLUSION.test(written)
+  // 规则和具体示例有时分两句给出：要求原话的精确版本、示例细节和本句主题同时被覆盖。
+  if (originText && RULE.test(written) && VERSION_CONTEXT.test(signal) && VERSION_CONTEXT.test(written)
+    && missing.every(token => /^(?:patch|minor|major)$/u.test(token))) {
+    const version = SEMVER.exec(originText)?.[0]
+    const details = topicTokens(originText).filter(token => !/\d/u.test(token) && writtenTokens.has(token))
+    if (version && containsSignal(normalizeText(version), normalizedWritten) && details.length >= 2) {
+      return { score: 1, matched: 1, required: 1, contains: false, via: 'anchor' }
+    }
   }
-  const signalTokens = topicTokens(signal)
-  if (signalTokens.length === 0) {
-    return { score: 0, matched: 0, required: 1, contains: false }
-  }
+  if (missing.length > 0) return miss
+  // 同一个版本的主/次/补丁号、路径各段等不可再次充当多个独立的主题证据。
+  const anchorParts = new Set(anchors.filter(anchor => /[.\\/_-]/u.test(anchor)).flatMap(anchor => tokenize(anchor)))
+  const signalTokens = topicTokens(signal.replace(/(?:已完成|已确认|已修复|已解决)/gu, ' '))
+    .filter(token => !anchorParts.has(token))
+  if (signalTokens.length === 0) return miss
   const matchedSignal = signalTokens.reduce((count, token) => count + (writtenTokens.has(token) ? 1 : 0), 0)
   const signalCoverage = matchedSignal / signalTokens.length
-  const conclusion = WRITE_CONCLUSION.test(written)
-  const concreteShared = signalTokens.some(token => latinConcrete(token) && writtenTokens.has(token))
-  const originTokens = originText === undefined ? [] : topicTokens(originText)
-  const matchedOrigin = originTokens.reduce((count, token) => count + (writtenTokens.has(token) ? 1 : 0), 0)
-  const originCoverage = originTokens.length === 0 ? 0 : matchedOrigin / originTokens.length
-  const required = signalTokens.length <= 4
-    ? Math.min(2, signalTokens.length)
-    : Math.max(3, Math.ceil(signalTokens.length * 0.3))
-  // 短句覆盖达到原门槛：和旧行为一致。
-  if (matchedSignal >= required && signalCoverage >= (required <= 2 ? 0.5 : 0.3)) {
+  const required = signalTokens.length <= 4 ? 2 : Math.max(3, Math.ceil(signalTokens.length * 0.3))
+  if (matchedSignal >= required) {
     return { score: signalCoverage, matched: matchedSignal, required, contains: false, via: 'coverage' }
   }
-  // 同一件事的另一个角度：写入是结论/证据，且整段用户消息的主题被覆盖。
-  // 长用户消息要求至少 3 个共同主题词，避免只共享两个泛词就销账。
-  const minOriginTokens = originTokens.length > 8 ? 3 : 2
-  if (conclusion && originCoverage >= 0.3 && matchedOrigin >= minOriginTokens) {
-    return { score: originCoverage, matched: matchedOrigin, required: minOriginTokens, contains: false, via: 'topic' }
+  // 只有本句也命中多个主题时，才允许完整消息补足覆盖。
+  if (conclusion && originText && matchedSignal >= 2) {
+    const originTokens = topicTokens(originText)
+    const matchedOrigin = originTokens.filter(token => writtenTokens.has(token)).length
+    if (matchedOrigin >= 3 && matchedOrigin >= originTokens.length * 0.3) {
+      return { score: matchedOrigin / originTokens.length, matched: matchedOrigin, required: 3, contains: false, via: 'topic' }
+    }
   }
-  // 具体英文/数字词 + 结论：例如“以后用 pnpm”被写成“统一 pnpm，测试通过”。
-  if (conclusion && concreteShared) {
-    return { score: Math.max(signalCoverage, 0.5), matched: Math.max(matchedSignal, 1), required: 1, contains: false, via: 'topic' }
+  if (signalTokens.length <= 2 && matchedSignal === 1 && concrete.some(token => token.length >= 3)
+    && RULE.test(signal) && RULE.test(written)) {
+    return { score: signalCoverage, matched: matchedSignal, required: 1, contains: false, via: 'topic' }
   }
-  return { score: Math.max(signalCoverage, originCoverage), matched: matchedSignal, required, contains: false }
+  return { score: signalCoverage, matched: matchedSignal, required, contains: false }
 }
 
 /** 一次写入是否足以销掉该信号：直接包含，或达到短/长信号的覆盖门槛。 */

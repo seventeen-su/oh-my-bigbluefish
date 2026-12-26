@@ -4,6 +4,7 @@ import {
   hasRecallIntent,
   hasStrongSignal,
   isRecallTriggerEvent,
+  prefetchAnchorsMatch,
   recallContentFingerprint,
   scenarioForT1,
   shouldRecallOnPreStep,
@@ -51,6 +52,10 @@ describe('T1 跨 step 内容指纹', () => {
 describe('T1 回忆意图', () => {
   it.each([
     ['上次那个报错怎么修的', true],
+    ['1.根据现有数据和记忆继续优化自动召回和记忆提醒的逻辑和准确性', true],
+    ['结合已有记忆核对默认工作区的归属', true],
+    ['参考记忆模块的样式', false],
+    ['根据现有数据继续优化', false],
     ['继续之前的状态机改造', true],
     ['现在进度到哪了', true],
     ['重启后服务正常吗，之前失败过', true],
@@ -213,6 +218,24 @@ describe('T1 工具结果闸门', () => {
 })
 
 describe('T1 聚焦查询计划', () => {
+  it('成功结果须与预取参数的锚点集合一致，同路径但版本变化不得复用', () => {
+    const args = JSON.stringify({ command: 'cat ./docs/spec.md v2.3.4' })
+    expect(prefetchAnchorsMatch(args, '已处理 v2.3.4 ./docs/spec.md')).toBe(true)
+    expect(prefetchAnchorsMatch(args, '已处理 v2.3.40 ./docs/spec.md')).toBe(false)
+    expect(prefetchAnchorsMatch(args, '已处理 v2.3.4 ./docs/spec.md 012345abcdef')).toBe(false)
+    expect(prefetchAnchorsMatch('“回滚窗口”', '“部署清单”')).toBe(false)
+    expect(prefetchAnchorsMatch('ls', 'ok')).toBe(false)
+  })
+
+  it('上一步成功工具和当前事件、用户消息不串联，普通请求不会因旧锚点触发', () => {
+    const plan = buildT1QueryPlan({ userText: '列出目录', toolResult: 'mem_0123abcd ECONNRESET' })
+    expect(plan.query).toBe('列出目录')
+    expect(shouldRecallOnPreStep({ pending: false, text: plan.query })).toBe(false)
+    const event = buildT1QueryPlan({ eventText: 'EACCES', userText: 'ENOENT', toolResult: 'ECONNRESET' })
+    expect(event.query).toBe('EACCES')
+    expect(buildT1QueryPlan({ toolArguments: 'cat v2.3.4', toolResult: 'v2.3.5' }).query).toBe('v2.3.5')
+  })
+
   it('给定用户长句与错误工具结果当拆成聚焦 fulltext/vector', () => {
     const plan = buildT1QueryPlan({
       userText: '列出当前目录并解释为什么会这样',

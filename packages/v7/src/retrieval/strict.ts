@@ -1,4 +1,4 @@
-import { normalizeText, tokenize } from '../domain/text.js'
+import { memoryRequestTopic, normalizeText, tokenize } from '../domain/text.js'
 import type { StrictRecallConfig } from './config.js'
 import type { RecallQueryFocus } from './types.js'
 
@@ -56,6 +56,10 @@ export interface FacetExtraction {
 
 /** 候选的可匹配文本：title+snippet（原文）与可选 searchText（词袋）。 */
 export interface CandidateSearchText {
+  readonly id?: string
+  readonly taskId?: string
+  readonly kind?: string
+  readonly origin?: string
   readonly title?: string
   readonly snippet: string
   readonly searchText?: string
@@ -68,7 +72,7 @@ export interface FacetMatch {
   readonly via: 'text' | 'tokens'
 }
 
-export type AspectRejectReason = 'no-facets' | 'below-coverage' | 'no-anchor'
+export type AspectRejectReason = 'no-facets' | 'below-coverage' | 'no-anchor' | 'derived-structure'
 
 export interface AspectAssessment {
   readonly passed: boolean
@@ -83,12 +87,15 @@ export interface AspectAssessment {
 interface Searchable {
   /** 原文（title+snippet），NFKC + 小写 + 反斜杠归一成 `/`。 */
   readonly raw: string
+  /** 原投影保留首次出现次序，不能把不同位置的片段随意拼成路径。 */
+  readonly projection: string
   /** 原文 token + searchText 词袋；用于不依赖语序的完整 token 命中。 */
   readonly tokens: ReadonlySet<string>
 }
 
 const CJK_RUN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2,40}/gu
-const LATIN_WORD = /[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu
+const LATIN_WORD = /[\p{Script=Latin}\p{N}][\p{Script=Latin}\p{N}_.-]*/gu
+const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
 /** 显式引号（反引号/中文引号/单引号）：用户明确指向的一段文本。 */
 const QUOTED_EXPLICIT = /`([^`]{2,80})`|“([^”]{2,80})”|'([^']{2,80})'/gu
 /** 双引号：也可能是 JSON 语法（工具参数），单独判定后再决定是否算用户引用。 */
@@ -96,7 +103,7 @@ const QUOTED_DOUBLE = /"([^"]{2,80})"/gu
 /** 版本号：`1.2.3` / `v1.2.3-rc.1` 是精确事实。 */
 const VERSION_TOKEN = /\bv?\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?\b/gi
 const COMMIT_TOKEN = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi
-const ENTITY_ID = /\b(?:mem|st|sv|ch|lnk|trc|art|evd)_[0-9a-z]{6,}\b/gi
+const ENTITY_ID = /\b(?:mem|st|sv|ch|lnk|trc|art|evd)_[0-9a-z]{6,}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\b/gi
 const TIMELINE_ID = /\b(?:tree-[a-z0-9]{8,}|task-\d+|run-[a-z0-9]{8,})\b/gi
 /**
  * 双引号只有「不像 JSON 语法」时才算用户引用：`"key":` / `:"value"` / `,"value"` /
@@ -148,6 +155,9 @@ const STOPWORDS = new Set([
   '完成', '开始', '结束', '位置', '方法', '方式', '流程', '结果', '原因', '目标', '计划', '阶段',
   '要求', '建议', '决定', '部分', '目前', '当前', '出现', '发生', '导致', '进行', '使用', '支持',
   '所有', '每个', '有些', '很多', '比较', '非常', '真的', '大概', '可能', '并且', '或者', '如果',
+  '另外', '同时', '还有', '原来', '上一次', '记得', '关于',
+  '整个', '整体', '全部', '全面', '优化', '改进', '改造', '调整', '检查', '确认', '分析', '进度',
+  '工具', '用户', '之前说', '具体', '有没有', '怎么样', '怎么做', '怎么修', '怎么改', '状态码', '响应码',
   // 英文：请求/泛化词
   'the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'about', 'there', 'here', 'when',
   'what', 'which', 'where', 'while', 'would', 'could', 'should', 'please', 'help', 'need',
@@ -163,7 +173,7 @@ const STOPWORDS = new Set([
   // 工具名/命令名：工具调用每天大量出现，不是内容切面。
   'bash', 'cat', 'ls', 'rg', 'grep', 'git', 'pnpm', 'npm', 'node', 'curl', 'sed', 'echo',
   'find', 'glob', 'read', 'write', 'patch', 'docker', 'sql', 'psql', 'command', 'cmd',
-  'shell', 'script', 'scripts', 'run', 'build', 'install', 'args', 'stdout', 'stderr',
+  'shell', 'script', 'scripts', 'run', 'build', 'install', 'args', 'stdout', 'stderr', 'http', 'https',
 ])
 
 const CJK_STOPWORDS = [...STOPWORDS].filter(word => /[\u3400-\u4dbf\u4e00-\u9fff]/u.test(word))
@@ -287,11 +297,18 @@ function isStopword(text: string): boolean {
   return STOPWORDS.has(normalizeText(text))
 }
 
-/**
- * 切面提取。顺序：锚点（error → tool → intent → context）优先，内容切面按
- * intent → error → tool → context 取（用户意图最能代表「这一步要什么」）。
- * 总数有界（`maxFacets`），锚点最多 `maxAnchors` 个；不足时用内容补齐。
- */
+/** 同一步只认一个主来源。工具成功输出不能在下一步替用户作答，参数不能盖过实际错误。 */
+export function strictSource(input: Pick<FacetExtractionInput, 'query' | 'focus'>): { text: string; source: FacetSource } {
+  for (const source of ['error', 'intent', 'context'] as const) {
+    const text = input.focus?.[source]?.trim()
+    if (text) return { text: source === 'intent' ? memoryRequestTopic(text) ?? text : text, source }
+  }
+  // 仅 tool 时兼容旧宿主：结果中的精确信号只出现在 query，裸参数词不能贡献内容切面。
+  const tool = input.focus?.tool?.trim()
+  return tool ? { text: input.query.trim() || tool, source: 'tool' } : { text: input.query.trim(), source: 'query' }
+}
+
+/** 切面总数有界（maxFacets），锚点最多 maxAnchors 个；不足时用内容补齐。 */
 export function extractRecallFacets(input: FacetExtractionInput): FacetExtraction {
   const { config } = input
   const identities = uniqueStrings([input.projectKey ?? '', input.projectRoot ?? ''])
@@ -304,41 +321,23 @@ export function extractRecallFacets(input: FacetExtractionInput): FacetExtractio
   ).filter(value => value.length > 0).map(value => new RegExp(
     `(^|[^A-Za-z0-9_.-])${escapeRegExp(value)}(?=$|[^A-Za-z0-9_.-])`, 'giu',
   ))
-  const parts: { text: string; source: FacetSource }[] = []
-  const push = (text: string | undefined, source: FacetSource): void => {
-    if (text === undefined || text.trim().length === 0) return
-    let stripped = slash(text.trim())
-    for (const root of roots) stripped = stripped.replace(root, '$1 ')
-    if (stripped.trim().length > 0) parts.push({ text: stripped.trim(), source })
-  }
-  if (input.focus !== undefined) {
-    push(input.focus.error, 'error')
-    push(input.focus.tool, 'tool')
-    push(input.focus.intent, 'intent')
-    push(input.focus.context, 'context')
-  }
-  // `query` 是 T1 宿主装配的**聚焦兼容文本**（fulltext 精确信号 + 一句语义），不是
-  // 最近 N 轮 blob；工具成功时结果里的锚点（错误码/commit/ID）只出现在这里，
-  // 不并进来会让「结果里有精确锚点」的召回永远无切面可用。
-  const trimmedQuery = input.query.trim()
-  if (parts.length === 0) {
-    push(trimmedQuery, 'query')
-  } else if (trimmedQuery.length > 0 && !parts.some(part => part.text === trimmedQuery)) {
-    push(trimmedQuery, 'query')
-  }
+  const part = strictSource(input)
+  let text = slash(part.text)
+  for (const root of roots) text = text.replace(root, '$1 ')
 
   const anchors: RecallFacet[] = []
   const contents: RecallFacet[] = []
   const dropped: string[] = []
   const seen = new Set<string>()
 
-  const acceptAnchor = (raw: string, kind: FacetKind, source: FacetSource): void => {
-    const text = raw.trim()
+  const acceptAnchor = (raw: string, kind: FacetKind): void => {
+    const text = kind === 'quoted' ? stripProjectNames(raw, aliases).trim() : raw.trim()
     if (text.length < 2) return
     const key = normalizeText(text)
-    if (seen.has(key) || projectTokens.includes(key)) return
+    if (seen.has(key) || projectTokens.includes(key) || isStopword(key)) return
+    if (kind === 'quoted' && (!/[\p{L}\p{N}]/u.test(text) || genericCoverage(text) >= GENERIC_COVERAGE_LIMIT)) return
     seen.add(key)
-    anchors.push({ text, kind, source, anchor: true })
+    anchors.push({ text, kind, source: part.source, anchor: true })
   }
   const acceptContent = (raw: string, source: FacetSource): void => {
     const stripped = stripProjectNames(raw, aliases)
@@ -363,31 +362,18 @@ export function extractRecallFacets(input: FacetExtractionInput): FacetExtractio
     contents.push({ text, kind: 'content', source, anchor: false })
   }
 
-  for (const part of parts) {
-    const text = part.text
-    const paths = [...text.matchAll(ABSOLUTE_PATH), ...text.matchAll(RELATIVE_PATH)]
-      .map(match => match[0])
-      .filter(path => path.length >= 3)
-    for (const path of uniqueStrings(paths)) acceptAnchor(path, 'path', part.source)
-    for (const code of uniqueStrings([...text.matchAll(ERRNO_CODE)].map(match => match[0]))) {
-      // 单独出现的 HTTP 状态码太容易误判，必须有状态/响应码上下文（与 t1.ts 同口径）。
-      if (/^[45]\d{2}$/u.test(code) && !/(?:HTTP|status|响应码|状态码|code)[^\n]{0,12}\d{3}/iu.test(text)) continue
-      acceptAnchor(code, 'error-code', part.source)
-    }
-    for (const version of uniqueStrings([...text.matchAll(VERSION_TOKEN)].map(match => match[0]))) {
-      acceptAnchor(version, 'version', part.source)
-    }
-    for (const commit of uniqueStrings([...text.matchAll(COMMIT_TOKEN)].map(match => match[0]))) {
-      acceptAnchor(commit, 'commit', part.source)
-    }
-    for (const id of uniqueStrings([
-      ...[...text.matchAll(ENTITY_ID)].map(match => match[0]),
-      ...[...text.matchAll(TIMELINE_ID)].map(match => match[0]),
-    ])) {
-      acceptAnchor(id, 'id', part.source)
-    }
-    for (const value of uniqueStrings(explicitQuotes(text))) acceptAnchor(value, 'quoted', part.source)
+  for (const path of [...text.matchAll(ABSOLUTE_PATH), ...text.matchAll(RELATIVE_PATH)]) {
+    acceptAnchor(path[0].replace(/^\.\//u, ''), 'path')
   }
+  for (const [code] of text.matchAll(ERRNO_CODE)) {
+    // 状态码须与自己的 HTTP 上下文匹配，不能让同一行另一个状态码代为作证。
+    if (/^[45]\d{2}$/u.test(code) && !httpCodeHit(text, code)) continue
+    acceptAnchor(code, 'error-code')
+  }
+  for (const [version] of text.matchAll(VERSION_TOKEN)) acceptAnchor(version, 'version')
+  for (const [commit] of text.matchAll(COMMIT_TOKEN)) acceptAnchor(commit, 'commit')
+  for (const [id] of [...text.matchAll(ENTITY_ID), ...text.matchAll(TIMELINE_ID)]) acceptAnchor(id, 'id')
+  for (const value of explicitQuotes(text)) acceptAnchor(value, 'quoted')
 
   // 锚点去重：`packages/v7/src/x.ts` 与正则从中间截出的 `/v7/src/x.ts` 只保留更长的
   // 那一个（短的是同一段路径的后缀，重复计切面会把手里的名额浪费掉）。
@@ -397,10 +383,10 @@ export function extractRecallFacets(input: FacetExtractionInput): FacetExtractio
     const covered = anchors.some(other => other !== anchor && slash(normalizeText(other.text)).includes(text))
     if (!covered) distinctAnchors.push(anchor)
   }
-  // 锚点只保留有界数量；顺序保持 error → tool → intent → context。
+  // 超预算锚点及其组成词也不能冒充独立的内容切面。
   const keptAnchors = distinctAnchors.slice(0, Math.min(config.maxAnchors, config.maxFacets))
-  const anchorTexts = keptAnchors.map(anchor => slash(normalizeText(anchor.text)))
-  const anchorTerms = new Set(keptAnchors.flatMap(anchor => tokenize(anchor.text)))
+  const anchorTexts = distinctAnchors.map(anchor => slash(normalizeText(anchor.text)))
+  const anchorTerms = new Set(distinctAnchors.flatMap(anchor => tokenize(anchor.text)))
   const coveredByAnchor = (value: string): boolean => {
     const text = normalizeText(value)
     if (anchorTerms.has(text)) return true
@@ -411,22 +397,23 @@ export function extractRecallFacets(input: FacetExtractionInput): FacetExtractio
   // 工具参数（focus.tool）只贡献锚点：参数里的裸词多是文件名/flag，说明「在操作什么」
   // 而不是「要召回什么」；把它们算成内容切面会把工具调用变成噪声。错误文本（error）
   // 与用户意图（intent/context）仍然是内容切面的主要来源。
-  for (const part of parts) {
-    if (part.source === 'tool') continue
-    const text = part.text
-    for (const match of text.matchAll(CJK_RUN)) {
-      if (coveredByAnchor(match[0])) continue
-      // 整段都是泛词（「项目其它工作怎么样了」「别的部分」）不构成内容切面。
-      if (match[0].length >= 4 && genericCoverage(match[0]) >= GENERIC_COVERAGE_LIMIT) {
-        dropped.push(match[0])
-        continue
+  if (part.source !== 'tool') {
+    for (const [phrase] of stripProjectNames(text, aliases).matchAll(CJK_RUN)) {
+      if (coveredByAnchor(phrase)) continue
+      // 长中文问句中的独立词比一个笼统的半句子串更有区分力；不拿重叠 bigram 凑切面数。
+      const words = phrase.length < 7 ? [] : [...segmenter.segment(phrase)]
+        .map(item => item.segment)
+        .filter(word => word.length >= config.minCjkLength && !isStopword(word) && !coveredByAnchor(word))
+      if (words.length >= config.minContentFacets) {
+        for (const word of words) acceptContent(word, part.source)
+      } else if (phrase.length >= 4 && genericCoverage(phrase) >= GENERIC_COVERAGE_LIMIT) {
+        dropped.push(phrase)
+      } else {
+        acceptContent(phrase, part.source)
       }
-      acceptContent(match[0], part.source)
     }
     for (const match of text.matchAll(LATIN_WORD)) {
       const word = match[0]
-      // `\p{L}` 也覆盖 CJK：CJK 片段已由 CJK_RUN 提取，混排词不重复计为拉丁内容切面。
-      if (isCjkText(word)) continue
       const numeric = /^\d+$/u.test(word)
       if (numeric) continue
       if (word.length < config.minLatinLength && !(word.length === 2 && /\d/u.test(word))) {
@@ -472,7 +459,7 @@ function buildSearchable(candidate: CandidateSearchText): Searchable {
       if (token.length > 0) tokens.add(normalizeText(token))
     }
   }
-  return { raw, tokens }
+  return { raw, tokens, projection: extra ? ` ${normalizeText(extra)} ` : '' }
 }
 
 /** CJK bigram 集合（只保留 2 个 CJK 字的 token）。 */
@@ -552,15 +539,31 @@ function matchContent(facet: RecallFacet, searchable: Searchable, config: Strict
   return undefined
 }
 
-/** 锚点：整段原文命中，或切面的全部 token 都能在词袋里找到（路径要求 ≥2 段）。 */
+function httpCodeHit(text: string, code: string): boolean {
+  return new RegExp(`(?:\\bHTTP|\\bstatus|响应码|状态码|\\bcode)[^\\n]{0,12}\\b${code}\\b`, 'iu').test(text)
+}
+
+/** 版本、ID、引号引用必须整段命中，不能从全文词袋中拼装。CJK 与 ASCII 的交界是词界。 */
 function matchAnchor(facet: RecallFacet, searchable: Searchable): FacetMatch | undefined {
   const text = slash(normalizeText(facet.text))
   if (text.length < 2) return undefined
-  if (searchable.raw.includes(text)) return { facet, score: 1, via: 'text' }
-  const terms = [...new Set(tokenize(text))]
-  if (terms.length === 0) return undefined
-  if (facet.kind === 'path' && terms.length < 2) return undefined
-  if (terms.every(term => searchable.tokens.has(term))) return { facet, score: 1, via: 'tokens' }
+  const { raw, projection } = searchable
+  if (facet.kind === 'error-code' && /^\d{3}$/u.test(text)) {
+    return httpCodeHit(raw, text) ? { facet, score: 1, via: 'text' } : undefined
+  }
+  if (raw.includes(text)) {
+    const start = /^\w/u.test(text) ? '(?:^|[^a-z0-9_])' : ''
+    const end = /\w$/u.test(text) ? '(?![a-z0-9_]|[.+-][a-z0-9_])' : ''
+    return new RegExp(`${start}${escapeRegExp(text)}${end}`, 'u').test(raw)
+      ? { facet, score: 1, via: 'text' } : undefined
+  }
+  // 摘要以外仍支持单 token 错误码和按原序连续出现的路径；多段 ID/版本拆开会失去语义。
+  if ((facet.kind === 'error-code' || facet.kind === 'commit') && /^[a-z0-9]+$/u.test(text)
+    && projection.includes(` ${text} `)) return { facet, score: 1, via: 'tokens' }
+  if (facet.kind === 'path') {
+    const terms = tokenize(text)
+    if (terms.length >= 2 && projection.includes(` ${terms.join(' ')} `)) return { facet, score: 1, via: 'tokens' }
+  }
   return undefined
 }
 
@@ -578,7 +581,7 @@ function matchFacet(
  * 对单个候选做切面覆盖判定。
  *
  * `required` 由计划给出（编译时算好，重放不受当前配置影响）：通过条件是
- * `命中数 >= required` **且**（≥1 个锚点命中 **或** ≥2 个内容切面命中）。
+ * `命中数 >= required`，点名锚点时须命中锚点；否则至少 3 个独立内容切面。
  * 切面为空时任何候选都不通过（`no-facets`），因为「只有项目名」没有任何证据。
  */
 export function assessAspects(
@@ -586,15 +589,37 @@ export function assessAspects(
   candidate: CandidateSearchText,
   config: StrictRecallConfig,
   required: number,
+  alternatives: readonly { readonly facets: readonly RecallFacet[]; readonly required: number }[] = [],
 ): AspectAssessment {
   if (facets.length === 0) {
     return { passed: false, required: 0, matched: [], missing: [], anchors: 0, contents: 0, reason: 'no-facets' }
   }
   const searchable = buildSearchable(candidate)
+  let best = assessGroup(facets, candidate, searchable, config, required)
+  for (const group of alternatives) {
+    if (best.passed) break
+    const result = assessGroup(group.facets, candidate, searchable, config, group.required)
+    if (result.passed || result.matched.length > best.matched.length) best = result
+  }
+  return best
+}
+
+function assessGroup(
+  facets: readonly RecallFacet[], candidate: CandidateSearchText, searchable: Searchable,
+  config: StrictRecallConfig, required: number,
+): AspectAssessment {
   const matched: FacetMatch[] = []
   const missing: RecallFacet[] = []
+  const namesCandidate = (facet: RecallFacet): boolean => facet.kind === 'id'
+    && (facet.text === candidate.id || facet.text === candidate.taskId)
+  // 自动分组只是成员标题拼接，后台任务镜像也不是处理结论；显式点名本实体/任务 ID 除外。
+  const derived = (candidate.origin === 'job' || candidate.origin?.startsWith('job:'))
+    && (candidate.kind === 'chain' || (candidate.kind === 'state' && candidate.taskId !== undefined))
+  if (derived && !facets.some(namesCandidate)) {
+    return { passed: false, required, matched: [], missing: facets, anchors: 0, contents: 0, reason: 'derived-structure' }
+  }
   for (const facet of facets) {
-    const found = matchFacet(facet, searchable, config)
+    const found = namesCandidate(facet) ? { facet, score: 1, via: 'text' as const } : matchFacet(facet, searchable, config)
     if (found === undefined) missing.push(facet)
     else matched.push(found)
   }
@@ -604,7 +629,8 @@ export function assessAspects(
   if (matched.length < threshold) {
     return { passed: false, required: threshold, matched, missing, anchors, contents, reason: 'below-coverage' }
   }
-  if (anchors < 1 && contents < config.minContentFacets) {
+  const requested = facets.filter(facet => facet.anchor)
+  if (anchors === 0 && (requested.length > 0 || contents < config.minContentFacets)) {
     return { passed: false, required: threshold, matched, missing, anchors, contents, reason: 'no-anchor' }
   }
   return { passed: true, required: threshold, matched, missing, anchors, contents }

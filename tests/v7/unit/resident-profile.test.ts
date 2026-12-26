@@ -85,6 +85,15 @@ const otherProjectPreference = memory({
 })
 
 describe('T0 画像链与跨项目偏好', () => {
+  it('首选偏好超长时用下一条补位，不虚记首项的曝光', async () => {
+    const huge = { ...globalPreference, title: '一项非常长的偏好'.repeat(200) }
+    const built = await buildResident(emptyEngine(), CONTEXT, 400, undefined, undefined, undefined, undefined, {
+      preferenceLimit: 1, residentPreferences: async limit => [huge, projectPreference].slice(0, limit),
+    })
+    expect(built.preferenceHits.map(hit => hit.id)).toEqual([projectPreference.id])
+    expect(built.receipt.entities?.some(item => item.entityId === huge.id)).toBe(false)
+  })
+
   it('按用户/工作区 binding 注入画像链索引，不注入成员正文', async () => {
     const profiles: ResidentProfileSnapshot = {
       user: outline({
@@ -126,6 +135,25 @@ describe('T0 画像链与跨项目偏好', () => {
       'ch_profile_workspace',
       'st_profile_state',
     ])
+  })
+
+  it('真实噪声回放：标题和成员不重复，误打偏好标签的发布事件让位给规则，保留置顶', async () => {
+    const report = { ...projectPreference, title: 'Sample 1.2.3 已完成：画像与授权', id: 'mem_report' }
+    const pinned = { ...report, id: 'mem_kept', pinned: true }
+    const rule = { ...projectPreference, title: '偏好：从 1.2.3 开始使用隔离构建' }
+    const built = await buildResident(emptyEngine(), CONTEXT, 700, undefined, undefined, undefined, undefined, {
+      preferenceLimit: 2,
+      residentProfiles: async () => ({ user: outline({ id: 'ch_self', title: '用户画像：开发', owner: 'user', key: 'default',
+        members: [{ id: globalPreference.id, title: globalPreference.title, kind: 'memory', updatedAt: NOW }],
+      }) }),
+      residentPreferences: async limit => [report, globalPreference, rule, pinned].slice(0, limit),
+    })
+    expect(built.text).not.toContain('用户画像：用户画像')
+    expect(built.text).not.toContain('偏好：偏好：')
+    expect(built.text.split(globalPreference.id)).toHaveLength(2)
+    expect(built.text).not.toContain(report.id)
+    expect(built.preferenceHits.map(hit => hit.id)).toEqual([rule.id, pinned.id])
+    expect(built.receipt.entities?.filter(item => item.entityId === globalPreference.id)).toHaveLength(1)
   })
 
   it('超长画像成员不挤掉其余成员，回执只保留展示出来的索引', async () => {

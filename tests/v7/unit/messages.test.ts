@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { lastUserText, visibleText } from '../../../plugin/v7/messages.js'
+import { lastToolText, lastUserText, memoryWriteReceipt, visibleText } from '../../../plugin/v7/messages.js'
 
 describe('消息可见正文提取', () => {
   it('assistant content 只取 text/output_text，不把 reasoning 当可见正文', () => {
@@ -16,6 +16,24 @@ describe('消息可见正文提取', () => {
       { type: 'mystery', text: '未知块' },
       { type: 'text', text: '正常' },
     ])).toBe('正常')
+  })
+
+  it('没有来源时仍按角色区分用户与工具，OMB 回显不回退到旧错误', () => {
+    const messages = [{ role: 'user', content: '开始' }, { role: 'tool', content: 'EACCES' },
+      { role: 'tool', name: 'omb_recall', content: 'ENOENT' }]
+    expect(lastUserText(messages)).toBe('开始')
+    expect(lastToolText(messages)).toBeUndefined()
+    expect(lastToolText([{ role: 'tool', content: '命中 3 条（trace trc_2）' }])).toBeUndefined()
+    expect(lastToolText([{ role: 'tool', content: [{ type: 'reasoning', text: 'ENOENT' }] }])).toBeUndefined()
+  })
+
+  it('实际写入的链才进入冷却，建议、标签、动态代码和成员引用都不销账', () => {
+    const id = 'ch_0123abcd-4567-4123-8123-123456abcdef'
+    const ref = 'mem_0123abcd-4567-4123-8123-123456abcdef'
+    const content = `已写入 chain ${id}（revision 1，嵌入 queued）\n相似记忆：根因是缓存错误(${ref})`
+    const args = { title: '构建记录', group: [ref], attrs: { tags: ['测试'], eval: { $dynamic: { source: '失败' } }, body: '完成' } }
+    expect(memoryWriteReceipt({ content }, args)).toEqual({ id, text: '构建记录\n完成' })
+    expect(memoryWriteReceipt({ content: `写入失败\n${content}` }, args)).toBeUndefined()
   })
 
   it('兼容旧宿主的裸 text 块与字符串', () => {

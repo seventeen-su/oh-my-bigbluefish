@@ -3,6 +3,7 @@ import type { FusionCandidate } from './fuse.js'
 import { sortChannels } from './fuse.js'
 import type { GateOutcome, GateRejection } from './gate.js'
 import type { PriorResult } from './rerank.js'
+import type { AspectRejectReason } from './strict.js'
 import type { ChannelReport, EmptyReason, EmptyReasonCode } from './types.js'
 
 /**
@@ -106,7 +107,7 @@ export interface AspectRejectionDetail {
   readonly hit: readonly string[]
   readonly missing: readonly string[]
   readonly required: number
-  readonly reason: 'no-facets' | 'below-coverage' | 'no-anchor'
+  readonly reason: AspectRejectReason
 }
 
 /** whyNot 行里最多展开几个切面标签，避免一条证据变成整段报告。 */

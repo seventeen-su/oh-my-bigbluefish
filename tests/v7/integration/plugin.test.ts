@@ -1124,6 +1124,15 @@ describe('v7 plugin entry', () => {
       async () => ({ kind: 'accept' }),
     ) as { additionalContexts?: unknown[] } | undefined
     expect(decision?.additionalContexts).toBeUndefined()
+    const toolOnly = await preStep?.({ ...exec, turn: 1, step: 2,
+      messages: [{ source: { kind: 'tool' }, role: 'tool', content: 'docs/no-extra-call.md' }],
+    }, async () => ({ kind: 'enter', messages: [] }))
+    expect(t1Messages(toolOnly)).toHaveLength(0)
+    const check = new PostgresStore(TEST_DATABASE_URL)
+    try {
+      const events = await check.db.query(`select query from omb.recall_event where session_id = $1 and query like '%no-extra-call%'`, ['plain-tool-session'])
+      expect(events.rows).toEqual([])
+    } finally { await check.close() }
     dispose()
   })
 
@@ -2361,6 +2370,27 @@ describe('v7 plugin entry', () => {
     dispose()
   })
 
+  it('同一偏好已由 T0 展示时，首步和缓存步的 T1 都不重复投递', async () => {
+    const host = fakeHost()
+    const dispose = apply(host.ctx, { databaseUrl: TEST_DATABASE_URL, autoMigrate: true, jobs: false, residentBudget: 600 })
+    const session = { id: 'cross-tier', header: { cwd: PROJECT } }
+    const title = 'ENOENT docs/dedup.md 处理约定'
+    try {
+      const write = await host.tools.get('omb_remember')?.execute({
+        kind: 'memory', category: 'fact', scope: 'global', attrs: { title, tags: ['偏好'] },
+      }, { agent: { session: { ...session, id: 'other-writer' } } })
+      expect(write?.ok).toBe(true)
+      for (const step of [1, 2]) {
+        const content = step === 1 ? '上次 ENOENT docs/dedup.md' : 'ENOENT docs/dedup.md 处理约定'
+        const entry = await host.listeners.get('agent/pre-step')?.({
+          agent: { session }, messages: [{ source: { kind: 'user' }, content }], turn: 1, step,
+        }, async () => ({ kind: 'enter', messages: [] }))
+        expect(host.provider?.({ agent: { session } })).toContain(title)
+        expect(t1Messages(entry)).toHaveLength(0)
+      }
+    } finally { await dispose() }
+  })
+
   it('记录会话 y 轮冷却、其他会话独立、压缩后同轮解冻', async () => {
     const host = fakeHost()
     const dispose = apply(host.ctx, {
@@ -2398,12 +2428,25 @@ describe('v7 plugin entry', () => {
       async () => ({ kind: 'accept' }),
     )
 
+    // 链回执带有候选、冲突与成员 ID；不可为这些只读引用登记冷却。
+    const chain = await host.tools.get('omb_remember')?.execute({ kind: 'chain', title: '同轮归档核对', group: [] }, { agent: { session: sessionA } })
+    const chainId = /ch_[0-9a-f-]{36}/u.exec(chain?.text ?? '')?.[0]
+    expect(chainId).toBeDefined()
+    const suggestion = await host.tools.get('omb_remember')?.execute({ kind: 'memory', category: 'fact', attrs: { title: '无关建议' } },
+      { agent: { session: { ...sessionA, id: 'suggested-session' } } })
+    const other = /mem_[0-9a-f-]{36}/u.exec(suggestion?.text ?? '')?.[0]
+    expect(other).toBeDefined()
+    await host.listeners.get('tools/post-execute')?.(
+      { name: 'omb_remember', callId: 'call-cooldown-chain', arguments: { group: [] }, agent: { session: sessionA } },
+      { isError: false, content: [{ type: 'text', text: `${chain?.text}\n相似记忆：无关建议(${other})` }] }, enter,
+    )
     const db = new PostgresStore(TEST_DATABASE_URL)
     const rows = await db.db.query<{ recorded_turn: number }>(
       'select recorded_turn from omb.recall_cooldown where session_id = $1 and entity_id = $2',
       [sessionA.id, entityId],
     )
     expect(rows.rows[0]?.recorded_turn).toBe(1)
+    expect(new Set(await db.cooldownEntityIds(sessionA.id, 1, 3))).toEqual(new Set([entityId, chainId]))
 
     // 记录会话 turn 2 仍在 y=3 窗口内：即使查询强命中，也不自动注入。
     const sameSession = await preStep?.(

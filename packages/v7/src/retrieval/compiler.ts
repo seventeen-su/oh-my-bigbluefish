@@ -8,6 +8,7 @@ import {
   FACET_SOURCES,
   extractRecallFacets,
   requiredFacetHits,
+  strictSource,
   type RecallFacet,
 } from './strict.js'
 import { isValidTimeZone, localDayStartDaysAgo } from './timezone.js'
@@ -203,6 +204,8 @@ export interface PlanStrict {
   readonly reason?: PlanStrictReason
   readonly facets: readonly RecallFacet[]
   readonly required: number
+  /** 并列意图独立满足门槛，不跨句凑数；旧计划缺省为单组。 */
+  readonly alternatives?: readonly { readonly facets: readonly RecallFacet[]; readonly required: number }[]
   readonly settings: StrictRecallConfig
   /** 被识别为项目名并从切面里剔除的 token（审计：项目名不是相关性证据）。 */
   readonly projectTokens: readonly string[]
@@ -451,7 +454,7 @@ interface RankedTerm extends WeightedTerm {
  * 加权词表：信号（路径/错误码/标识符）> 路径片段/短语 > 普通词 > CJK 单字。
  * 超过预算时按权重、词长、原顺序裁剪，保证同一查询永远得到同一份词表。
  */
-function compileTerms(query: string, signals: PlanQuerySignals, phrases: readonly string[], budget: number): WeightedTerm[] {
+function compileTerms(query: string, signals: PlanQuerySignals, phrases: readonly string[], budget: number, strict: PlanStrict): WeightedTerm[] {
   const tokens = tokenize(query)
   const signalTokens = new Set<string>()
   for (const value of [...signals.errorCodes, ...signals.identifiers]) {
@@ -475,7 +478,29 @@ function compileTerms(query: string, signals: PlanQuerySignals, phrases: readonl
   ranked.sort((left, right) => right.weight - left.weight
     || right.term.length - left.term.length
     || left.index - right.index)
-  return ranked.slice(0, Math.max(1, budget)).map(item => ({ term: item.term, weight: item.weight, kind: item.kind }))
+  const ordered = ranked.map(({ term, weight, kind }) => ({ term, weight, kind }))
+  if (!strict.enabled || !strict.alternatives?.length) return ordered.slice(0, budget)
+
+  // 多意图预留一半原预算轮流取具体切面词，剩余位置沿用原排序。后段可能已被全文
+  // tokenize 上限截断，直接从计划切面切词；不为并列问题追加查询、扩大 48 词预算。
+  const groups = [strict, ...strict.alternatives].map(group =>
+    group.facets.flatMap(facet => tokenize(facet.text)).filter(term => !CJK_CHAR.test(term)))
+  const selected = new Map<string, WeightedTerm>()
+  const reserve = Math.min(budget, Math.max(groups.length, Math.floor(budget / 2)))
+  const byTerm = new Map(ordered.map(item => [item.term, item]))
+  const longest = Math.max(...groups.map(group => group.length))
+  for (let offset = 0; offset < longest && selected.size < reserve; offset += 1) {
+    for (const group of groups) {
+      const term = group[offset]
+      if (term !== undefined) selected.set(term, byTerm.get(term) ?? { term, kind: 'phrase', weight: 1.25 })
+      if (selected.size >= reserve) break
+    }
+  }
+  for (const item of ordered) {
+    if (selected.size >= budget) break
+    selected.set(item.term, item)
+  }
+  return [...selected.values()]
 }
 
 function compileFilters(request: RecallRequest): PlanFilters {
@@ -513,22 +538,40 @@ function compileStrict(
       dropped: [],
     }
   }
-  const extraction = extractRecallFacets({
-    ...(request.focus === undefined ? {} : { focus: request.focus }),
-    query: request.query,
-    ...(request.projectKey === undefined ? {} : { projectKey: request.projectKey }),
-    ...(request.projectRoot === undefined ? {} : { projectRoot: request.projectRoot }),
-    config: settings,
+  const { text, source } = strictSource(request)
+  // 只拆显式并列意图，不拆逗号、错误堆栈或工具输出，也不增加 provider 调用。
+  const parts = source === 'intent' || source === 'query'
+    ? text.split(/[；;。！？!?\n]+|[，,]\s*(?=另外|其次|同时|还有)/u).filter(part => part.trim())
+    : [text]
+  const groups = (parts.length > 0 ? parts : [text]).slice(0, 3).map(part => {
+    const extraction = extractRecallFacets({
+      ...(source === 'query' ? {} : { focus: { [source]: part } }),
+      query: part,
+      ...(request.projectKey === undefined ? {} : { projectKey: request.projectKey }),
+      ...(request.projectRoot === undefined ? {} : { projectRoot: request.projectRoot }),
+      config: settings,
+    })
+    // 短错误码可单独召回；明确同时给出对象时，只有同码不足以证明是同一故障。
+    const { facets } = extraction
+    const explicitTarget = source === 'intent' || source === 'query' || facets.every(facet => facet.anchor)
+    const required = facets.length === 2 && explicitTarget && facets.some(facet => facet.anchor)
+      ? 2 : requiredFacetHits(facets.length, settings)
+    return { ...extraction, required }
   })
+  const viable = groups.filter(group => group.facets.some(facet => facet.anchor)
+    || group.facets.length >= settings.minContentFacets)
+  const primary = viable[0] ?? groups[0]!
+  const alternatives = viable.slice(1).map(({ facets, required }) => ({ facets, required }))
   const enabled = channels === undefined
   return {
     enabled,
     ...(enabled ? {} : { reason: 'structural-channels' as const }),
-    facets: extraction.facets,
-    required: requiredFacetHits(extraction.facets.length, settings),
+    facets: primary.facets,
+    required: primary.required,
+    ...(alternatives.length === 0 ? {} : { alternatives }),
     settings,
-    projectTokens: extraction.projectTokens,
-    dropped: extraction.dropped,
+    projectTokens: primary.projectTokens,
+    dropped: groups.flatMap(group => group.dropped).slice(0, 24),
   }
 }
 
@@ -643,14 +686,21 @@ export function compileRetrievalPlan(request: RecallRequest, context: PlanCompil
   )
   const providerTimeoutMs = Math.max(1, Math.floor(context.providerTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS))
   const termBudget = Math.max(1, Math.floor(context.termBudget ?? DEFAULT_QUERY_TERM_BUDGET))
-  const queries = compileQueries(request)
-  const signals = compileSignals(request)
-  const phrases = extractPhrases(queries.fulltext)
   const channels = resolveChannels(request.channels)
+  // T1 的候选生成和最终门控使用同一主来源。query 原文另存审计，不允许二次拼回。
+  let focused = request
+  if (request.strict === true && channels === undefined) {
+    const { source, text } = strictSource(request)
+    const query = text.slice(0, FOCUS_PART_MAX)
+    focused = { ...request, query, focus: source === 'query' ? {} : { [source]: query } }
+  }
+  const queries = compileQueries(focused)
+  const signals = compileSignals(focused)
+  const phrases = extractPhrases(queries.fulltext)
   // 显式通道限定是“最小召回”语义：不跑图扩展，避免为 T0 状态再打一次 links/expand。
   const expand: ExpansionMode = channels === undefined ? (request.expand ?? 'both') : 'none'
   const timeZone = resolveTimeZone(request, context)
-  const strict = compileStrict(request, channels, context.config)
+  const strict = compileStrict(focused, channels, context.config)
 
   const body: PlanBody = {
     schema: PLAN_SCHEMA,
@@ -663,10 +713,10 @@ export function compileRetrievalPlan(request: RecallRequest, context: PlanCompil
     hops: request.hops === 1 ? 1 : 2,
     ...(channels === undefined ? {} : { channels }),
     filters: compileFilters(request),
-    time: compileTime(request, scenario, anchorMs, timeZone, semanticQueryOf(request, queries)),
+    time: compileTime(focused, scenario, anchorMs, timeZone, semanticQueryOf(focused, queries)),
     signals,
     phrases,
-    terms: compileTerms(queries.fulltext, signals, phrases, termBudget),
+    terms: compileTerms(queries.fulltext, signals, phrases, termBudget, strict),
     providers: compileProviders(context.config, expand, providerTimeoutMs, channels),
     limit: resolveLimit(request, context.config),
     budget: {
@@ -781,7 +831,20 @@ export function parseRetrievalPlan(value: unknown): RetrievalPlan {
   if (!Number.isFinite(strict.required) || Number(strict.required) < 0) {
     fail(invalid('RetrievalPlan.strict.required 必须是非负有限数字'))
   }
-  for (const facet of strict.facets) {
+  const allFacets: unknown[] = [...strict.facets]
+  if (strict.alternatives !== undefined) {
+    if (!Array.isArray(strict.alternatives) || strict.alternatives.length > 2) {
+      fail(invalid('RetrievalPlan.strict.alternatives 最多允许两组额外意图'))
+    }
+    for (const group of strict.alternatives) {
+      if (!isRecord(group) || !Array.isArray(group.facets) || !Number.isSafeInteger(group.required)
+        || Number(group.required) < 1 || Number(group.required) > group.facets.length) {
+        fail(invalid('RetrievalPlan.strict.alternatives 必须带切面与合法门槛'))
+      }
+      allFacets.push(...group.facets)
+    }
+  }
+  for (const facet of allFacets) {
     if (!isRecord(facet)) fail(invalid('RetrievalPlan.strict.facets 的元素必须是对象'))
     if (typeof facet.text !== 'string' || facet.text.length === 0) {
       fail(invalid('RetrievalPlan.strict.facets[].text 必须是非空字符串'))

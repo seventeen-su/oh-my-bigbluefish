@@ -489,6 +489,7 @@ export class RecallEngine {
     const aspectRejections: WhyNot[] = []
     const aspectEvidence = new Map<string, AspectAssessment>()
     let aspectBest: StrictExplanation['best']
+    let closestGroup: AspectAssessment | undefined
     let filteredOut = 0
     let timeFiltered = 0
     const timeWindow = plan.time.explicit === undefined ? undefined : boundsOf(plan.time.explicit)
@@ -554,16 +555,8 @@ export class RecallEngine {
         continue
       }
       if (strict !== undefined) {
-        const assessment = assessAspects(
-          strict.facets,
-          {
-            ...(summary.title === undefined ? {} : { title: summary.title }),
-            snippet: summary.snippet,
-            ...(summary.searchText === undefined ? {} : { searchText: summary.searchText }),
-          },
-          strict.settings,
-          strict.required,
-        )
+        if (deadline.remainingMs() <= 0) return deadlineEmpty('严格切面判定')
+        const assessment = assessAspects(strict.facets, summary, strict.settings, strict.required, strict.alternatives)
         if (!assessment.passed) {
           aspectRejections.push(explainAspectRejection({
             entityId: candidate.entityId,
@@ -574,6 +567,7 @@ export class RecallEngine {
           }))
           if (aspectBest === undefined || assessment.matched.length > aspectBest.hits) {
             aspectBest = { entityId: candidate.entityId, hits: assessment.matched.length }
+            closestGroup = assessment
           }
           continue
         }
@@ -585,15 +579,16 @@ export class RecallEngine {
     const strictExplanation: StrictExplanation | undefined = strict === undefined || aspectRejections.length === 0
       ? undefined
       : {
-          required: strict.required,
-          facetCount: strict.facets.length,
+          required: closestGroup?.required ?? strict.required,
+          facetCount: closestGroup === undefined ? strict.facets.length : closestGroup.matched.length + closestGroup.missing.length,
           rejected: aspectRejections,
           ...(aspectBest === undefined ? {} : { best: aspectBest }),
         }
     if (strict !== undefined && aspectRejections.length > 0) {
+      const rules = [strict, ...(strict.alternatives ?? [])].map(group => `${group.required}/${group.facets.length}`)
       warnings.push(
-        `严格自动召回按切面淘汰 ${aspectRejections.length} 条候选（需要 ${strict.required}/${strict.facets.length} 个切面，`
-        + `至少 1 个锚点或 ${strict.settings.minContentFacets} 个内容切面）：切面不足的不进入结果。`,
+        `严格自动召回按切面淘汰 ${aspectRejections.length} 条候选（同一意图需要 ${rules.join(' 或 ')} 个切面，`
+        + `指定锚点时须命中锚点，否则至少 ${strict.settings.minContentFacets} 个内容切面）。`,
       )
     }
 
@@ -681,12 +676,18 @@ export class RecallEngine {
       || (candidate.link !== undefined && seedWindow.has(candidate.link.seedId))).slice(0, plan.limit)
     if (manual !== undefined && selected.length === 0) return weakManual(scored.length)
 
+    // 未过严格门的链标题不能经“属链”旁路进入提示，也不为未通过的兄弟额外读库。
+    const displayChains = strict === undefined ? expansion.chains
+      : new Map([...expansion.chains].filter(([id]) => aspectEvidence.has(id)))
     const titles = new Map<string, string>()
     for (const summary of summaryMap.values()) {
+      if (strict !== undefined && !aspectEvidence.has(summary.id)) continue
       if (summary.title !== undefined) titles.set(summary.id, summary.title)
     }
     const siblingIds = new Set<string>()
-    for (const item of selected) collectSiblingIds(item.candidate.entityId, expansion.chains, siblingIds)
+    if (strict === undefined) {
+      for (const item of selected) collectSiblingIds(item.candidate.entityId, displayChains, siblingIds)
+    }
     const missingSiblingIds = [...siblingIds].filter(id => !summaryMap.has(id)).sort()
     if (missingSiblingIds.length > 0) {
       if (deadline.remainingMs() < MIN_POST_READ_MS) {
@@ -723,9 +724,9 @@ export class RecallEngine {
       const aspects = aspectEvidence.get(candidate.entityId)
       const why = explainHit({ candidate, prior: item.prior, score: item.score })
       if (aspects !== undefined && strict !== undefined) {
-        why.push(`aspect:${aspects.matched.length}/${strict.facets.length} required=${aspects.required}`)
+        why.push(`aspect:${aspects.matched.length}/${aspects.matched.length + aspects.missing.length} required=${aspects.required}`)
       }
-      const memberships = chainMembershipsOf(candidate.entityId, expansion.chains)
+      const memberships = chainMembershipsOf(candidate.entityId, displayChains)
       return {
         entityId: candidate.entityId,
         kind: item.summary.kind,
@@ -749,7 +750,7 @@ export class RecallEngine {
         why,
         channels,
         rawScores,
-        chainSiblings: chainSiblingTitles(candidate.entityId, expansion.chains, titles),
+        chainSiblings: chainSiblingTitles(candidate.entityId, displayChains, titles),
         ...(memberships.length === 0 ? {} : { chainMemberships: memberships }),
         ...(item.summary.sheets === undefined ? {} : { sheets: item.summary.sheets }),
         historyCount: item.summary.historyCount,

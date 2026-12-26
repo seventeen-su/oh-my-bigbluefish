@@ -22,7 +22,7 @@
  * - 召回结果还要过检索层的多切面严格门（retrieval/strict.ts），这里只决定「要不要查」。
  */
 import { createHash } from 'node:crypto'
-import { extractQuerySignals } from '../../packages/v7/src/domain/text.js'
+import { extractQuerySignals, memoryRequestTopic } from '../../packages/v7/src/domain/text.js'
 
 export interface StepPosition {
   readonly turn?: number
@@ -48,7 +48,8 @@ export function stepKeyOf(position: StepPosition): string | undefined {
 const RECALL_INTENT = /(?:上次|上回|上一次|此前(?:说|记录|约定|提到|的)|之前(?:说|记录|约定|提到|的)|以前(?:说|记录|做过|的)|原来(?:说|记录|是|的)|早先|先前|刚才|刚刚|还记得|记得(?:上次|之前|我们|那时)|忘了|继续(?:上次|之前|原来|那个)|接着(?:上次|之前|做|来)|回到(?:上次|之前)|恢复(?:上次|之前|原|到)|重试|报错|失败|异常|排查|怎么修|怎么改|定位(?:到|一下)?|根因|回归|回滚|进度|进展|做到哪|到哪了|last\s+time|previously|earlier|remember|continue\s+from|resume|pick\s+up\s+where)/i
 
 export function hasRecallIntent(text: string): boolean {
-  return text.trim().length > 0 && RECALL_INTENT.test(text)
+  const request = text.trim()
+  return request.length > 0 && (RECALL_INTENT.test(request) || !!memoryRequestTopic(request))
 }
 
 /** 命令词/框架词不算「代码样式标识符」，否则每个工具调用都会触发 T1。 */
@@ -463,6 +464,17 @@ function exactTokens(text: string): string[] {
   return uniqueTokens(tokens)
 }
 
+/** 成功工具复用预取前核对锚点集合。部分重叠不够：同一路径并不代表输出版本仍和参数相同。 */
+export function prefetchAnchorsMatch(argumentsText: string, resultText: string): boolean {
+  const anchors = (text: string): Set<string> => new Set([
+    ...exactTokens(text),
+    ...[...text.matchAll(QUOTED_ANCHOR)].map(match => match[1] ?? match[2] ?? ''),
+  ].map(value => value.replace(/\\/gu, '/').replace(/^\.\//u, '')))
+  const requested = anchors(argumentsText)
+  const returned = anchors(resultText)
+  return requested.size > 0 && requested.size === returned.size && [...requested].every(value => returned.has(value))
+}
+
 /**
  * 把本步的聚焦来源编成 fulltext/vector 两个查询。
  *
@@ -476,24 +488,18 @@ export function buildT1QueryPlan(input: T1QueryPlanInput): T1QueryPlan {
   const argumentsText = input.toolArguments?.trim() ?? ''
   const resultText = input.toolResult?.trim() ?? ''
   const toolName = input.toolName?.trim() ?? ''
-  const fulltext = uniqueTokens([
-    ...exactTokens(eventText),
-    ...exactTokens(userText),
-    ...exactTokens(argumentsText),
-    ...exactTokens(resultText),
-  ]).slice(0, 24).join(' ').slice(0, FULLTEXT_LIMIT)
+  // pre-step 不能让上一步成功输出里的路径/引用触发本轮；失败结果优先于参数。
+  const failed = input.failedTool === true && resultText.length > 0
+  const source = failed ? resultText : eventText || userText || resultText || argumentsText
+  const fulltext = exactTokens(source).slice(0, 24).join(' ').slice(0, FULLTEXT_LIMIT)
   // 失败工具的错误信息比用户原话更接近要召回的目标；其次才是事件与用户意图。
   let vector = ''
-  if (input.failedTool === true && resultText.length > 0) {
+  if (failed) {
     vector = `工具失败${toolName.length === 0 ? '' : ` ${toolName}`}：${truncate(resultText, VECTOR_EXCERPT)}`
-  } else if (eventText.length > 0) {
-    vector = truncate(eventText, VECTOR_EXCERPT)
-  } else if (userText.length > 0) {
-    vector = truncate(userText, VECTOR_EXCERPT)
+  } else if (eventText || userText || resultText) {
+    vector = truncate(source, VECTOR_EXCERPT)
   } else if (argumentsText.length > 0) {
     vector = truncate(`${toolName.length === 0 ? '' : `${toolName} `}${argumentsText}`, VECTOR_EXCERPT)
-  } else if (resultText.length > 0) {
-    vector = truncate(resultText, VECTOR_EXCERPT)
   }
   vector = vector.slice(0, VECTOR_LIMIT)
   const query = truncate(uniqueTokens([vector, fulltext]).join(' '), QUERY_LIMIT)

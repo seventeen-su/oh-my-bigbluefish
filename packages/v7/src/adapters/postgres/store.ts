@@ -1070,9 +1070,9 @@ export class PostgresStore implements Store {
   /** T0 偏好索引：全部跨项目（不按 scope/project 硬过滤），由 pinned/salience 排序兜底。 */
   async residentPreferences(limit: number, timeoutMs?: number): Promise<EntitySummary[]> {
     return this.run(async () => {
-      const rows = await this.queryWithinOptional<ViewRow & { history_count: number }>(
+      const rows = await this.queryWithinOptional<ViewRow & { history_count: number; pinned: boolean }>(
         timeoutMs,
-        `select v.*, 0 as history_count
+        `select v.*, e.pinned, 0 as history_count
            from omb.available_entity_view v
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
@@ -1081,14 +1081,15 @@ export class PostgresStore implements Store {
           order by e.pinned desc, e.salience desc,
                    greatest(
                      case when jsonb_typeof(v.attrs->'tags') = 'array' then jsonb_array_length(v.attrs->'tags') else 0 end,
-                     case when jsonb_typeof(v.attrs->'tag') = 'array' then jsonb_array_length(v.attrs->'tag') else 0 end
+                     case when jsonb_typeof(v.attrs->'tag') = 'array' then jsonb_array_length(v.attrs->'tag') else 0 end,
+                     case when jsonb_typeof(v.attrs->'标签') = 'array' then jsonb_array_length(v.attrs->'标签') else 0 end
                    ) desc,
                    v.updated_at desc, v.entity_id asc
           limit $1`,
         [Math.max(1, Math.min(20, Math.trunc(limit)))],
       )
       return rows.rows.map(row => ({
-        id: row.entity_id,
+        id: row.entity_id, pinned: row.pinned,
         kind: row.kind,
         ...(row.title !== null ? { title: row.title } : {}),
         ...(row.category !== null ? { category: row.category } : {}),

@@ -27,7 +27,7 @@ export function lastUserText(messages: unknown): string | undefined {
     const kind = source?.['kind']
     // 只认真实用户消息：plugin:*（OMB 自己的 T1 注入）、tool、subagent-settled 都不是用户原话，
     // 否则检索/注入文本会反过来触发记忆检查点，形成自激。
-    if (kind !== undefined && kind !== 'user') continue
+    if (kind !== undefined ? kind !== 'user' : message['role'] !== 'user') continue
     const text = visibleText(message['content'])
     if (text.trim().length > 0) return text.trim()
   }
@@ -41,17 +41,12 @@ export function lastToolText(messages: unknown): string | undefined {
     if (message === undefined) continue
     const source = typeof message['source'] === 'object' && message['source'] !== null ? message['source'] as Record<string, unknown> : undefined
     if (source?.['kind'] !== 'tool' && message['role'] !== 'tool') continue
-    const content = message['content']
-    const text = typeof content === 'string'
-      ? content
-      : Array.isArray(content)
-        ? content.map(block => {
-            if (typeof block === 'string') return block
-            const record = typeof block === 'object' && block !== null ? block as Record<string, unknown> : undefined
-            return typeof record?.['text'] === 'string' ? record['text'] as string : ''
-          }).filter(Boolean).join('\n')
-        : ''
-    if (text.trim().length > 0) return text
+    // 最新工具是 OMB 时不回退到更早的工具；兼容缺少工具名的宿主回显。
+    if ([source?.['name'], source?.['toolName'], message['name'], message['toolName']]
+      .some(name => typeof name === 'string' && name.startsWith('omb_'))) return undefined
+    const text = visibleText(message['content']).trim()
+    if (/^(?:\[OMB |已(?:写入|更新) (?:memory|chain|state) |命中 \d+ 条（trace |无强相关记忆)/u.test(text)) return undefined
+    if (text) return text
   }
   return undefined
 }
@@ -119,6 +114,20 @@ export function formatPatch(result: Awaited<ReturnType<UpdateService['update']>>
   const patched = result.value
   return `已更新 ${patched.entity.kind} ${patched.entity.id}（revision ${patched.entity.revision}）` +
     (patched.history === undefined ? '' : `；历史 ${patched.history.id}`)
+}
+
+/** 只接收格式化成功回执的首个实体。相似建议、历史 ID、分组成员和表达式不是写入正文。 */
+export function memoryWriteReceipt(result: unknown, args: unknown): { id: string; text: string } | undefined {
+  const id = /^已(?:写入|更新) (?:memory|state|chain) ((?:mem|st|ch|chn|grp)_[0-9a-f-]{36})（revision \d+/u.exec(toolResultText(result))?.[1]
+  if (!id) return undefined
+  const input = asRecord(args)
+  const attrs = asRecord(input?.['attrs'])
+  const parts = [input?.['title'], input?.['status'], input?.['time']]
+  for (const [key, value] of Object.entries(attrs ?? {})) {
+    if (['group', 'tags', '标签', 'tag'].includes(key) || value === null || value === undefined || asRecord(value)?.['$dynamic']) continue
+    parts.push(typeof value === 'string' ? value : eventText(value))
+  }
+  return { id, text: parts.filter(part => typeof part === 'string').join('\n') }
 }
 
 /** 从 DSH content block 数组提取可检索文本；图片等非文本块跳过。 */

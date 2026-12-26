@@ -20,11 +20,11 @@
 import { createHash } from 'node:crypto'
 import {
   DURABLE_SIGNAL_LABELS,
+  assistantSignalAlreadyWritten,
   detectAssistantSignals,
   detectConfirmationSignal,
   detectDurableSignals,
   matchWrittenSignal,
-  writtenSignalMatches,
   type DurableSignal,
   type DurableSignalKind,
   type DurableSignalSource,
@@ -63,7 +63,7 @@ export interface SubagentSettlementObservation {
 
 /** 一次成功的 `omb_remember`/`omb_update` 实际写进库的内容（由宿主钩子提供）。 */
 export interface WrittenMemory {
-  /** 工具参数 + 返回文本；空串表示没有内容证据，禁止销账。 */
+  /** 成功写入的内容，不包括工具回执里的相似记忆与归档冲突；空串禁止销账。 */
   readonly text: string
   readonly entityIds?: readonly string[]
 }
@@ -102,6 +102,8 @@ interface ForcedCheckpoint {
   /** 同一触发只保留一条：压缩按 compactionId、子代理按会话+内容、任务按完成序号。 */
   readonly key: string
   readonly reason: ForcedReason
+  /** prune 可能先到且没有 ID；后续协同事件补全 ID，但不改已发出的事件键。 */
+  compactionId?: string
   readonly source: ForcedSource
   /** 同一压缩事务的 start/summary/end 会更新这条文案，所以不是 readonly。 */
   text: string
@@ -120,6 +122,8 @@ interface ForcedCheckpoint {
 interface SessionMemory {
   readonly sessionId: string
   readonly pending: PendingSignal[]
+  /** 仅会话内短暂比对，不把写入正文复制到检查点快照或事件。 */
+  recentWrites: (MemoryPosition & { readonly text: string })[]
   lastUserHash?: string
   lastUserTurn?: number
   lastWriteTurn?: number
@@ -156,6 +160,7 @@ const SESSION_LIMIT = 256
 /** 每条消息最多检测 3 个信号；队列可保留 4 条，避免第 4 条在展示前被挤掉。 */
 const SIGNAL_PER_MESSAGE_LIMIT = 3
 const PENDING_LIMIT = 4
+const RECENT_WRITE_LIMIT = 4
 /** 完整用户消息只保留到该长度；销账比对需要上下文，但不能把整段超长消息写进会话状态。 */
 const MAX_ORIGIN_CHARS = 2_000
 const MAX_EXCERPT = 140
@@ -261,6 +266,16 @@ function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
+/** 没有可比的会话位置，或收到倒序的旧消息时，不能推断这是刚写过的复述。 */
+function isRecent(write: MemoryPosition, position: MemoryPosition): boolean {
+  const turns = write.turn === undefined || position.turn === undefined ? undefined : position.turn - write.turn
+  const steps = write.step === undefined || position.step === undefined ? undefined : position.step - write.step
+  if (turns === undefined && steps === undefined) return false
+  if (turns !== undefined && (turns < 0 || turns >= CHECKPOINT_EXPIRY_TURNS)) return false
+  // 新一轮的 step 可以从 1 重新开始。
+  return steps === undefined || (steps < CHECKPOINT_EXPIRY_STEPS && (steps >= 0 || (turns ?? 0) > 0))
+}
+
 function sameTurn(itemTurn: number | undefined, writeTurn: number | undefined): boolean {
   return itemTurn !== undefined && writeTurn !== undefined && itemTurn === writeTurn
 }
@@ -339,24 +354,14 @@ export class MemoryCheckpointLedger {
     if (state.assistantHash === digest) return
     state.assistantHash = digest
     state.lastAssistantText = compact(trimmed).slice(0, LAST_ASSISTANT_LIMIT)
-    const signals = detectAssistantSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT)
-    if (signals.length === 0) {
-      this.scheduleSave(sessionId)
-      return
-    }
-    const fresh: DurableSignal[] = []
-    for (const signal of signals) {
-      const key = signalKey(signal)
-      if (state.seenAssistant.includes(key)) continue
-      state.seenAssistant.push(key)
-      fresh.push(signal)
-    }
+    // 复述和已展示过的内容都不占本条消息的新提醒名额。用户侧纠正不经过写前去重。
+    const writes = state.recentWrites.filter(write => isRecent(write, position))
+    const fresh = detectAssistantSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT, signal =>
+      state.seenAssistant.includes(signalKey(signal))
+      || writes.some(write => assistantSignalAlreadyWritten(signal, write.text)))
+    state.seenAssistant.push(...fresh.map(signalKey))
     while (state.seenAssistant.length > SEEN_ASSISTANT_LIMIT) state.seenAssistant.shift()
-    if (fresh.length === 0) {
-      this.scheduleSave(sessionId)
-      return
-    }
-    this.pushSignals(state, fresh, position)
+    if (fresh.length > 0) this.pushSignals(state, fresh, position)
     this.scheduleSave(sessionId)
   }
 
@@ -373,20 +378,27 @@ export class MemoryCheckpointLedger {
   ): void {
     this.hydrateLater(sessionId)
     const state = this.stateOf(sessionId)
-    const key = compactionId === undefined || compactionId.length === 0
-      ? 'compaction'
-      : `compaction:${compactionId}`
-    // 压缩换了一个上下文窗口：能力卡要重新注入一次，否则新窗口只看到检查点、不知道形状。
-    state.onboarded = false
-    const existing = state.forced.find(item => item.key === key)
+    this.expireBefore(state, position)
+    const id = stringOrUndefined(compactionId)
+    const cycles = state.forced.filter(item => item.reason === 'compaction').reverse()
+    // prune 没有事务 ID 时只在同一个待展示窗口合并，不可把两个已知的不同事务合为一条。
+    const identified = id === undefined ? undefined : cycles.find(item =>
+      item.compactionId === id || item.key === `compaction:${id}`)
+    const existing = identified ?? cycles.find(item => item.renders === 0 && (id === undefined || item.compactionId === undefined))
     const text = `宿主压缩了上下文（${kind}）。压缩已发生；关键结论/错误/版本/链接/未决问题没落库就先补写。`
     if (existing !== undefined) {
-      existing.text = text
+      existing.compactionId ??= id
+      if (kind !== 'compaction/prune') existing.text = text
       this.scheduleSave(sessionId)
       return
     }
+    // 压缩换了一个上下文窗口：同一事务只重置一次能力卡与近期写入。
+    state.onboarded = false
+    state.recentWrites = []
+    if (id === undefined) state.seq += 1
     this.pushForced(state, {
-      key,
+      key: id === undefined ? `compaction-anon:${state.seq}` : `compaction:${id}`,
+      compactionId: id,
       reason: 'compaction',
       source: 'system',
       text,
@@ -483,11 +495,7 @@ export class MemoryCheckpointLedger {
       return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 }
     }
     this.hydrateLater(sessionId)
-    const state = this.sessions.get(sessionId)
-    if (state === undefined) {
-      return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 }
-    }
-    return this.applyWrite(state, position, write)
+    return this.applyWrite(this.stateOf(sessionId), position, write)
   }
 
   /** 生产入口：先恢复该会话的持久化检查点，再按写入正文选择性销账。 */
@@ -499,9 +507,9 @@ export class MemoryCheckpointLedger {
     if (this.disposed) {
       return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 }
     }
+    const state = this.stateOf(sessionId)
     await this.hydrateWithin(sessionId)
-    const state = this.sessions.get(sessionId)
-    if (state === undefined) {
+    if (this.disposed || this.sessions.get(sessionId) !== state) {
       return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 }
     }
     return this.applyWrite(state, position, write)
@@ -691,12 +699,17 @@ export class MemoryCheckpointLedger {
         remainingForced: state.forced.length,
       }
     }
+    this.expireBefore(state, position)
+    if (position.turn !== undefined || position.step !== undefined) {
+      state.recentWrites.push({ ...position, text: writeText.slice(0, MAX_ORIGIN_CHARS) })
+      while (state.recentWrites.length > RECENT_WRITE_LIMIT) state.recentWrites.shift()
+    }
     const writtenEntityId = write?.entityIds?.[0]
     let matchedSignals = 0
     const keptSignals: PendingSignal[] = []
     for (const item of state.pending) {
       const match = matchWrittenSignal(item.text, writeText, item.originText)
-      if (!writtenSignalMatches(item.text, writeText, item.originText)) {
+      if (match.via === undefined) {
         keptSignals.push(item)
         continue
       }
@@ -762,9 +775,11 @@ export class MemoryCheckpointLedger {
       const categories = /(结论|证据|测试|命令|文件|未决|根因|commit|版本|链接|错误|失败|修复|发布|tag)/iu
       return categories.test(writeText) ? { matched: true, score: 1 } : { matched: false, score: 0 }
     }
-    const target = item.matchText ?? item.text
-    const match = matchWrittenSignal(target, writeText)
-    return { matched: writtenSignalMatches(target, writeText), score: match.score }
+    // matchText 首段是宿主路由 ID，不是结论的一部分。只有 ID 而没有正文不能销账。
+    const target = item.matchText ?? ''
+    const detail = target.slice(target.indexOf(' ') + 1).trim()
+    const match = matchWrittenSignal(detail, writeText)
+    return { matched: match.via !== undefined, score: match.score }
   }
 
   private emitExpired(
@@ -785,11 +800,8 @@ export class MemoryCheckpointLedger {
     })
   }
 
-  private renderNow(sessionId: string, position: MemoryPosition): string {
-    // 即使这个会话还没有任何信号，首次 pre-step 也要拿到能力卡：这是模型知道 OMB
-    // 存在、知道问题/过程/结论都可以写的唯一时机。
-    const state = this.stateOf(sessionId)
-    // 轮次/步数先到者过期；没有位置时靠“只展示一次”自然退场，不引入墙钟。
+  private expireBefore(state: SessionMemory, position: MemoryPosition): void {
+    // 展示、销账、合并压缩事件用同一轮次/步数时限，不引入墙钟。
     const expired = (item: PendingSignal | ForcedCheckpoint): boolean =>
       (item.expiresTurn !== undefined && position.turn !== undefined && position.turn >= item.expiresTurn)
       || (item.expiresStep !== undefined && position.step !== undefined && position.step >= item.expiresStep)
@@ -805,6 +817,13 @@ export class MemoryCheckpointLedger {
       else keptForced.push(item)
     }
     state.forced.splice(0, state.forced.length, ...keptForced)
+    state.recentWrites = state.recentWrites.filter(write => isRecent(write, position))
+  }
+
+  private renderNow(sessionId: string, position: MemoryPosition): string {
+    // 即使这个会话还没有任何信号，首次 pre-step 也要拿到能力卡。
+    const state = this.stateOf(sessionId)
+    this.expireBefore(state, position)
     const card = state.onboarded === true ? '' : ONBOARDING_TEXT
     if (card.length > 0) state.onboarded = true
     const pendingText = this.pendingText(state, position)
@@ -892,6 +911,7 @@ export class MemoryCheckpointLedger {
     const state: SessionMemory = {
       sessionId,
       pending: [],
+      recentWrites: [],
       seq: 0,
       seenAssistant: [],
       seenSettlements: [],
@@ -1034,6 +1054,7 @@ export class MemoryCheckpointLedger {
     return {
       key: raw.key,
       reason,
+      compactionId: stringOrUndefined(raw.compactionId) ?? (raw.key.startsWith('compaction:') ? raw.key.slice('compaction:'.length) : undefined),
       source: isSource(raw.source) ? raw.source : reason === 'compaction' ? 'system' : 'task',
       text: raw.text,
       ...(stringOrUndefined(raw.matchText) === undefined ? {} : { matchText: stringOrUndefined(raw.matchText) }),

@@ -29,6 +29,7 @@ import type { RecallScenario } from '../../packages/v7/src/retrieval/types.js'
 import type { ResidentMemoryQuery, ResidentProfileQuery } from '../../packages/v7/src/ports/store.js'
 import type { ResidentBoardsOptions, ResidentBuild, RecallNotice } from '../../packages/v7/src/recall/resident.js'
 import { buildEventRecallText, buildResident } from '../../packages/v7/src/recall/resident.js'
+import { keptEntityIds } from '../../packages/v7/src/recall/receipts.js'
 import { recallScenarioForQuery } from '../../packages/v7/src/app/recall.js'
 import type { Logger } from '../../packages/v7/src/ports/jobs.js'
 import type { JobQueue } from '../../packages/v7/src/ports/jobs.js'
@@ -38,6 +39,7 @@ import {
   buildT1QueryPlan,
   hasPreciseAnchor,
   isRecallTriggerEvent,
+  prefetchAnchorsMatch,
   recallContentFingerprint,
   scenarioForT1,
   shouldRecallOnPreStep,
@@ -50,6 +52,7 @@ import {
   eventText,
   lastToolText,
   lastUserText,
+  memoryWriteReceipt,
   messageOf,
   toolResultText,
   visibleText,
@@ -242,10 +245,14 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     }
   }
 
-  /** T1 的排除集：近期已投递 + 记录会话冷却。 */
-  const t1ExcludeIds = async (sessionId: string, turn: number | undefined): Promise<ReadonlySet<string>> => {
-    const cooled = await cooledEntityIds(sessionId, turn)
-    return new Set([...session.recentT1EntityIds(sessionId), ...cooled])
+  // 当前 T0 已提供的索引不再由 T1 重复投递。只认最终 kept 回执，不从文本提取 ID。
+  const t1ExcludeIds = async (
+    sessionId: string, turn: number | undefined, built?: ResidentBuild, cooled?: readonly string[],
+  ): Promise<ReadonlySet<string>> => {
+    const cached = session.residentCache.get(sessionId)
+    const resident = built ? keptEntityIds(built.receipt) : cached?.turn === turn ? cached?.keptIds ?? [] : []
+    const cooldown = cooled ?? await cooledEntityIds(sessionId, turn)
+    return new Set([...session.recentT1EntityIds(sessionId), ...resident, ...cooldown])
   }
 
   /** 清掉一个 session 的全部 T0/T1 会话态，并清空它的 system prompt 文本。 */
@@ -425,25 +432,21 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
         const writtenSessionId = sessionFromExec(exec)?.sessionId
         if (writtenSessionId !== undefined) {
           const position = session.currentStep.get(writtenSessionId)
-          const ids = [...toolResultText(result).matchAll(/\b(?:mem|st|chn|grp)_[0-9a-f-]{36}\b/g)]
-            .map(match => match[0])
-          // 只拿“这次真正写进去的内容”销账：参数正文 + 返回实体文本。没有正文时
-          // noteMemoryWrite 不会清空任何检查点，避免无关小写入吞掉未处理提醒。
-          const writtenText = [
-            eventText(execRecord?.['arguments']),
-            toolResultText(result),
-          ].filter(part => part.trim().length > 0).join('\n')
+          const receipt = memoryWriteReceipt(result, execRecord?.['arguments'])
+          if (!receipt) return decision
+          const { id, text: writtenText } = receipt
+          if (session.residentCache.get(writtenSessionId)?.keptIds.includes(id)) session.residentCache.delete(writtenSessionId)
           await session.noteMemoryWrite(
             writtenSessionId,
             position ?? {},
-            { text: writtenText, ...(ids.length === 0 ? {} : { entityIds: [...new Set(ids)] }) },
+            { text: writtenText, entityIds: [id] },
           )
           // ToolExecution 本身没有 turn；必须在 hooks 用最近 pre-step 的 turn 标记冷却，
           // 否则 tool-runtime 只能看到 session、不知道第几轮，冷却不会生效。
           const turn = position?.turn
-          if (turn !== undefined && ids.length > 0 && store.markSessionCooldown !== undefined) {
+          if (turn !== undefined && store.markSessionCooldown !== undefined) {
             try {
-              await store.markSessionCooldown(writtenSessionId, [...new Set(ids)], turn)
+              await store.markSessionCooldown(writtenSessionId, [id], turn)
             } catch (error) {
               // 冷却写失败不能影响已成功的记忆写入；下一轮最多多召回一次。
               logger.warn('记录召回冷却失败', messageOf(error))
@@ -496,8 +499,8 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
       }
       const prefetched = callId === undefined ? undefined : session.prefetchedT1.get(callId)?.promise
       if (callId !== undefined) session.prefetchedT1.delete(callId)
-      // 成功的工具优先复用派发前的召回；报错时结果里的错误码更有价值，重新查一次。
-      const reused = !failed && prefetched !== undefined
+      // 成功结果与参数锚点一致才复用；报错或出现新的精确信号时使用实际输出。
+      const reused = !failed && prefetched !== undefined && prefetchAnchorsMatch(argumentsText, resultText)
         ? await withTimeout(prefetched, 500)
         : undefined
       let injected = reused?.text ?? ''
@@ -513,7 +516,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             notice => { generatedNotice = notice },
             await t1ExcludeIds(sessionId, position?.turn),
             {
-              ...(failed && resultText.length > 0 ? { error: resultText } : {}),
+              ...(resultText.length === 0 ? {} : failed ? { error: resultText } : { context: resultText }),
               tool: [name, argumentsText].filter(part => part.length > 0).join(' '),
             },
           ),
@@ -606,9 +609,10 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     const cacheable = turn !== undefined
     const cached = cacheable ? session.residentCache.get(sessionId) : undefined
     let residentBuild: ResidentBuild | undefined
+    let cooled: readonly string[] | undefined
     const cachedResident = cached?.turn === turn ? cached?.text : undefined
     if (cachedResident === undefined) {
-      const cooled = await cooledEntityIds(sessionId, turn)
+      cooled = await cooledEntityIds(sessionId, turn)
       const excludeEntityIds = cooled.length === 0 ? undefined : new Set(cooled)
       const built = await withTimeout(
         buildResident(
@@ -655,10 +659,13 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     const failedNow = failure?.failed === true
       && (failure.turn === undefined || turn === undefined || failure.turn === turn)
       && (failure.step === undefined || step === undefined || step === failure.step + 1)
+    // 压缩摘要属于旧上下文，有新用户消息时只重置窗口，不让摘要中的旧错误抢占新意图。
+    const eventFocus = triggered?.scenario === 'session-start' && userText?.trim() ? undefined : triggered?.query.trim()
     const plan = buildT1QueryPlan({
-      ...(triggered?.query !== undefined && triggered.query.trim().length > 0 ? { eventText: triggered.query } : {}),
+      ...(eventFocus ? { eventText: eventFocus } : {}),
       ...(userText === undefined ? {} : { userText }),
-      ...(toolText === undefined ? {} : { toolResult: toolText }),
+      // 成功结果由 post-execute 独立准入，不能在仅有工具消息的下一步绕过结果闸门。
+      ...(!failedNow || toolText === undefined ? {} : { toolResult: toolText }),
       failedTool: failedNow,
     })
     const eventSource = plan.query
@@ -673,7 +680,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     if (pendingImmediate !== undefined) {
       // 工具结果已经把这批内容送进上下文；下一步事件源不变时 pre-step 不再重复召回。
       if (eventSource.length > 0) fingerprint = contentFingerprint
-    } else if (shouldRecallOnPreStep({ pending: triggered !== undefined, text: eventSource })) {
+    } else if (eventSource && shouldRecallOnPreStep({ pending: triggered !== undefined, text: eventSource })) {
       const alreadyRecalled = stepKey !== undefined && session.t1Step.get(sessionId) === stepKey
       if (!alreadyRecalled && session.lastT1.get(sessionId) !== contentFingerprint) {
         const scenario: RecallScenario = triggered?.scenario
@@ -692,12 +699,11 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
             T1_EVENT_RECALL_BUDGET,
             // 先捕获 notice：宿主 reject 的 step 不会追加消息，那时不该登记 receipt/采用等待。
             captured => { notice = captured },
-            await t1ExcludeIds(sessionId, turn),
-            {
-              ...(userText === undefined ? {} : { intent: userText }),
-              ...(failedNow && toolText !== undefined ? { error: toolText } : {}),
-              ...(toolText !== undefined && !failedNow ? { context: toolText } : {}),
-            },
+            await t1ExcludeIds(sessionId, turn, residentBuild, cooled),
+            // 已成功的工具结果在 post-execute 单独处理，不在下一步重放为用户意图。
+            failedNow && toolText?.trim()
+              ? { error: toolText }
+              : { intent: eventFocus || userText || eventSource },
           ),
           1_500,
         ) ?? ''
@@ -741,7 +747,7 @@ export function createHostHooks(deps: HostHooksDeps): HostHooksHandle {
     if (prepared === undefined) return decision
     if (prepared.residentBuild !== undefined) {
       const { sessionId, turn, residentBuild: built } = prepared
-      if (turn !== undefined) rememberSessionState(session.residentCache, sessionId, { turn, text: built.text })
+      if (turn !== undefined) rememberSessionState(session.residentCache, sessionId, { turn, text: built.text, keptIds: keptEntityIds(built.receipt) })
       const trace = turn === undefined ? built.trace : { ...built.trace, turnId: String(turn) }
       void store.recordResidentTrace(trace).catch(error => {
         logger.warn('T0 常驻 trace 写入失败', messageOf(error))
