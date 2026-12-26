@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.7.1 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.8.0 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -4321,6 +4321,11 @@ function sameProjectClause(column, param) {
 
 // packages/v7/src/domain/text.ts
 var CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+var MEMORY_REQUEST = /^(?:\s*\d{1,2}[.、)]\s*)?(?:请|帮我)?(?:根据|结合|参考|基于|查阅|查找|查询|回顾)(?:现有|已有|之前的|过去的|保存的|历史|项目|长期)?(?:数据[与和、])?记忆(?!体|力|卡|模块|功能|系统|机制|提醒|插件|库)[，,：:\s]*/u;
+function memoryRequestTopic(text2) {
+  const prefix = MEMORY_REQUEST.exec(text2);
+  return prefix ? text2.slice(prefix[0].length).trim() : void 0;
+}
 function normalizeText(input2) {
   return input2.normalize("NFKC").trim().toLowerCase();
 }
@@ -10122,7 +10127,7 @@ var PostgresStore = class {
     return this.run(async () => {
       const rows = await this.queryWithinOptional(
         timeoutMs,
-        `select v.*, 0 as history_count
+        `select v.*, e.pinned, 0 as history_count
            from omb.available_entity_view v
            join omb.entity e on e.id = v.entity_id
           where v.kind = 'memory'
@@ -10131,7 +10136,8 @@ var PostgresStore = class {
           order by e.pinned desc, e.salience desc,
                    greatest(
                      case when jsonb_typeof(v.attrs->'tags') = 'array' then jsonb_array_length(v.attrs->'tags') else 0 end,
-                     case when jsonb_typeof(v.attrs->'tag') = 'array' then jsonb_array_length(v.attrs->'tag') else 0 end
+                     case when jsonb_typeof(v.attrs->'tag') = 'array' then jsonb_array_length(v.attrs->'tag') else 0 end,
+                     case when jsonb_typeof(v.attrs->'标签') = 'array' then jsonb_array_length(v.attrs->'标签') else 0 end
                    ) desc,
                    v.updated_at desc, v.entity_id asc
           limit $1`,
@@ -10139,6 +10145,7 @@ var PostgresStore = class {
       );
       return rows.rows.map((row) => ({
         id: row.entity_id,
+        pinned: row.pinned,
         kind: row.kind,
         ...row.title !== null ? { title: row.title } : {},
         ...row.category !== null ? { category: row.category } : {},
@@ -33037,12 +33044,13 @@ var RECALL_SCENARIOS = ["manual", "tool-before", "tool-error", "session-start", 
 var FACET_KINDS = ["path", "error-code", "version", "commit", "id", "quoted", "content"];
 var FACET_SOURCES = ["intent", "error", "tool", "context", "query"];
 var CJK_RUN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2,40}/gu;
-var LATIN_WORD = /[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu;
+var LATIN_WORD = /[\p{Script=Latin}\p{N}][\p{Script=Latin}\p{N}_.-]*/gu;
+var segmenter = new Intl.Segmenter("zh", { granularity: "word" });
 var QUOTED_EXPLICIT = /`([^`]{2,80})`|“([^”]{2,80})”|'([^']{2,80})'/gu;
 var QUOTED_DOUBLE = /"([^"]{2,80})"/gu;
 var VERSION_TOKEN = /\bv?\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?\b/gi;
 var COMMIT_TOKEN = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
-var ENTITY_ID = /\b(?:mem|st|sv|ch|lnk|trc|art|evd)_[0-9a-z]{6,}\b/gi;
+var ENTITY_ID = /\b(?:mem|st|sv|ch|lnk|trc|art|evd)_[0-9a-z]{6,}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\b/gi;
 var TIMELINE_ID = /\b(?:tree-[a-z0-9]{8,}|task-\d+|run-[a-z0-9]{8,})\b/gi;
 function isJsonQuoted(text2, start, end) {
   let before = start - 1;
@@ -33184,6 +33192,36 @@ var STOPWORDS = /* @__PURE__ */ new Set([
   "并且",
   "或者",
   "如果",
+  "另外",
+  "同时",
+  "还有",
+  "原来",
+  "上一次",
+  "记得",
+  "关于",
+  "整个",
+  "整体",
+  "全部",
+  "全面",
+  "优化",
+  "改进",
+  "改造",
+  "调整",
+  "检查",
+  "确认",
+  "分析",
+  "进度",
+  "工具",
+  "用户",
+  "之前说",
+  "具体",
+  "有没有",
+  "怎么样",
+  "怎么做",
+  "怎么修",
+  "怎么改",
+  "状态码",
+  "响应码",
   // 英文：请求/泛化词
   "the",
   "and",
@@ -33337,7 +33375,9 @@ var STOPWORDS = /* @__PURE__ */ new Set([
   "install",
   "args",
   "stdout",
-  "stderr"
+  "stderr",
+  "http",
+  "https"
 ]);
 var CJK_STOPWORDS = [...STOPWORDS].filter((word) => /[\u3400-\u4dbf\u4e00-\u9fff]/u.test(word)).sort((left, right) => right.length - left.length);
 function uniqueStrings(values) {
@@ -33484,6 +33524,14 @@ function stripProjectNames(text2, aliases) {
 function isStopword(text2) {
   return STOPWORDS.has(normalizeText(text2));
 }
+function strictSource(input2) {
+  for (const source of ["error", "intent", "context"]) {
+    const text2 = input2.focus?.[source]?.trim();
+    if (text2) return { text: source === "intent" ? memoryRequestTopic(text2) ?? text2 : text2, source };
+  }
+  const tool = input2.focus?.tool?.trim();
+  return tool ? { text: input2.query.trim() || tool, source: "tool" } : { text: input2.query.trim(), source: "query" };
+}
 function extractRecallFacets(input2) {
   const { config: config2 } = input2;
   const identities = uniqueStrings([input2.projectKey ?? "", input2.projectRoot ?? ""]);
@@ -33496,108 +33544,82 @@ function extractRecallFacets(input2) {
     `(^|[^A-Za-z0-9_.-])${escapeRegExp(value)}(?=$|[^A-Za-z0-9_.-])`,
     "giu"
   ));
-  const parts = [];
-  const push = (text2, source) => {
-    if (text2 === void 0 || text2.trim().length === 0) return;
-    let stripped = slash(text2.trim());
-    for (const root of roots) stripped = stripped.replace(root, "$1 ");
-    if (stripped.trim().length > 0) parts.push({ text: stripped.trim(), source });
-  };
-  if (input2.focus !== void 0) {
-    push(input2.focus.error, "error");
-    push(input2.focus.tool, "tool");
-    push(input2.focus.intent, "intent");
-    push(input2.focus.context, "context");
-  }
-  const trimmedQuery = input2.query.trim();
-  if (parts.length === 0) {
-    push(trimmedQuery, "query");
-  } else if (trimmedQuery.length > 0 && !parts.some((part) => part.text === trimmedQuery)) {
-    push(trimmedQuery, "query");
-  }
+  const part = strictSource(input2);
+  let text2 = slash(part.text);
+  for (const root of roots) text2 = text2.replace(root, "$1 ");
   const anchors = [];
   const contents = [];
   const dropped = [];
   const seen = /* @__PURE__ */ new Set();
-  const acceptAnchor = (raw, kind, source) => {
-    const text2 = raw.trim();
-    if (text2.length < 2) return;
-    const key = normalizeText(text2);
-    if (seen.has(key) || projectTokens.includes(key)) return;
+  const acceptAnchor = (raw, kind) => {
+    const text3 = kind === "quoted" ? stripProjectNames(raw, aliases).trim() : raw.trim();
+    if (text3.length < 2) return;
+    const key = normalizeText(text3);
+    if (seen.has(key) || projectTokens.includes(key) || isStopword(key)) return;
+    if (kind === "quoted" && (!/[\p{L}\p{N}]/u.test(text3) || genericCoverage(text3) >= GENERIC_COVERAGE_LIMIT)) return;
     seen.add(key);
-    anchors.push({ text: text2, kind, source, anchor: true });
+    anchors.push({ text: text3, kind, source: part.source, anchor: true });
   };
   const acceptContent = (raw, source) => {
     const stripped = stripProjectNames(raw, aliases);
-    const text2 = stripped.replace(/\s+/gu, " ").trim();
-    const key = normalizeText(text2);
+    const text3 = stripped.replace(/\s+/gu, " ").trim();
+    const key = normalizeText(text3);
     if (key.length === 0) return;
     if (seen.has(key) || projectTokens.includes(key)) return;
-    if (text2.length < config2.minCjkLength) {
+    if (text3.length < config2.minCjkLength) {
       dropped.push(raw);
       return;
     }
-    if (isStopword(text2)) {
+    if (isStopword(text3)) {
       dropped.push(raw);
       return;
     }
-    if (!/[\p{L}]/u.test(text2)) {
+    if (!/[\p{L}]/u.test(text3)) {
       dropped.push(raw);
       return;
     }
     seen.add(key);
-    contents.push({ text: text2, kind: "content", source, anchor: false });
+    contents.push({ text: text3, kind: "content", source, anchor: false });
   };
-  for (const part of parts) {
-    const text2 = part.text;
-    const paths = [...text2.matchAll(ABSOLUTE_PATH), ...text2.matchAll(RELATIVE_PATH)].map((match) => match[0]).filter((path2) => path2.length >= 3);
-    for (const path2 of uniqueStrings(paths)) acceptAnchor(path2, "path", part.source);
-    for (const code of uniqueStrings([...text2.matchAll(ERRNO_CODE)].map((match) => match[0]))) {
-      if (/^[45]\d{2}$/u.test(code) && !/(?:HTTP|status|响应码|状态码|code)[^\n]{0,12}\d{3}/iu.test(text2)) continue;
-      acceptAnchor(code, "error-code", part.source);
-    }
-    for (const version2 of uniqueStrings([...text2.matchAll(VERSION_TOKEN)].map((match) => match[0]))) {
-      acceptAnchor(version2, "version", part.source);
-    }
-    for (const commit of uniqueStrings([...text2.matchAll(COMMIT_TOKEN)].map((match) => match[0]))) {
-      acceptAnchor(commit, "commit", part.source);
-    }
-    for (const id of uniqueStrings([
-      ...[...text2.matchAll(ENTITY_ID)].map((match) => match[0]),
-      ...[...text2.matchAll(TIMELINE_ID)].map((match) => match[0])
-    ])) {
-      acceptAnchor(id, "id", part.source);
-    }
-    for (const value of uniqueStrings(explicitQuotes(text2))) acceptAnchor(value, "quoted", part.source);
+  for (const path2 of [...text2.matchAll(ABSOLUTE_PATH), ...text2.matchAll(RELATIVE_PATH)]) {
+    acceptAnchor(path2[0].replace(/^\.\//u, ""), "path");
   }
+  for (const [code] of text2.matchAll(ERRNO_CODE)) {
+    if (/^[45]\d{2}$/u.test(code) && !httpCodeHit(text2, code)) continue;
+    acceptAnchor(code, "error-code");
+  }
+  for (const [version2] of text2.matchAll(VERSION_TOKEN)) acceptAnchor(version2, "version");
+  for (const [commit] of text2.matchAll(COMMIT_TOKEN)) acceptAnchor(commit, "commit");
+  for (const [id] of [...text2.matchAll(ENTITY_ID), ...text2.matchAll(TIMELINE_ID)]) acceptAnchor(id, "id");
+  for (const value of explicitQuotes(text2)) acceptAnchor(value, "quoted");
   const distinctAnchors = [];
   for (const anchor2 of anchors) {
-    const text2 = slash(normalizeText(anchor2.text));
-    const covered = anchors.some((other) => other !== anchor2 && slash(normalizeText(other.text)).includes(text2));
+    const text3 = slash(normalizeText(anchor2.text));
+    const covered = anchors.some((other) => other !== anchor2 && slash(normalizeText(other.text)).includes(text3));
     if (!covered) distinctAnchors.push(anchor2);
   }
   const keptAnchors = distinctAnchors.slice(0, Math.min(config2.maxAnchors, config2.maxFacets));
-  const anchorTexts = keptAnchors.map((anchor2) => slash(normalizeText(anchor2.text)));
-  const anchorTerms = new Set(keptAnchors.flatMap((anchor2) => tokenize(anchor2.text)));
+  const anchorTexts = distinctAnchors.map((anchor2) => slash(normalizeText(anchor2.text)));
+  const anchorTerms = new Set(distinctAnchors.flatMap((anchor2) => tokenize(anchor2.text)));
   const coveredByAnchor = (value) => {
-    const text2 = normalizeText(value);
-    if (anchorTerms.has(text2)) return true;
-    return anchorTexts.some((anchor2) => anchor2.includes(slash(text2)));
+    const text3 = normalizeText(value);
+    if (anchorTerms.has(text3)) return true;
+    return anchorTexts.some((anchor2) => anchor2.includes(slash(text3)));
   };
-  for (const part of parts) {
-    if (part.source === "tool") continue;
-    const text2 = part.text;
-    for (const match of text2.matchAll(CJK_RUN)) {
-      if (coveredByAnchor(match[0])) continue;
-      if (match[0].length >= 4 && genericCoverage(match[0]) >= GENERIC_COVERAGE_LIMIT) {
-        dropped.push(match[0]);
-        continue;
+  if (part.source !== "tool") {
+    for (const [phrase] of stripProjectNames(text2, aliases).matchAll(CJK_RUN)) {
+      if (coveredByAnchor(phrase)) continue;
+      const words = phrase.length < 7 ? [] : [...segmenter.segment(phrase)].map((item) => item.segment).filter((word) => word.length >= config2.minCjkLength && !isStopword(word) && !coveredByAnchor(word));
+      if (words.length >= config2.minContentFacets) {
+        for (const word of words) acceptContent(word, part.source);
+      } else if (phrase.length >= 4 && genericCoverage(phrase) >= GENERIC_COVERAGE_LIMIT) {
+        dropped.push(phrase);
+      } else {
+        acceptContent(phrase, part.source);
       }
-      acceptContent(match[0], part.source);
     }
     for (const match of text2.matchAll(LATIN_WORD)) {
       const word = match[0];
-      if (isCjkText(word)) continue;
       const numeric = /^\d+$/u.test(word);
       if (numeric) continue;
       if (word.length < config2.minLatinLength && !(word.length === 2 && /\d/u.test(word))) {
@@ -33630,7 +33652,7 @@ function buildSearchable(candidate) {
       if (token.length > 0) tokens.add(normalizeText(token));
     }
   }
-  return { raw, tokens };
+  return { raw, tokens, projection: extra ? ` ${normalizeText(extra)} ` : "" };
 }
 function cjkBigrams(text2) {
   const bigrams = [];
@@ -33696,28 +33718,54 @@ function matchContent(facet, searchable, config2) {
   }
   return void 0;
 }
+function httpCodeHit(text2, code) {
+  return new RegExp(`(?:\\bHTTP|\\bstatus|响应码|状态码|\\bcode)[^\\n]{0,12}\\b${code}\\b`, "iu").test(text2);
+}
 function matchAnchor(facet, searchable) {
   const text2 = slash(normalizeText(facet.text));
   if (text2.length < 2) return void 0;
-  if (searchable.raw.includes(text2)) return { facet, score: 1, via: "text" };
-  const terms = [...new Set(tokenize(text2))];
-  if (terms.length === 0) return void 0;
-  if (facet.kind === "path" && terms.length < 2) return void 0;
-  if (terms.every((term) => searchable.tokens.has(term))) return { facet, score: 1, via: "tokens" };
+  const { raw, projection } = searchable;
+  if (facet.kind === "error-code" && /^\d{3}$/u.test(text2)) {
+    return httpCodeHit(raw, text2) ? { facet, score: 1, via: "text" } : void 0;
+  }
+  if (raw.includes(text2)) {
+    const start = /^\w/u.test(text2) ? "(?:^|[^a-z0-9_])" : "";
+    const end = /\w$/u.test(text2) ? "(?![a-z0-9_]|[.+-][a-z0-9_])" : "";
+    return new RegExp(`${start}${escapeRegExp(text2)}${end}`, "u").test(raw) ? { facet, score: 1, via: "text" } : void 0;
+  }
+  if ((facet.kind === "error-code" || facet.kind === "commit") && /^[a-z0-9]+$/u.test(text2) && projection.includes(` ${text2} `)) return { facet, score: 1, via: "tokens" };
+  if (facet.kind === "path") {
+    const terms = tokenize(text2);
+    if (terms.length >= 2 && projection.includes(` ${terms.join(" ")} `)) return { facet, score: 1, via: "tokens" };
+  }
   return void 0;
 }
 function matchFacet(facet, searchable, config2) {
   return facet.anchor ? matchAnchor(facet, searchable) : matchContent(facet, searchable, config2);
 }
-function assessAspects(facets, candidate, config2, required2) {
+function assessAspects(facets, candidate, config2, required2, alternatives = []) {
   if (facets.length === 0) {
     return { passed: false, required: 0, matched: [], missing: [], anchors: 0, contents: 0, reason: "no-facets" };
   }
   const searchable = buildSearchable(candidate);
+  let best = assessGroup(facets, candidate, searchable, config2, required2);
+  for (const group of alternatives) {
+    if (best.passed) break;
+    const result = assessGroup(group.facets, candidate, searchable, config2, group.required);
+    if (result.passed || result.matched.length > best.matched.length) best = result;
+  }
+  return best;
+}
+function assessGroup(facets, candidate, searchable, config2, required2) {
   const matched = [];
   const missing = [];
+  const namesCandidate = (facet) => facet.kind === "id" && (facet.text === candidate.id || facet.text === candidate.taskId);
+  const derived2 = (candidate.origin === "job" || candidate.origin?.startsWith("job:")) && (candidate.kind === "chain" || candidate.kind === "state" && candidate.taskId !== void 0);
+  if (derived2 && !facets.some(namesCandidate)) {
+    return { passed: false, required: required2, matched: [], missing: facets, anchors: 0, contents: 0, reason: "derived-structure" };
+  }
   for (const facet of facets) {
-    const found = matchFacet(facet, searchable, config2);
+    const found = namesCandidate(facet) ? { facet, score: 1, via: "text" } : matchFacet(facet, searchable, config2);
     if (found === void 0) missing.push(facet);
     else matched.push(found);
   }
@@ -33727,7 +33775,8 @@ function assessAspects(facets, candidate, config2, required2) {
   if (matched.length < threshold) {
     return { passed: false, required: threshold, matched, missing, anchors, contents, reason: "below-coverage" };
   }
-  if (anchors < 1 && contents < config2.minContentFacets) {
+  const requested = facets.filter((facet) => facet.anchor);
+  if (anchors === 0 && (requested.length > 0 || contents < config2.minContentFacets)) {
     return { passed: false, required: threshold, matched, missing, anchors, contents, reason: "no-anchor" };
   }
   return { passed: true, required: threshold, matched, missing, anchors, contents };
@@ -33987,7 +34036,7 @@ function extractPhrases(query) {
   for (const match of normalizeText(query).matchAll(CJK_RUN2)) found.push(match[0]);
   return uniqueStrings2(found).slice(0, MAX_PHRASES);
 }
-function compileTerms(query, signals, phrases, budget) {
+function compileTerms(query, signals, phrases, budget, strict) {
   const tokens = tokenize(query);
   const signalTokens = /* @__PURE__ */ new Set();
   for (const value of [...signals.errorCodes, ...signals.identifiers]) {
@@ -34009,7 +34058,25 @@ function compileTerms(query, signals, phrases, budget) {
     return { term, weight: 1, kind: "term", index };
   });
   ranked.sort((left, right) => right.weight - left.weight || right.term.length - left.term.length || left.index - right.index);
-  return ranked.slice(0, Math.max(1, budget)).map((item) => ({ term: item.term, weight: item.weight, kind: item.kind }));
+  const ordered = ranked.map(({ term, weight, kind }) => ({ term, weight, kind }));
+  if (!strict.enabled || !strict.alternatives?.length) return ordered.slice(0, budget);
+  const groups = [strict, ...strict.alternatives].map((group) => group.facets.flatMap((facet) => tokenize(facet.text)).filter((term) => !CJK_CHAR.test(term)));
+  const selected = /* @__PURE__ */ new Map();
+  const reserve = Math.min(budget, Math.max(groups.length, Math.floor(budget / 2)));
+  const byTerm = new Map(ordered.map((item) => [item.term, item]));
+  const longest = Math.max(...groups.map((group) => group.length));
+  for (let offset = 0; offset < longest && selected.size < reserve; offset += 1) {
+    for (const group of groups) {
+      const term = group[offset];
+      if (term !== void 0) selected.set(term, byTerm.get(term) ?? { term, kind: "phrase", weight: 1.25 });
+      if (selected.size >= reserve) break;
+    }
+  }
+  for (const item of ordered) {
+    if (selected.size >= budget) break;
+    selected.set(item.term, item);
+  }
+  return [...selected.values()];
 }
 function compileFilters(request) {
   return {
@@ -34036,22 +34103,34 @@ function compileStrict(request, channels, config2) {
       dropped: []
     };
   }
-  const extraction = extractRecallFacets({
-    ...request.focus === void 0 ? {} : { focus: request.focus },
-    query: request.query,
-    ...request.projectKey === void 0 ? {} : { projectKey: request.projectKey },
-    ...request.projectRoot === void 0 ? {} : { projectRoot: request.projectRoot },
-    config: settings
+  const { text: text2, source } = strictSource(request);
+  const parts = source === "intent" || source === "query" ? text2.split(/[；;。！？!?\n]+|[，,]\s*(?=另外|其次|同时|还有)/u).filter((part) => part.trim()) : [text2];
+  const groups = (parts.length > 0 ? parts : [text2]).slice(0, 3).map((part) => {
+    const extraction = extractRecallFacets({
+      ...source === "query" ? {} : { focus: { [source]: part } },
+      query: part,
+      ...request.projectKey === void 0 ? {} : { projectKey: request.projectKey },
+      ...request.projectRoot === void 0 ? {} : { projectRoot: request.projectRoot },
+      config: settings
+    });
+    const { facets } = extraction;
+    const explicitTarget = source === "intent" || source === "query" || facets.every((facet) => facet.anchor);
+    const required2 = facets.length === 2 && explicitTarget && facets.some((facet) => facet.anchor) ? 2 : requiredFacetHits(facets.length, settings);
+    return { ...extraction, required: required2 };
   });
+  const viable = groups.filter((group) => group.facets.some((facet) => facet.anchor) || group.facets.length >= settings.minContentFacets);
+  const primary = viable[0] ?? groups[0];
+  const alternatives = viable.slice(1).map(({ facets, required: required2 }) => ({ facets, required: required2 }));
   const enabled = channels === void 0;
   return {
     enabled,
     ...enabled ? {} : { reason: "structural-channels" },
-    facets: extraction.facets,
-    required: requiredFacetHits(extraction.facets.length, settings),
+    facets: primary.facets,
+    required: primary.required,
+    ...alternatives.length === 0 ? {} : { alternatives },
     settings,
-    projectTokens: extraction.projectTokens,
-    dropped: extraction.dropped
+    projectTokens: primary.projectTokens,
+    dropped: groups.flatMap((group) => group.dropped).slice(0, 24)
   };
 }
 function resolveChannels(channels) {
@@ -34136,13 +34215,19 @@ function compileRetrievalPlan(request, context) {
   );
   const providerTimeoutMs = Math.max(1, Math.floor(context.providerTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
   const termBudget = Math.max(1, Math.floor(context.termBudget ?? DEFAULT_QUERY_TERM_BUDGET));
-  const queries = compileQueries(request);
-  const signals = compileSignals(request);
-  const phrases = extractPhrases(queries.fulltext);
   const channels = resolveChannels(request.channels);
+  let focused = request;
+  if (request.strict === true && channels === void 0) {
+    const { source, text: text2 } = strictSource(request);
+    const query = text2.slice(0, FOCUS_PART_MAX);
+    focused = { ...request, query, focus: source === "query" ? {} : { [source]: query } };
+  }
+  const queries = compileQueries(focused);
+  const signals = compileSignals(focused);
+  const phrases = extractPhrases(queries.fulltext);
   const expand = channels === void 0 ? request.expand ?? "both" : "none";
   const timeZone = resolveTimeZone(request, context);
-  const strict = compileStrict(request, channels, context.config);
+  const strict = compileStrict(focused, channels, context.config);
   const body = {
     schema: PLAN_SCHEMA,
     configVersion: context.config.version,
@@ -34154,10 +34239,10 @@ function compileRetrievalPlan(request, context) {
     hops: request.hops === 1 ? 1 : 2,
     ...channels === void 0 ? {} : { channels },
     filters: compileFilters(request),
-    time: compileTime(request, scenario, anchorMs, timeZone, semanticQueryOf(request, queries)),
+    time: compileTime(focused, scenario, anchorMs, timeZone, semanticQueryOf(focused, queries)),
     signals,
     phrases,
-    terms: compileTerms(queries.fulltext, signals, phrases, termBudget),
+    terms: compileTerms(queries.fulltext, signals, phrases, termBudget, strict),
     providers: compileProviders(context.config, expand, providerTimeoutMs, channels),
     limit: resolveLimit(request, context.config),
     budget: {
@@ -34263,7 +34348,19 @@ function parseRetrievalPlan(value) {
   if (!Number.isFinite(strict.required) || Number(strict.required) < 0) {
     fail(invalid("RetrievalPlan.strict.required 必须是非负有限数字"));
   }
-  for (const facet of strict.facets) {
+  const allFacets = [...strict.facets];
+  if (strict.alternatives !== void 0) {
+    if (!Array.isArray(strict.alternatives) || strict.alternatives.length > 2) {
+      fail(invalid("RetrievalPlan.strict.alternatives 最多允许两组额外意图"));
+    }
+    for (const group of strict.alternatives) {
+      if (!isRecord2(group) || !Array.isArray(group.facets) || !Number.isSafeInteger(group.required) || Number(group.required) < 1 || Number(group.required) > group.facets.length) {
+        fail(invalid("RetrievalPlan.strict.alternatives 必须带切面与合法门槛"));
+      }
+      allFacets.push(...group.facets);
+    }
+  }
+  for (const facet of allFacets) {
     if (!isRecord2(facet)) fail(invalid("RetrievalPlan.strict.facets 的元素必须是对象"));
     if (typeof facet.text !== "string" || facet.text.length === 0) {
       fail(invalid("RetrievalPlan.strict.facets[].text 必须是非空字符串"));
@@ -36442,6 +36539,7 @@ var RecallEngine = class {
     const aspectRejections = [];
     const aspectEvidence = /* @__PURE__ */ new Map();
     let aspectBest;
+    let closestGroup;
     let filteredOut = 0;
     let timeFiltered = 0;
     const timeWindow = plan.time.explicit === void 0 ? void 0 : boundsOf(plan.time.explicit);
@@ -36502,16 +36600,8 @@ var RecallEngine = class {
         continue;
       }
       if (strict !== void 0) {
-        const assessment = assessAspects(
-          strict.facets,
-          {
-            ...summary.title === void 0 ? {} : { title: summary.title },
-            snippet: summary.snippet,
-            ...summary.searchText === void 0 ? {} : { searchText: summary.searchText }
-          },
-          strict.settings,
-          strict.required
-        );
+        if (deadline.remainingMs() <= 0) return deadlineEmpty("严格切面判定");
+        const assessment = assessAspects(strict.facets, summary, strict.settings, strict.required, strict.alternatives);
         if (!assessment.passed) {
           aspectRejections.push(explainAspectRejection({
             entityId: candidate.entityId,
@@ -36522,6 +36612,7 @@ var RecallEngine = class {
           }));
           if (aspectBest === void 0 || assessment.matched.length > aspectBest.hits) {
             aspectBest = { entityId: candidate.entityId, hits: assessment.matched.length };
+            closestGroup = assessment;
           }
           continue;
         }
@@ -36530,14 +36621,15 @@ var RecallEngine = class {
       filtered.push({ candidate, summary });
     }
     const strictExplanation = strict === void 0 || aspectRejections.length === 0 ? void 0 : {
-      required: strict.required,
-      facetCount: strict.facets.length,
+      required: closestGroup?.required ?? strict.required,
+      facetCount: closestGroup === void 0 ? strict.facets.length : closestGroup.matched.length + closestGroup.missing.length,
       rejected: aspectRejections,
       ...aspectBest === void 0 ? {} : { best: aspectBest }
     };
     if (strict !== void 0 && aspectRejections.length > 0) {
+      const rules = [strict, ...strict.alternatives ?? []].map((group) => `${group.required}/${group.facets.length}`);
       warnings.push(
-        `严格自动召回按切面淘汰 ${aspectRejections.length} 条候选（需要 ${strict.required}/${strict.facets.length} 个切面，至少 1 个锚点或 ${strict.settings.minContentFacets} 个内容切面）：切面不足的不进入结果。`
+        `严格自动召回按切面淘汰 ${aspectRejections.length} 条候选（同一意图需要 ${rules.join(" 或 ")} 个切面，指定锚点时须命中锚点，否则至少 ${strict.settings.minContentFacets} 个内容切面）。`
       );
     }
     if (filtered.length === 0) {
@@ -36612,12 +36704,16 @@ var RecallEngine = class {
     const seedWindow = new Set(visible.slice(0, plan.limit).map((item) => item.candidate.entityId));
     const selected = visible.filter(({ candidate }) => strongIds === void 0 || strongIds.has(candidate.entityId) || candidate.link !== void 0 && seedWindow.has(candidate.link.seedId)).slice(0, plan.limit);
     if (manual !== void 0 && selected.length === 0) return weakManual(scored.length);
+    const displayChains = strict === void 0 ? expansion.chains : new Map([...expansion.chains].filter(([id]) => aspectEvidence.has(id)));
     const titles = /* @__PURE__ */ new Map();
     for (const summary of summaryMap.values()) {
+      if (strict !== void 0 && !aspectEvidence.has(summary.id)) continue;
       if (summary.title !== void 0) titles.set(summary.id, summary.title);
     }
     const siblingIds = /* @__PURE__ */ new Set();
-    for (const item of selected) collectSiblingIds(item.candidate.entityId, expansion.chains, siblingIds);
+    if (strict === void 0) {
+      for (const item of selected) collectSiblingIds(item.candidate.entityId, displayChains, siblingIds);
+    }
     const missingSiblingIds = [...siblingIds].filter((id) => !summaryMap.has(id)).sort();
     if (missingSiblingIds.length > 0) {
       if (deadline.remainingMs() < MIN_POST_READ_MS) {
@@ -36653,9 +36749,9 @@ var RecallEngine = class {
       const aspects = aspectEvidence.get(candidate.entityId);
       const why = explainHit({ candidate, prior: item.prior, score: item.score });
       if (aspects !== void 0 && strict !== void 0) {
-        why.push(`aspect:${aspects.matched.length}/${strict.facets.length} required=${aspects.required}`);
+        why.push(`aspect:${aspects.matched.length}/${aspects.matched.length + aspects.missing.length} required=${aspects.required}`);
       }
-      const memberships = chainMembershipsOf(candidate.entityId, expansion.chains);
+      const memberships = chainMembershipsOf(candidate.entityId, displayChains);
       return {
         entityId: candidate.entityId,
         kind: item.summary.kind,
@@ -36679,7 +36775,7 @@ var RecallEngine = class {
         why,
         channels,
         rawScores,
-        chainSiblings: chainSiblingTitles(candidate.entityId, expansion.chains, titles),
+        chainSiblings: chainSiblingTitles(candidate.entityId, displayChains, titles),
         ...memberships.length === 0 ? {} : { chainMemberships: memberships },
         ...item.summary.sheets === void 0 ? {} : { sheets: item.summary.sheets },
         historyCount: item.summary.historyCount,
@@ -39206,7 +39302,7 @@ function lastUserText(messages) {
     if (message === void 0) continue;
     const source = typeof message["source"] === "object" && message["source"] !== null ? message["source"] : void 0;
     const kind = source?.["kind"];
-    if (kind !== void 0 && kind !== "user") continue;
+    if (kind !== void 0 ? kind !== "user" : message["role"] !== "user") continue;
     const text2 = visibleText(message["content"]);
     if (text2.trim().length > 0) return text2.trim();
   }
@@ -39219,13 +39315,10 @@ function lastToolText(messages) {
     if (message === void 0) continue;
     const source = typeof message["source"] === "object" && message["source"] !== null ? message["source"] : void 0;
     if (source?.["kind"] !== "tool" && message["role"] !== "tool") continue;
-    const content = message["content"];
-    const text2 = typeof content === "string" ? content : Array.isArray(content) ? content.map((block) => {
-      if (typeof block === "string") return block;
-      const record2 = typeof block === "object" && block !== null ? block : void 0;
-      return typeof record2?.["text"] === "string" ? record2["text"] : "";
-    }).filter(Boolean).join("\n") : "";
-    if (text2.trim().length > 0) return text2;
+    if ([source?.["name"], source?.["toolName"], message["name"], message["toolName"]].some((name) => typeof name === "string" && name.startsWith("omb_"))) return void 0;
+    const text2 = visibleText(message["content"]).trim();
+    if (/^(?:\[OMB |已(?:写入|更新) (?:memory|chain|state) |命中 \d+ 条（trace |无强相关记忆)/u.test(text2)) return void 0;
+    if (text2) return text2;
   }
   return void 0;
 }
@@ -39263,6 +39356,18 @@ function formatPatch(result) {
   if (!result.ok) return "";
   const patched = result.value;
   return `已更新 ${patched.entity.kind} ${patched.entity.id}（revision ${patched.entity.revision}）` + (patched.history === void 0 ? "" : `；历史 ${patched.history.id}`);
+}
+function memoryWriteReceipt(result, args) {
+  const id = /^已(?:写入|更新) (?:memory|state|chain) ((?:mem|st|ch|chn|grp)_[0-9a-f-]{36})（revision \d+/u.exec(toolResultText(result))?.[1];
+  if (!id) return void 0;
+  const input2 = asRecord(args);
+  const attrs = asRecord(input2?.["attrs"]);
+  const parts = [input2?.["title"], input2?.["status"], input2?.["time"]];
+  for (const [key, value] of Object.entries(attrs ?? {})) {
+    if (["group", "tags", "标签", "tag"].includes(key) || value === null || value === void 0 || asRecord(value)?.["$dynamic"]) continue;
+    parts.push(typeof value === "string" ? value : eventText(value));
+  }
+  return { id, text: parts.filter((part) => typeof part === "string").join("\n") };
 }
 function contentText(value) {
   if (typeof value === "string") return value;
@@ -39325,6 +39430,9 @@ function createBoot(deps) {
       assertOpen();
       if (config2.autoMigrate && !migrated) {
         const report = await migrateDatabase(config2.databaseUrl, config2.adminDatabaseUrl);
+        if (report.applied.includes("028_transfer_waiting.sql") && report.applied.length < report.total) {
+          logger.warn("检测到旧迁移库：曾用默认工作区接收导入时，可在等待迁移中核对旧记录；未自动移动记忆。");
+        }
         if (report.vector?.iterativeScan === false) {
           logger.warn(`pgvector 降级：${report.vector.reason ?? "未知原因"}`);
         }
@@ -42287,11 +42395,13 @@ function compactProfiles(snapshot, budgetTokens, max) {
     const label = outline.owner === "user" ? "用户画像" : "工作区画像";
     const summary = outline.summary?.trim();
     const head = (summary || outline.title).replace(/\s+/g, " ").trim();
-    let line = `${label}：${head}（${outline.id}）`;
+    const display = head === label || head.startsWith(`${label}：`) || head.startsWith(`${label}:`) ? head : `${label}：${head}`;
+    let line = `${display}（${outline.id}）`;
     if (!fits(line)) continue;
     const visible = [];
     for (const member of outline.members.slice(0, 6)) {
-      const next = `${line}${visible.length === 0 ? "；索引：" : "、"}${member.title ?? member.id}（${member.id}）`;
+      if (entities.some((hit) => hit.id === member.id) || visible.some((hit) => hit.id === member.id)) continue;
+      const next = `${line}${visible.length === 0 ? "；索引：" : "、"}${member.title?.trim() || ""}（${member.id}）`;
       if (!fits(next)) continue;
       visible.push(residentEntity(member.id, member.title, member.updatedAt));
       line = next;
@@ -42314,18 +42424,33 @@ function compactProfiles(snapshot, budgetTokens, max) {
     entities
   };
 }
+function isReleaseReport(item) {
+  const title = item.title?.trim().slice(0, 180);
+  if (!title || item.pinned || /^(?:偏好|约定|用户边界|preference|policy)\s*[:：]/iu.test(title)) return false;
+  return /(?:^|[^\d.])v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?\s*(?:已(?:完成|发布|部署|上线|验收)|发布完成|released|shipped)(?:$|[\s:：，,。；;（(])/iu.test(title);
+}
 function compactSummaries(items, prefix, max, budgetTokens, name, share) {
   if (items.length === 0) return void 0;
   const limit = sectionTokenBudget(budgetTokens, share);
   const kept = [];
   const parts = [];
+  let overflow;
   for (const item of items) {
     if (kept.length >= max) break;
-    const label = `${item.title ?? item.snippet}（${item.id}）`;
+    if (kept.some((hit) => hit.id === item.id)) continue;
+    const head = item.title?.trim() || item.snippet;
+    const label = `${name === "preferences" && !kept.length ? head.replace(/^偏好[:：]\s*/u, "") : head}（${item.id}）`;
     const next = kept.length === 0 ? `${prefix}${label}` : `${prefix}${[...parts, label].join("；")}`;
-    if (kept.length > 0 && estimateTokens(next) > limit) break;
+    if (estimateTokens(next) > limit) {
+      overflow ??= { item, label };
+      continue;
+    }
     kept.push(item);
     parts.push(label);
+  }
+  if (!kept.length && overflow) {
+    kept.push(overflow.item);
+    parts.push(overflow.label);
   }
   if (kept.length === 0) return void 0;
   return {
@@ -42597,7 +42722,7 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
   const loadPreferences = async () => {
     if (options.residentPreferences !== void 0) {
       const items2 = await readDirectWithTimeout(
-        options.residentPreferences(preferenceLimit, directTimeoutMs),
+        options.residentPreferences(Math.min(20, preferenceLimit + 6 + excluded.size), directTimeoutMs),
         directTimeoutMs
       );
       return items2 === void 0 || excluded.size === 0 ? items2 : items2.filter((item) => !excluded.has(item.id));
@@ -42635,8 +42760,14 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
     ),
     legacyMode ? loadMemories() : void 0
   ]);
-  const profileSnapshot = directProfiles;
-  const fallbackPreferenceItems = directPreferences ?? (legacy === void 0 ? void 0 : visibleSummaries(legacy.preferences));
+  const directProfileCandidate = directProfiles === void 0 ? void 0 : compactProfiles(directProfiles, budgetTokens, profileLimit);
+  const indexed = new Set(directProfileCandidate?.entities.map((item) => item.id));
+  const selectedPreferences = directPreferences?.filter((item) => {
+    if (indexed.has(item.id) || isReleaseReport(item)) return false;
+    indexed.add(item.id);
+    return true;
+  });
+  const fallbackPreferenceItems = selectedPreferences ?? (legacy === void 0 ? void 0 : visibleSummaries(legacy.preferences));
   let candidates;
   let recalledStates;
   let fallbackReason;
@@ -42648,7 +42779,7 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
   );
   if (boardOutcome?.snapshot !== void 0 && staleReason === void 0) {
     usedBoards = true;
-    const profileCandidate2 = profileSnapshot !== void 0 ? compactProfiles(profileSnapshot, budgetTokens, profileLimit) : legacyMode ? compactBoardSummaries(
+    const profileCandidate2 = directProfiles !== void 0 ? directProfileCandidate : legacyMode ? compactBoardSummaries(
       visible(boardOutcome.snapshot.profile ?? []),
       "画像：",
       profileLimit,
@@ -42720,7 +42851,7 @@ async function buildResident(engine, context, budgetTokens = DEFAULT_RESIDENT_BU
       const hit = stateById.get(item.id);
       return hit === void 0 ? [] : [hit];
     });
-    const profileCandidate2 = profileSnapshot !== void 0 ? compactProfiles(profileSnapshot, budgetTokens, profileLimit) : legacyMode && memories !== void 0 && memories.profile.length > 0 ? compactSummaries(memories.profile, "画像：", profileLimit, budgetTokens, "profile", RESIDENT_SECTION_SHARES.profile) : void 0;
+    const profileCandidate2 = directProfiles !== void 0 ? directProfileCandidate : legacyMode && memories !== void 0 && memories.profile.length > 0 ? compactSummaries(memories.profile, "画像：", profileLimit, budgetTokens, "profile", RESIDENT_SECTION_SHARES.profile) : void 0;
     const lazyPreferences = legacyMode && fallbackPreferenceItems === void 0 && preferences !== void 0 ? await preferences(preferenceLimit).catch(() => void 0) : void 0;
     const fallbackPreferences = fallbackPreferenceItems ?? lazyPreferences ?? (memories === void 0 ? void 0 : visibleSummaries(memories.preferences));
     const preferenceCandidate2 = fallbackPreferences === void 0 ? void 0 : compactSummaries(fallbackPreferences, "偏好：", preferenceLimit, budgetTokens, "preferences", RESIDENT_SECTION_SHARES.preferences);
@@ -42967,7 +43098,8 @@ function stepKeyOf(position) {
 }
 var RECALL_INTENT = /(?:上次|上回|上一次|此前(?:说|记录|约定|提到|的)|之前(?:说|记录|约定|提到|的)|以前(?:说|记录|做过|的)|原来(?:说|记录|是|的)|早先|先前|刚才|刚刚|还记得|记得(?:上次|之前|我们|那时)|忘了|继续(?:上次|之前|原来|那个)|接着(?:上次|之前|做|来)|回到(?:上次|之前)|恢复(?:上次|之前|原|到)|重试|报错|失败|异常|排查|怎么修|怎么改|定位(?:到|一下)?|根因|回归|回滚|进度|进展|做到哪|到哪了|last\s+time|previously|earlier|remember|continue\s+from|resume|pick\s+up\s+where)/i;
 function hasRecallIntent(text2) {
-  return text2.trim().length > 0 && RECALL_INTENT.test(text2);
+  const request = text2.trim();
+  return request.length > 0 && (RECALL_INTENT.test(request) || !!memoryRequestTopic(request));
 }
 var COMMON_WORDS = /* @__PURE__ */ new Set([
   "api",
@@ -43261,29 +43393,31 @@ function exactTokens(text2) {
   for (const match of text2.matchAll(COMMIT_TOKEN2)) tokens.push(match[0]);
   return uniqueTokens(tokens);
 }
+function prefetchAnchorsMatch(argumentsText, resultText) {
+  const anchors = (text2) => new Set([
+    ...exactTokens(text2),
+    ...[...text2.matchAll(QUOTED_ANCHOR)].map((match) => match[1] ?? match[2] ?? "")
+  ].map((value) => value.replace(/\\/gu, "/").replace(/^\.\//u, "")));
+  const requested = anchors(argumentsText);
+  const returned = anchors(resultText);
+  return requested.size > 0 && requested.size === returned.size && [...requested].every((value) => returned.has(value));
+}
 function buildT1QueryPlan(input2) {
   const eventText2 = input2.eventText?.trim() ?? "";
   const userText = input2.userText?.trim() ?? "";
   const argumentsText = input2.toolArguments?.trim() ?? "";
   const resultText = input2.toolResult?.trim() ?? "";
   const toolName = input2.toolName?.trim() ?? "";
-  const fulltext = uniqueTokens([
-    ...exactTokens(eventText2),
-    ...exactTokens(userText),
-    ...exactTokens(argumentsText),
-    ...exactTokens(resultText)
-  ]).slice(0, 24).join(" ").slice(0, FULLTEXT_LIMIT);
+  const failed = input2.failedTool === true && resultText.length > 0;
+  const source = failed ? resultText : eventText2 || userText || resultText || argumentsText;
+  const fulltext = exactTokens(source).slice(0, 24).join(" ").slice(0, FULLTEXT_LIMIT);
   let vector = "";
-  if (input2.failedTool === true && resultText.length > 0) {
+  if (failed) {
     vector = `工具失败${toolName.length === 0 ? "" : ` ${toolName}`}：${truncate(resultText, VECTOR_EXCERPT)}`;
-  } else if (eventText2.length > 0) {
-    vector = truncate(eventText2, VECTOR_EXCERPT);
-  } else if (userText.length > 0) {
-    vector = truncate(userText, VECTOR_EXCERPT);
+  } else if (eventText2 || userText || resultText) {
+    vector = truncate(source, VECTOR_EXCERPT);
   } else if (argumentsText.length > 0) {
     vector = truncate(`${toolName.length === 0 ? "" : `${toolName} `}${argumentsText}`, VECTOR_EXCERPT);
-  } else if (resultText.length > 0) {
-    vector = truncate(resultText, VECTOR_EXCERPT);
   }
   vector = vector.slice(0, VECTOR_LIMIT);
   const query = truncate(uniqueTokens([vector, fulltext]).join(" "), QUERY_LIMIT);
@@ -43501,7 +43635,7 @@ var MAX_ASSISTANT_INPUT = 12e3;
 var MAX_ASSISTANT_SIGNALS = 3;
 var CODE_FENCE = /```[\s\S]*?```/g;
 var INLINE_CODE = /`[^`\n]*`/g;
-var PREFERENCE = /(?:记住|记一下|记下|别忘|不要忘|以后|今后|下次|往后|每次|总是|永远|千万别|不要再|别再|偏好|我喜欢|我不喜欢|我习惯|我要求|我希望|我倾向|我更(?:喜欢|愿意)|prefer|from\s+now\s+on|\balways\b|\bnever\b|\bremember\b)/i;
+var PREFERENCE = /(?:记住|记一下|记下|别忘|不要忘|以后|今后|下次|往后|每次|总是|永远|千万别|不要再|别再|偏好|我(?:还是|仍然|一直|更)?不?喜欢|我习惯|我要求|我希望|我倾向|我更(?:喜欢|愿意)|prefer|from\s+now\s+on|\balways\b|\bnever\b|\bremember\b)/i;
 var DECISION = /(?:我们决定|我决定|已经决定|决定(?:用|采用|选|改)|定稿|最终(?:方案|决定)|就用|采用|按这个来|结论是|定为|设为默认|we\s+decided|\bdecision\b|we(?:'ll|\s+will)\s+use|final\s+(?:plan|decision))/i;
 var CORRECTION = /(?:纠正|更正|说错|收回|其实不是|不是[^。！？!?\n]{1,40}而是|更正一下|\bcorrection\b|\bactually\b)/i;
 var CONSTRAINT_STRONG = /(?:以后|今后|每次|永远|千万不要|不要再|别再|禁止|不允许|只能|不要(?:再|在|把|让))/i;
@@ -43509,14 +43643,15 @@ var CONSTRAINT_WEAK = /(?:必须|务必|一定要|只能|不要|不能|禁止|�
 var SELF_FACT = /(?:我是|我的|我在|我用|我用的是|我们用的是|本机|这台|\bworkspace\b|\bmy\s+(?:machine|repo|project)\b|\bi\s+(?:use|am\s+using)\b)/i;
 var PROJECT_FACT = /(?:仓库|项目|路径|端口|版本|环境|数据库|生产|repo(?:sitory)?|\bpath\b|\bport\b|\bversion\b|\bdatabase\b|\benvironment\b)/i;
 var PROJECT_ASSERTION = /(?:是|用|在|为|：|:)/;
-var ROOT_CAUSE = /(?:根因|根本原因|原因是|问题出在|问题在于|定位到|定位在|导致(?:了)?|触发(?:了)?|root\s+cause|caused\s+by|the\s+(?:issue|problem|bug)\s+(?:is|was))/i;
+var ROOT_CAUSE = /(?:(?:根因|根本原因)\s*(?:是|在|为|[:：])|原因是|问题出在|问题在于|定位到|定位在|导致|触发了|触发(?:异常|故障|错误|死锁|超时|崩溃|回滚)|root\s+cause\s*(?:is|was|:)|caused\s+by|the\s+(?:issue|problem|bug)\s+(?:is|was))/i;
+var HYPOTHETICAL = /(?:是否|可能|如果|假如|避免|防止|看看|接下来|打算|准备|计划|我会先)[^，,：:]{0,18}?(?:导致|触发|根因|原因是|定位到|测试通过|验证通过)|(?:不把|不能把|不应把|不要把|即使|即便|假设)\s*(?:测试|验证|验收)通过|(?:测试|验证|验收)通过\s*(?:不等于|不意味着|不代表|并非)/gu;
 var CONCLUSION = /(?:结论(?:是|为|：|:)|排障结论|已确认|确认(?:了|为)|验证(?:通过|成功)|测试通过|修复(?:了|完成)|已修复|解决(?:了|完成)|已解决|最终(?:结论|方案))/i;
 var STAGE_DONE = /(?:阶段(?:完成|收尾|结束)|第[0-9一二三四五六七八九十]+阶段(?:完成|结束)|第[0-9一二三四五六七八九十]+步(?:完成|结束|做完)|已完成(?:第[0-9一二三四五六七八九十]+阶段|阶段|任务|全部)|任务(?:完成|结束)|全部完成|收尾完成|验收通过|里程碑|phase\s*\d+\s*(?:done|complete)|stage\s+\d+\s+(?:done|complete))/i;
-var PROJECT_ISSUE = /(?:遗漏|漏掉|漏了|缺少|缺失|未覆盖|未实现|未处理|没有覆盖|缺陷|回归|regression|失败原因|无法(?:运行|解析|启动|加载)|不兼容|破坏性|已知限制)/i;
+var PROJECT_ISSUE = /(?:遗漏|漏掉|漏了|缺少|缺失|未覆盖|未实现|未处理|没有覆盖|缺陷|回归(?!测试|用例|验证|检查)|regression(?!\s+tests?)|失败原因|(?:构建|测试|部署|启动|安装|运行|加载|验证|重试)失败|无法(?:运行|解析|启动|加载)|不兼容|破坏性|已知限制)/i;
 var NEGATED_ISSUE = /(?:\b(?:no|zero|without)\b\s+(?:obvious\s+)?(?:errors?|failures?|bugs?|issues?)|0\s*(?:errors?|failures?|bugs?)|(?:没有|无|未发现|不存在)(?:明显)?(?:的)?(?:错误|失败|缺陷|遗漏|问题))/gi;
-var VERSION_CONTEXT = /(?:版本|version|发布|release|升级|bump|tag)/i;
-var SEMVER = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/;
-var PRODUCT_VERSION = /(?:OMB|DSH|oh-my-bigbluefish|插件|包)\s*v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/i;
+var VERSION_CONTEXT = /(?:版本|\bversion\b|发布|\brelease\b|升级|\bbump\b|\btag\b|部署|上线|回滚|已提交|已完成|验收|安装了|当前使用)/i;
+var SEMVER = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/i;
+var COMMIT_INDEX = /^\|?\s*`?[0-9a-f]{7,40}`?\s*\|/iu;
 var COMMIT_CONTEXT = /(?:commit|提交|sha|哈希|HEAD|revision)/i;
 var COMMIT_HASH2 = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
 var GITHUB_LINK = /https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:issues|pull|releases|commit|actions|discussions|blob|tree)\/[^\s)）]+/i;
@@ -43524,9 +43659,6 @@ var OPEN_QUESTION = /(?:未决|待定|待确认|尚未(?:确认|实现|完成)|�
 var SHORT_CONFIRMATION = /^(?:好|好的|好啊|好滴|好呀|可以|可以的|行|行的|行吧|就这样|就这个|就按这个|没问题|没毛病|对|对的|没错|同意|准了|安排|干吧|开始吧|嗯|嗯嗯|ok|okay|yes|yep|yeah|sure|sounds good|go ahead|do it|lgtm)$/i;
 var PROPOSAL = /(?:方案|计划|步骤|建议|我准备|我打算|我计划|接下来(?:我)?(?:会|先|将)|下一步(?:我)?(?:会|先|将)|可以这样|按以下|执行计划|分[0-9一二三四五六七八九十]+步|先[^。！？!?\n]{0,40}再|proposal|\bplan\b|\bsteps?\b|i(?:'ll|\s+will)|let's|we\s+could)/i;
 var NUMBERED_PLAN = /(?:^|\n)\s*(?:1[.、)]|一[、.]|第一步)/;
-function withoutCode(input2) {
-  return input2.replace(CODE_FENCE, " ").replace(INLINE_CODE, " ");
-}
 function withoutFencedCode(input2) {
   return input2.replace(CODE_FENCE, " ");
 }
@@ -43541,13 +43673,13 @@ function excerpt(input2, limit = MAX_SIGNAL_TEXT) {
   if (last >= 55296 && last <= 56319) end -= 1;
   return `${text2.slice(0, end)}…`;
 }
-function sentences(input2) {
-  return withoutCode(input2).split(/[。！？!?；;\n]+/).map((part) => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, "").trim()).filter((part) => part.length > 0);
+function sentences(input2, keepQuestion = false) {
+  return withoutFencedCode(input2).split(keepQuestion ? /[。！!；;\n]+|(?<=[?？])/u : /[。！？!?；;\n]+/u).map((part) => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, "").trim()).filter((part) => part.length > 0);
 }
-function assistantSentences(input2) {
-  return withoutFencedCode(input2).split(/[。！？!?；;\n]+/).map((part) => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, "").trim()).filter((part) => part.length > 0);
-}
+var LOOKUP_QUESTION = /^(?:(?:请问|你还记得|还记得|你记得|为什么|怎么|如何|是否|有没有|能否|能不能)|(?:我的?|上次|之前|这个|当前|项目|仓库|本机|环境|数据库|端口|版本|偏好)[^，,]{0,80}(?:哪个|哪些|是什么|是多少|在哪里|在哪儿|是否|[吗呢?？]$)|(?:do you remember|what (?:is|are|was|were)|which|why|how)\b)/iu;
+var EXPLICIT_RULE = /(?:请记住|记一下|我决定|我们决定|以后(?:不要|必须|统一)|每次(?:都|必须)|不要再|禁止|不允许|更正[：:]|纠正[：:])/u;
 function classify(sentence) {
+  if (LOOKUP_QUESTION.test(sentence.trim()) && !EXPLICIT_RULE.test(sentence)) return void 0;
   if (CORRECTION.test(sentence)) return { kind: "correction", strength: "strong" };
   if (PREFERENCE.test(sentence)) return { kind: "preference", strength: "strong" };
   if (DECISION.test(sentence)) return { kind: "decision", strength: "strong" };
@@ -43563,12 +43695,15 @@ function hasProjectIssue(sentence) {
 }
 function classifyAssistant(sentence) {
   if (GITHUB_LINK.test(sentence)) return "project-state";
-  if (VERSION_CONTEXT.test(sentence) && SEMVER.test(sentence) || PRODUCT_VERSION.test(sentence)) return "project-state";
-  if (COMMIT_CONTEXT.test(sentence) && COMMIT_HASH2.test(sentence)) return "project-state";
-  if (ROOT_CAUSE.test(sentence) || CONCLUSION.test(sentence)) return "finding";
-  if (STAGE_DONE.test(sentence)) return "stage";
+  if (!COMMIT_INDEX.test(sentence) || /(?:已|未)(?:发布|部署|上线|回滚|升级|提交)/u.test(sentence)) {
+    if (VERSION_CONTEXT.test(sentence) && SEMVER.test(sentence)) return "project-state";
+    if (COMMIT_CONTEXT.test(sentence) && COMMIT_HASH2.test(sentence)) return "project-state";
+  }
+  const asserted = sentence.replace(HYPOTHETICAL, " ");
+  if (ROOT_CAUSE.test(asserted) || CONCLUSION.test(asserted)) return "finding";
+  if (STAGE_DONE.test(asserted)) return "stage";
   if (hasProjectIssue(sentence)) return "project-state";
-  if (OPEN_QUESTION.test(sentence)) return "open-question";
+  if (OPEN_QUESTION.test(sentence.replace(/(?:未决|遗留)(?:问题|事项)?\s*[:：]\s*(?:暂无|无|没有)(?=$|[，,])/gu, " "))) return "open-question";
   return void 0;
 }
 function detectDurableSignals(input2, limit = MAX_SIGNALS) {
@@ -43576,32 +43711,36 @@ function detectDurableSignals(input2, limit = MAX_SIGNALS) {
   const limitValue = Number.isSafeInteger(limit) ? Math.max(1, Math.min(MAX_SIGNALS, limit)) : MAX_SIGNALS;
   const seen = /* @__PURE__ */ new Set();
   const signals = [];
-  for (const sentence of sentences(input2)) {
-    const text2 = excerpt(sentence);
+  const weak = [];
+  for (const sentence of sentences(input2, true)) {
+    const text2 = excerpt(sentence.replace(/[?？]$/u, ""));
     if (text2.length === 0 || seen.has(text2)) continue;
-    const classified = classify(sentence);
-    if (classified === void 0) continue;
+    const classified = classify(sentence.replace(INLINE_CODE, " "));
+    if (classified === void 0 || classified.strength === "weak" && weak.length >= limitValue) continue;
     seen.add(text2);
-    signals.push({ ...classified, text: text2, source: "user" });
+    const group = classified.strength === "strong" ? signals : weak;
+    group.push({ ...classified, text: text2, source: "user" });
     if (signals.length >= limitValue) break;
   }
-  return signals;
+  return [...signals, ...weak].slice(0, limitValue);
 }
-function detectAssistantSignals(input2, limit = MAX_ASSISTANT_SIGNALS) {
+function detectAssistantSignals(input2, limit = MAX_ASSISTANT_SIGNALS, alreadyCovered) {
   if (input2.trim().length === 0) return [];
   const limitValue = Number.isSafeInteger(limit) ? Math.max(1, Math.min(MAX_ASSISTANT_SIGNALS, limit)) : MAX_ASSISTANT_SIGNALS;
   const scoped = input2.length > MAX_ASSISTANT_INPUT ? `${input2.slice(0, MAX_ASSISTANT_INPUT / 2)}
 ${input2.slice(-MAX_ASSISTANT_INPUT / 2)}` : input2;
   const seen = /* @__PURE__ */ new Set();
   const signals = [];
-  for (const sentence of assistantSentences(scoped)) {
+  for (const sentence of sentences(scoped)) {
     if (sentence.length < 6) continue;
     const kind = classifyAssistant(sentence);
     if (kind === void 0) continue;
     const text2 = excerpt(sentence);
     if (text2.length === 0 || seen.has(text2)) continue;
     seen.add(text2);
-    signals.push({ kind, strength: "strong", text: text2, source: "assistant" });
+    const signal = { kind, strength: "strong", text: text2, source: "assistant" };
+    if (alreadyCovered?.(signal)) continue;
+    signals.push(signal);
     if (signals.length >= limitValue) break;
   }
   return signals;
@@ -43709,8 +43848,34 @@ function anchorTokens(text2) {
 function topicTokens(text2) {
   return [...new Set(tokenize(text2, 256).filter((token) => token.length >= 2 && !TOPIC_STOPWORDS.has(token)))];
 }
-function latinConcrete(token) {
-  return /^[a-z0-9][a-z0-9_.-]{2,}$/iu.test(token);
+var RULE = /(?:决定|规则|统一|以后|今后|不再|必须|禁止|采用|定为|默认|偏好|改用|约定|不要)/u;
+var PROHIBITION = /(?:不用|不要|不得|不许|禁止|不再|不允许|不能|严禁)/u;
+var NEGATIVE_RESULT = /(?:失败|错误|异常|未通过|未完成|未解决|未修复|未部署|不兼容|缺失|遗漏|无法)/u;
+var RELEASE_DONE = /(?:已完成|验收通过|已升级|升级完成|已交付|已发布)/u;
+var RELEASE_TARGET = /(?:升级|更新|提升|变更)(?:到|至|为)\s*(v?\d+\.\d+\.\d+(?:[-+][0-9a-z.-]+)?)\b/iu;
+function comparable(text2) {
+  return normalizeText(compact2(text2).replace(/\*\*|`/gu, ""));
+}
+function containsSignal(signal, written) {
+  if (signal.length < 2) return false;
+  for (let index = written.indexOf(signal); index !== -1; index = written.indexOf(signal, index + 1)) {
+    const suffix = written.slice(index + signal.length);
+    if (/^[\w]/u.test(signal) && /\w/u.test(written[index - 1] ?? "")) continue;
+    if (/\w$/u.test(signal) && /^(?:\w|[.+-]\w)/u.test(suffix)) continue;
+    return true;
+  }
+  return false;
+}
+function assistantSignalAlreadyWritten(signal, write) {
+  const text2 = comparable(signal.text);
+  const written = comparable(write);
+  if (containsSignal(text2, written)) return true;
+  if (signal.kind !== "project-state" || !RELEASE_DONE.test(text2)) return false;
+  const target = RELEASE_TARGET.exec(text2)?.[1];
+  if (target === void 0 || NEGATIVE_RESULT.test(text2) || OPEN_QUESTION.test(text2) || hasProjectIssue(text2)) return false;
+  const work = text2.replace(RELEASE_TARGET, " ").replace(/(?:由|从)\s*v?\d+\.\d+\.\d+\b/u, " ").replace(/(?:本轮|本次|已完成|版本|审查|优化|修复|改进)/gu, " ").match(/[\p{L}\p{N}]{2,}|\d/gu);
+  if (!work) return false;
+  return written.split(/[。！？!?；;\n]/u).some((part) => RELEASE_DONE.test(part) && anchorTokens(part).includes(target) && work.every((token) => part.includes(token)));
 }
 function matchWrittenSignal(signalText, writtenText, originText) {
   const signal = compact2(signalText).replace(/…$/u, "");
@@ -43718,50 +43883,55 @@ function matchWrittenSignal(signalText, writtenText, originText) {
   if (signal.length === 0 || written.length === 0) {
     return { score: 0, matched: 0, required: 1, contains: false };
   }
-  const normalizedSignal = normalizeText(signal);
-  const normalizedWritten = normalizeText(written);
-  const contains = normalizedSignal.length >= 2 && normalizedWritten.includes(normalizedSignal);
-  if (contains) {
+  const normalizedSignal = comparable(signal);
+  const normalizedWritten = comparable(written);
+  if (containsSignal(normalizedSignal, normalizedWritten)) {
     return { score: 1, matched: 1, required: 1, contains: true, via: "contains" };
   }
+  const miss = { score: 0, matched: 0, required: 1, contains: false };
   const writtenTokens = new Set(tokenize(written, 2048));
-  const anchors = [...anchorTokens(signal), ...originText === void 0 ? [] : anchorTokens(originText)];
-  if (anchors.some((anchor2) => normalizedWritten.includes(anchor2))) {
-    return { score: 1, matched: 1, required: 1, contains: false, via: "anchor" };
+  const anchors = anchorTokens(signal);
+  if (anchors.some((anchor2) => !containsSignal(anchor2, normalizedWritten))) return miss;
+  const concrete = normalizedSignal.match(/[a-z0-9]+/gu) ?? [];
+  const missing = concrete.filter((token) => !writtenTokens.has(token));
+  if (NEGATIVE_RESULT.test(signal) && !NEGATIVE_RESULT.test(written)) return miss;
+  if (/^(?:以后|今后|不要再|禁止)/u.test(signal) && (!RULE.test(written) || PROHIBITION.test(signal) !== PROHIBITION.test(written))) return miss;
+  const conclusion = WRITE_CONCLUSION.test(written);
+  if (originText && RULE.test(written) && VERSION_CONTEXT.test(signal) && VERSION_CONTEXT.test(written) && missing.every((token) => /^(?:patch|minor|major)$/u.test(token))) {
+    const version2 = SEMVER.exec(originText)?.[0];
+    const details = topicTokens(originText).filter((token) => !/\d/u.test(token) && writtenTokens.has(token));
+    if (version2 && containsSignal(normalizeText(version2), normalizedWritten) && details.length >= 2) {
+      return { score: 1, matched: 1, required: 1, contains: false, via: "anchor" };
+    }
   }
-  const signalTokens = topicTokens(signal);
-  if (signalTokens.length === 0) {
-    return { score: 0, matched: 0, required: 1, contains: false };
-  }
+  if (missing.length > 0) return miss;
+  const anchorParts = new Set(anchors.filter((anchor2) => /[.\\/_-]/u.test(anchor2)).flatMap((anchor2) => tokenize(anchor2)));
+  const signalTokens = topicTokens(signal.replace(/(?:已完成|已确认|已修复|已解决)/gu, " ")).filter((token) => !anchorParts.has(token));
+  if (signalTokens.length === 0) return miss;
   const matchedSignal = signalTokens.reduce((count, token) => count + (writtenTokens.has(token) ? 1 : 0), 0);
   const signalCoverage = matchedSignal / signalTokens.length;
-  const conclusion = WRITE_CONCLUSION.test(written);
-  const concreteShared = signalTokens.some((token) => latinConcrete(token) && writtenTokens.has(token));
-  const originTokens = originText === void 0 ? [] : topicTokens(originText);
-  const matchedOrigin = originTokens.reduce((count, token) => count + (writtenTokens.has(token) ? 1 : 0), 0);
-  const originCoverage = originTokens.length === 0 ? 0 : matchedOrigin / originTokens.length;
-  const required2 = signalTokens.length <= 4 ? Math.min(2, signalTokens.length) : Math.max(3, Math.ceil(signalTokens.length * 0.3));
-  if (matchedSignal >= required2 && signalCoverage >= (required2 <= 2 ? 0.5 : 0.3)) {
+  const required2 = signalTokens.length <= 4 ? 2 : Math.max(3, Math.ceil(signalTokens.length * 0.3));
+  if (matchedSignal >= required2) {
     return { score: signalCoverage, matched: matchedSignal, required: required2, contains: false, via: "coverage" };
   }
-  const minOriginTokens = originTokens.length > 8 ? 3 : 2;
-  if (conclusion && originCoverage >= 0.3 && matchedOrigin >= minOriginTokens) {
-    return { score: originCoverage, matched: matchedOrigin, required: minOriginTokens, contains: false, via: "topic" };
+  if (conclusion && originText && matchedSignal >= 2) {
+    const originTokens = topicTokens(originText);
+    const matchedOrigin = originTokens.filter((token) => writtenTokens.has(token)).length;
+    if (matchedOrigin >= 3 && matchedOrigin >= originTokens.length * 0.3) {
+      return { score: matchedOrigin / originTokens.length, matched: matchedOrigin, required: 3, contains: false, via: "topic" };
+    }
   }
-  if (conclusion && concreteShared) {
-    return { score: Math.max(signalCoverage, 0.5), matched: Math.max(matchedSignal, 1), required: 1, contains: false, via: "topic" };
+  if (signalTokens.length <= 2 && matchedSignal === 1 && concrete.some((token) => token.length >= 3) && RULE.test(signal) && RULE.test(written)) {
+    return { score: signalCoverage, matched: matchedSignal, required: 1, contains: false, via: "topic" };
   }
-  return { score: Math.max(signalCoverage, originCoverage), matched: matchedSignal, required: required2, contains: false };
-}
-function writtenSignalMatches(signalText, writtenText, originText) {
-  const match = matchWrittenSignal(signalText, writtenText, originText);
-  return match.contains || match.via !== void 0;
+  return { score: signalCoverage, matched: matchedSignal, required: required2, contains: false };
 }
 
 // plugin/v7/memory-check.ts
 var SESSION_LIMIT = 256;
 var SIGNAL_PER_MESSAGE_LIMIT = 3;
 var PENDING_LIMIT = 4;
+var RECENT_WRITE_LIMIT = 4;
 var MAX_ORIGIN_CHARS2 = 2e3;
 var MAX_EXCERPT = 140;
 var FORCED_LIMIT = 4;
@@ -43834,6 +44004,13 @@ function numberOrUndefined(value) {
 function stringOrUndefined(value) {
   return typeof value === "string" && value.length > 0 ? value : void 0;
 }
+function isRecent(write, position) {
+  const turns = write.turn === void 0 || position.turn === void 0 ? void 0 : position.turn - write.turn;
+  const steps = write.step === void 0 || position.step === void 0 ? void 0 : position.step - write.step;
+  if (turns === void 0 && steps === void 0) return false;
+  if (turns !== void 0 && (turns < 0 || turns >= CHECKPOINT_EXPIRY_TURNS)) return false;
+  return steps === void 0 || steps < CHECKPOINT_EXPIRY_STEPS && (steps >= 0 || (turns ?? 0) > 0);
+}
 function sameTurn(itemTurn, writeTurn) {
   return itemTurn !== void 0 && writeTurn !== void 0 && itemTurn === writeTurn;
 }
@@ -43893,24 +44070,11 @@ var MemoryCheckpointLedger = class {
     if (state.assistantHash === digest2) return;
     state.assistantHash = digest2;
     state.lastAssistantText = compact3(trimmed).slice(0, LAST_ASSISTANT_LIMIT);
-    const signals = detectAssistantSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT);
-    if (signals.length === 0) {
-      this.scheduleSave(sessionId);
-      return;
-    }
-    const fresh = [];
-    for (const signal of signals) {
-      const key = signalKey(signal);
-      if (state.seenAssistant.includes(key)) continue;
-      state.seenAssistant.push(key);
-      fresh.push(signal);
-    }
+    const writes = state.recentWrites.filter((write) => isRecent(write, position));
+    const fresh = detectAssistantSignals(trimmed, SIGNAL_PER_MESSAGE_LIMIT, (signal) => state.seenAssistant.includes(signalKey(signal)) || writes.some((write) => assistantSignalAlreadyWritten(signal, write.text)));
+    state.seenAssistant.push(...fresh.map(signalKey));
     while (state.seenAssistant.length > SEEN_ASSISTANT_LIMIT) state.seenAssistant.shift();
-    if (fresh.length === 0) {
-      this.scheduleSave(sessionId);
-      return;
-    }
-    this.pushSignals(state, fresh, position);
+    if (fresh.length > 0) this.pushSignals(state, fresh, position);
     this.scheduleSave(sessionId);
   }
   /**
@@ -43921,17 +44085,24 @@ var MemoryCheckpointLedger = class {
   observeCompaction(sessionId, kind, compactionId, position = {}) {
     this.hydrateLater(sessionId);
     const state = this.stateOf(sessionId);
-    const key = compactionId === void 0 || compactionId.length === 0 ? "compaction" : `compaction:${compactionId}`;
-    state.onboarded = false;
-    const existing = state.forced.find((item) => item.key === key);
+    this.expireBefore(state, position);
+    const id = stringOrUndefined(compactionId);
+    const cycles = state.forced.filter((item) => item.reason === "compaction").reverse();
+    const identified = id === void 0 ? void 0 : cycles.find((item) => item.compactionId === id || item.key === `compaction:${id}`);
+    const existing = identified ?? cycles.find((item) => item.renders === 0 && (id === void 0 || item.compactionId === void 0));
     const text2 = `宿主压缩了上下文（${kind}）。压缩已发生；关键结论/错误/版本/链接/未决问题没落库就先补写。`;
     if (existing !== void 0) {
-      existing.text = text2;
+      existing.compactionId ??= id;
+      if (kind !== "compaction/prune") existing.text = text2;
       this.scheduleSave(sessionId);
       return;
     }
+    state.onboarded = false;
+    state.recentWrites = [];
+    if (id === void 0) state.seq += 1;
     this.pushForced(state, {
-      key,
+      key: id === void 0 ? `compaction-anon:${state.seq}` : `compaction:${id}`,
+      compactionId: id,
       reason: "compaction",
       source: "system",
       text: text2,
@@ -44010,20 +44181,16 @@ var MemoryCheckpointLedger = class {
       return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 };
     }
     this.hydrateLater(sessionId);
-    const state = this.sessions.get(sessionId);
-    if (state === void 0) {
-      return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 };
-    }
-    return this.applyWrite(state, position, write);
+    return this.applyWrite(this.stateOf(sessionId), position, write);
   }
   /** 生产入口：先恢复该会话的持久化检查点，再按写入正文选择性销账。 */
   async noteWriteAsync(sessionId, position = {}, write) {
     if (this.disposed) {
       return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 };
     }
+    const state = this.stateOf(sessionId);
     await this.hydrateWithin(sessionId);
-    const state = this.sessions.get(sessionId);
-    if (state === void 0) {
+    if (this.disposed || this.sessions.get(sessionId) !== state) {
       return { matchedSignals: 0, matchedForced: 0, remainingSignals: 0, remainingForced: 0 };
     }
     return this.applyWrite(state, position, write);
@@ -44183,12 +44350,17 @@ var MemoryCheckpointLedger = class {
         remainingForced: state.forced.length
       };
     }
+    this.expireBefore(state, position);
+    if (position.turn !== void 0 || position.step !== void 0) {
+      state.recentWrites.push({ ...position, text: writeText.slice(0, MAX_ORIGIN_CHARS2) });
+      while (state.recentWrites.length > RECENT_WRITE_LIMIT) state.recentWrites.shift();
+    }
     const writtenEntityId = write?.entityIds?.[0];
     let matchedSignals = 0;
     const keptSignals = [];
     for (const item of state.pending) {
       const match = matchWrittenSignal(item.text, writeText, item.originText);
-      if (!writtenSignalMatches(item.text, writeText, item.originText)) {
+      if (match.via === void 0) {
         keptSignals.push(item);
         continue;
       }
@@ -44241,9 +44413,10 @@ var MemoryCheckpointLedger = class {
       const categories = /(结论|证据|测试|命令|文件|未决|根因|commit|版本|链接|错误|失败|修复|发布|tag)/iu;
       return categories.test(writeText) ? { matched: true, score: 1 } : { matched: false, score: 0 };
     }
-    const target = item.matchText ?? item.text;
-    const match = matchWrittenSignal(target, writeText);
-    return { matched: writtenSignalMatches(target, writeText), score: match.score };
+    const target = item.matchText ?? "";
+    const detail = target.slice(target.indexOf(" ") + 1).trim();
+    const match = matchWrittenSignal(detail, writeText);
+    return { matched: match.via !== void 0, score: match.score };
   }
   emitExpired(state, item, itemClass) {
     this.emit(state, {
@@ -44258,8 +44431,7 @@ var MemoryCheckpointLedger = class {
       excerptHash: hash2(compact3(item.text))
     });
   }
-  renderNow(sessionId, position) {
-    const state = this.stateOf(sessionId);
+  expireBefore(state, position) {
     const expired = (item) => item.expiresTurn !== void 0 && position.turn !== void 0 && position.turn >= item.expiresTurn || item.expiresStep !== void 0 && position.step !== void 0 && position.step >= item.expiresStep;
     const keptPending = [];
     for (const item of state.pending) {
@@ -44273,6 +44445,11 @@ var MemoryCheckpointLedger = class {
       else keptForced.push(item);
     }
     state.forced.splice(0, state.forced.length, ...keptForced);
+    state.recentWrites = state.recentWrites.filter((write) => isRecent(write, position));
+  }
+  renderNow(sessionId, position) {
+    const state = this.stateOf(sessionId);
+    this.expireBefore(state, position);
     const card = state.onboarded === true ? "" : ONBOARDING_TEXT;
     if (card.length > 0) state.onboarded = true;
     const pendingText = this.pendingText(state, position);
@@ -44345,6 +44522,7 @@ var MemoryCheckpointLedger = class {
     const state = {
       sessionId,
       pending: [],
+      recentWrites: [],
       seq: 0,
       seenAssistant: [],
       seenSettlements: [],
@@ -44472,6 +44650,7 @@ var MemoryCheckpointLedger = class {
     return {
       key: raw.key,
       reason,
+      compactionId: stringOrUndefined(raw.compactionId) ?? (raw.key.startsWith("compaction:") ? raw.key.slice("compaction:".length) : void 0),
       source: isSource(raw.source) ? raw.source : reason === "compaction" ? "system" : "task",
       text: raw.text,
       ...stringOrUndefined(raw.matchText) === void 0 ? {} : { matchText: stringOrUndefined(raw.matchText) },
@@ -45113,9 +45292,11 @@ function createHostHooks(deps) {
       return [];
     }
   };
-  const t1ExcludeIds = async (sessionId, turn) => {
-    const cooled = await cooledEntityIds(sessionId, turn);
-    return /* @__PURE__ */ new Set([...session.recentT1EntityIds(sessionId), ...cooled]);
+  const t1ExcludeIds = async (sessionId, turn, built, cooled) => {
+    const cached2 = session.residentCache.get(sessionId);
+    const resident = built ? keptEntityIds(built.receipt) : cached2?.turn === turn ? cached2?.keptIds ?? [] : [];
+    const cooldown = cooled ?? await cooledEntityIds(sessionId, turn);
+    return /* @__PURE__ */ new Set([...session.recentT1EntityIds(sessionId), ...resident, ...cooldown]);
   };
   const clearSessionState = (sessionId) => {
     session.clear(sessionId);
@@ -45252,20 +45433,19 @@ function createHostHooks(deps) {
         const writtenSessionId = sessionFromExec(exec)?.sessionId;
         if (writtenSessionId !== void 0) {
           const position2 = session.currentStep.get(writtenSessionId);
-          const ids = [...toolResultText(result).matchAll(/\b(?:mem|st|chn|grp)_[0-9a-f-]{36}\b/g)].map((match) => match[0]);
-          const writtenText = [
-            eventText(execRecord?.["arguments"]),
-            toolResultText(result)
-          ].filter((part) => part.trim().length > 0).join("\n");
+          const receipt = memoryWriteReceipt(result, execRecord?.["arguments"]);
+          if (!receipt) return decision;
+          const { id, text: writtenText } = receipt;
+          if (session.residentCache.get(writtenSessionId)?.keptIds.includes(id)) session.residentCache.delete(writtenSessionId);
           await session.noteMemoryWrite(
             writtenSessionId,
             position2 ?? {},
-            { text: writtenText, ...ids.length === 0 ? {} : { entityIds: [...new Set(ids)] } }
+            { text: writtenText, entityIds: [id] }
           );
           const turn = position2?.turn;
-          if (turn !== void 0 && ids.length > 0 && store.markSessionCooldown !== void 0) {
+          if (turn !== void 0 && store.markSessionCooldown !== void 0) {
             try {
-              await store.markSessionCooldown(writtenSessionId, [...new Set(ids)], turn);
+              await store.markSessionCooldown(writtenSessionId, [id], turn);
             } catch (error62) {
               logger.warn("记录召回冷却失败", messageOf8(error62));
             }
@@ -45312,7 +45492,7 @@ function createHostHooks(deps) {
       }
       const prefetched = callId === void 0 ? void 0 : session.prefetchedT1.get(callId)?.promise;
       if (callId !== void 0) session.prefetchedT1.delete(callId);
-      const reused = !failed && prefetched !== void 0 ? await withTimeout(prefetched, 500) : void 0;
+      const reused = !failed && prefetched !== void 0 && prefetchAnchorsMatch(argumentsText, resultText) ? await withTimeout(prefetched, 500) : void 0;
       let injected = reused?.text ?? "";
       let generatedNotice;
       if (injected.length === 0) {
@@ -45328,7 +45508,7 @@ function createHostHooks(deps) {
             },
             await t1ExcludeIds(sessionId, position?.turn),
             {
-              ...failed && resultText.length > 0 ? { error: resultText } : {},
+              ...resultText.length === 0 ? {} : failed ? { error: resultText } : { context: resultText },
               tool: [name, argumentsText].filter((part) => part.length > 0).join(" ")
             }
           ),
@@ -45397,9 +45577,10 @@ function createHostHooks(deps) {
     const cacheable = turn !== void 0;
     const cached2 = cacheable ? session.residentCache.get(sessionId) : void 0;
     let residentBuild;
+    let cooled;
     const cachedResident = cached2?.turn === turn ? cached2?.text : void 0;
     if (cachedResident === void 0) {
-      const cooled = await cooledEntityIds(sessionId, turn);
+      cooled = await cooledEntityIds(sessionId, turn);
       const excludeEntityIds = cooled.length === 0 ? void 0 : new Set(cooled);
       const built = await withTimeout(
         buildResident(
@@ -45434,10 +45615,12 @@ function createHostHooks(deps) {
     const toolText = lastToolText(record2["messages"]);
     const failure2 = lastToolFailure.get(sessionId);
     const failedNow = failure2?.failed === true && (failure2.turn === void 0 || turn === void 0 || failure2.turn === turn) && (failure2.step === void 0 || step === void 0 || step === failure2.step + 1);
+    const eventFocus = triggered?.scenario === "session-start" && userText?.trim() ? void 0 : triggered?.query.trim();
     const plan = buildT1QueryPlan({
-      ...triggered?.query !== void 0 && triggered.query.trim().length > 0 ? { eventText: triggered.query } : {},
+      ...eventFocus ? { eventText: eventFocus } : {},
       ...userText === void 0 ? {} : { userText },
-      ...toolText === void 0 ? {} : { toolResult: toolText },
+      // 成功结果由 post-execute 独立准入，不能在仅有工具消息的下一步绕过结果闸门。
+      ...!failedNow || toolText === void 0 ? {} : { toolResult: toolText },
       failedTool: failedNow
     });
     const eventSource = plan.query;
@@ -45448,7 +45631,7 @@ function createHostHooks(deps) {
     let notice;
     if (pendingImmediate !== void 0) {
       if (eventSource.length > 0) fingerprint3 = contentFingerprint2;
-    } else if (shouldRecallOnPreStep({ pending: triggered !== void 0, text: eventSource })) {
+    } else if (eventSource && shouldRecallOnPreStep({ pending: triggered !== void 0, text: eventSource })) {
       const alreadyRecalled = stepKey !== void 0 && session.t1Step.get(sessionId) === stepKey;
       if (!alreadyRecalled && session.lastT1.get(sessionId) !== contentFingerprint2) {
         const scenario = triggered?.scenario ?? scenarioForT1({
@@ -45468,12 +45651,9 @@ function createHostHooks(deps) {
             (captured) => {
               notice = captured;
             },
-            await t1ExcludeIds(sessionId, turn),
-            {
-              ...userText === void 0 ? {} : { intent: userText },
-              ...failedNow && toolText !== void 0 ? { error: toolText } : {},
-              ...toolText !== void 0 && !failedNow ? { context: toolText } : {}
-            }
+            await t1ExcludeIds(sessionId, turn, residentBuild, cooled),
+            // 已成功的工具结果在 post-execute 单独处理，不在下一步重放为用户意图。
+            failedNow && toolText?.trim() ? { error: toolText } : { intent: eventFocus || userText || eventSource }
           ),
           1500
         ) ?? "";
@@ -45511,7 +45691,7 @@ function createHostHooks(deps) {
     if (prepared === void 0) return decision;
     if (prepared.residentBuild !== void 0) {
       const { sessionId, turn, residentBuild: built } = prepared;
-      if (turn !== void 0) rememberSessionState(session.residentCache, sessionId, { turn, text: built.text });
+      if (turn !== void 0) rememberSessionState(session.residentCache, sessionId, { turn, text: built.text, keptIds: keptEntityIds(built.receipt) });
       const trace = turn === void 0 ? built.trace : { ...built.trace, turnId: String(turn) };
       void store.recordResidentTrace(trace).catch((error62) => {
         logger.warn("T0 常驻 trace 写入失败", messageOf8(error62));
@@ -45805,6 +45985,7 @@ function exactPathKeys(projectRoot, projectId, legacyKeys) {
   return [.../* @__PURE__ */ new Set([projectRoot, projectId, ...legacyKeys])].map(portablePathId);
 }
 function matchProject(project, targets) {
+  if (project.identityKind === "orphan" && project.projectId.startsWith("unknown:")) return void 0;
   const source = safeSourceProject(project);
   const exactKeys = new Set(source.legacyKeys);
   const sameLogical = (target) => source.identityKind !== "legacy-path" && source.identityKind !== "orphan" && target.projectId === source.projectId;
@@ -48545,6 +48726,98 @@ async function importPortableSnapshot(db, snapshot, options = {}) {
   };
 }
 
+// packages/v7/src/transfer/legacy-review.ts
+import { createHash as createHash15 } from "node:crypto";
+var UPGRADE = `select boundary.applied_at from omb.schema_migrations boundary
+  where boundary.name = '028_transfer_waiting.sql' and exists (
+    select 1 from omb.schema_migrations earlier
+    where earlier.name < boundary.name and earlier.applied_at < boundary.applied_at)`;
+async function upgradedFromLegacy(db) {
+  return (await db.queryWithin(1e3, UPGRADE)).rows.length > 0;
+}
+var PAGE_SIZE = 24;
+async function readPage(client, source, after, lock) {
+  const result = await client.query(
+    `with upgrade as (${UPGRADE})
+     select e.*, left(coalesce(nullif(v.title, ''), v.snippet, ''), 140) as label
+       from upgrade u join omb.entity e on e.updated_at < u.applied_at and e.created_at < u.applied_at
+       join omb.available_entity_view v on v.entity_id = e.id
+      where e.id > $1 and e.kind = 'memory' and e.is_current and e.archived_at is null and e.lifecycle = 'active'
+        and v.scope = 'project' and v.project_key = $2 and e.content_key is not null
+        and not exists (select 1 from omb.transfer_binding b where b.entity_id = e.id)
+        and not exists (select 1 from omb.attribute a where a.entity_id = e.id and a.value_kind = 'dynamic')
+        and exists (select 1 from omb.attribute a where a.entity_id = e.id and a.name = 'scope'
+                    and a.value = jsonb_build_object('kind','project','projectKey',$2::text))
+        and exists (select 1 from omb.evidence x where x.entity_id = e.id
+          having bool_and(coalesce(x.source_type = 'tool' and x.verification_status = 'unverified'
+            and x.source_id ~ '^portable:[0-9a-f]{24}$' and x.content_hash = e.content_key
+            and x.subject_key = left(encode(sha256(convert_to('portable','UTF8') || decode('00','hex') || convert_to(e.id,'UTF8')), 'hex'), 24), false)))
+        and not exists (select 1 from omb.audit_log l where l.target_ids @> array[e.id])
+      order by e.id limit $3 ${lock ? "for update of e" : ""}`,
+    [after, source.projectId, PAGE_SIZE + 1]
+  );
+  const rows = result.rows.slice(0, PAGE_SIZE);
+  const token = createHash15("sha256").update(JSON.stringify([
+    source.workspaceId,
+    source.projectId,
+    source.repositoryId,
+    after,
+    rows.map((row) => [row.id, row.revision, row.content_key, row.label, row.updated_at])
+  ])).digest("hex");
+  const page = {
+    workspaceId: source.workspaceId,
+    after,
+    token,
+    items: rows.map(({ id, label }) => ({ id, label })),
+    more: result.rows.length > PAGE_SIZE
+  };
+  return { rows, page };
+}
+async function previewLegacyPage(db, source, after) {
+  return db.transactionWithin(2e3, async (client) => (await readPage(client, source, after, false)).page);
+}
+function assertLegacySelection(page, review) {
+  const ids = new Set(page.items.map((item) => item.id));
+  if (review.token !== page.token || review.after !== page.after || review.ids.length === 0 || review.ids.length > PAGE_SIZE || new Set(review.ids).size !== review.ids.length || review.ids.some((id) => !ids.has(id))) {
+    throw new TransferError("preview-changed", "旧导入记录已改变，请重新核对");
+  }
+}
+async function queueLegacySelection(db, source, review, current) {
+  return db.transactionWithin(2e3, async (client) => {
+    await client.query("set local lock_timeout = '250ms'");
+    await client.query("select pg_advisory_xact_lock(hashtext('omb:portable-import'))");
+    const { rows, page } = await readPage(client, source, review.after, true);
+    assertLegacySelection(page, review);
+    const chosen = rows.filter((row) => review.ids.includes(row.id));
+    const ids = chosen.map((row) => row.id);
+    const batch = createHash15("sha256").update(JSON.stringify([page.token, ids])).digest("hex");
+    const project = { ...missingSourceProject(`review:${batch}`), rootHint: `legacy-${batch.slice(0, 8)}` };
+    const groupId = projectGroupId(project);
+    for (const id of ids) await invalidateDependencies(client, id, "patch");
+    await insertBindings(client, ids.map((entityId) => ({ entityId, binding: {
+      sourceKey: createHash15("sha256").update(`legacy-review:${entityId}`).digest("hex"),
+      groupId,
+      project,
+      waiting: true,
+      originalProjectKey: source.projectId
+    } })));
+    for (const row of chosen) {
+      await rebindEntity(client, row, { kind: "project", projectKey: pendingProjectKey(groupId) }, { waiting: true });
+    }
+    await insertAudit(client, {
+      actor: "user:owner",
+      actorKind: "user",
+      source: "web:transfer",
+      action: "transfer-legacy-reviewed",
+      targetIds: ids,
+      before: { workspaceId: source.workspaceId },
+      after: { groupId, waiting: ids.length }
+    });
+    if (!current()) throw new TransferError("preview-changed", "工作区发生变化，请重新核对");
+    return groupId;
+  });
+}
+
 // plugin/v7/web-transfer.ts
 function singleHeader(headers, name) {
   const value = headers[name];
@@ -48826,7 +49099,8 @@ function createTransferRoutes(ctx, options) {
         if (req.method === "GET") {
           const [groups, targetProjects2] = await Promise.all([listWaitingProjects(options.db), options.targets?.() ?? []]);
           const activity = options.activity?.();
-          sendJson(res, 200, { ok: true, groups, targetProjects: targetProjects2, ...activity === void 0 ? {} : { activity } });
+          const legacyReview = await upgradedFromLegacy(options.db).catch(() => false);
+          sendJson(res, 200, { ok: true, groups, targetProjects: targetProjects2, ...legacyReview ? { legacyReview } : {}, ...activity === void 0 ? {} : { activity } });
           return;
         }
         if (req.method !== "POST") {
@@ -48837,6 +49111,33 @@ function createTransferRoutes(ctx, options) {
         const value = body.ok && typeof body.value === "object" && body.value !== null && !Array.isArray(body.value) ? body.value : void 0;
         const groupId = value?.["groupId"];
         const workspaceId = value?.["workspaceId"];
+        if (value?.["action"] === "legacy-preview" || value?.["action"] === "legacy-queue") {
+          const after = value["after"];
+          if (typeof after !== "string" || after.length > 64 || after.includes("\0") || typeof workspaceId !== "string" || !workspaceId.trim() || workspaceId.length > 512) {
+            return fail2(res, 400, "body-invalid", "旧导入核对需要明确的原工作区和分页位置");
+          }
+          const signature2 = options.targetsSignature?.();
+          const current = () => !closed && signature2 === options.targetsSignature?.();
+          const targets2 = await options.targets?.() ?? [];
+          const source = targets2.find((item) => item.workspaceId === workspaceId);
+          if (!current() || !source || targets2.filter((item) => item.workspaceId === workspaceId || item.projectId === source.projectId).length !== 1) {
+            throw new TransferError("invalid-mapping", "原工作区缺失或项目身份有歧义");
+          }
+          const page = await previewLegacyPage(options.db, source, after);
+          if (!current()) throw new TransferError("preview-changed", "工作区已变化，请刷新");
+          if (value["action"] === "legacy-preview") return sendJson(res, 200, { ok: true, page });
+          const token = value["token"];
+          const ids = value["ids"];
+          if (typeof token !== "string" || !Array.isArray(ids) || !ids.every((id) => typeof id === "string")) {
+            return fail2(res, 400, "body-invalid", "必须确认预览中的记录");
+          }
+          const review = { after, token, ids };
+          assertLegacySelection(page, review);
+          const backupPath = await writeBackup(options.db);
+          const queued = await queueLegacySelection(options.db, source, review, current);
+          return sendJson(res, 200, { ok: true, groupId: queued, backupPath });
+        }
+        if (value?.["action"] !== void 0) return fail2(res, 400, "body-invalid", "未知等待区操作");
         if (typeof groupId !== "string" || !/^[0-9a-f]{40}$/u.test(groupId) || workspaceId !== null && (typeof workspaceId !== "string" || workspaceId.length === 0 || workspaceId.length > 512)) {
           fail2(res, 400, "body-invalid", "等待区分配需要项目 ID 与工作区 ID");
           return;
@@ -49089,10 +49390,10 @@ function createMigrationRuntime(ctx, options) {
 }
 
 // plugin/v7/instance.ts
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 
 // packages/v7/src/version.ts
-var OMB_VERSION = "7.7.1";
+var OMB_VERSION = "7.8.0";
 
 // plugin/v7/instance.ts
 var states = /* @__PURE__ */ new WeakMap();
@@ -49111,7 +49412,7 @@ function keyOf(config2) {
     timeZone: config2.timeZone,
     residentBudget: config2.residentBudget
   };
-  return createHash15("sha256").update(JSON.stringify(relevant)).digest("hex");
+  return createHash16("sha256").update(JSON.stringify(relevant)).digest("hex");
 }
 function lease(state, entry) {
   let disposal;

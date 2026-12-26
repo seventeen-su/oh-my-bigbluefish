@@ -337,10 +337,17 @@ describe('skills 说明与实现一致', () => {
 
 it('技能明确召回、动态缓存、后台投递和冲突保护的协议边界', async () => {
   const body = (name: string) => readFile(join(SKILLS_ROOT, name, 'SKILL.md'), 'utf8')
-  expect(await body('omb-recall')).toContain('实际来源种子')
+  const recall = await body('omb-recall')
+  expect(recall).toContain('实际来源种子')
+  expect(recall).toContain('实际主题才是相关性证据')
+  expect(recall).toContain('并列意图分别核对')
+  expect(recall).toContain('等待迁移的条目不参与常规召回')
   const memory = await body('omb-memory')
   expect(memory).toContain('跨项目读取不借用')
   expect(memory).toContain('相似建议暂不可用')
+  expect(memory).toContain('不把问句当成新的偏好声明')
+  expect(memory).toContain('相似建议不是写入')
+  expect(memory).toContain('版本发布报告不是偏好')
   expect(await body('omb-state')).toContain('失效、过期或报错的缓存不推进状态')
   const consolidate = await body('omb-consolidate')
   expect(consolidate).toContain('双方均为 `kept`')

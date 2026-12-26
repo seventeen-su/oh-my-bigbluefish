@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.7.1 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
+/*! oh-my-bigbluefish v7.8.0 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
 "use strict";
 (() => {
   // plugin/v7/client/copy.ts
@@ -59,6 +59,16 @@
     previousPage: "上一页",
     nextPage: "下一页",
     waitingTitle: "等待迁移",
+    legacyTitle: "核对旧版导入记录",
+    legacyHint: "此库从旧版升级。若曾把记忆导入默认工作区，优先用原快照“恢复早先的迁移”。没有快照时，选择当时的落点，仅列出有旧导入证据且未发现本地改动的静态记忆。导入证据不能证明归属。",
+    legacyChoose: "选择当时的工作区",
+    legacyInspect: "查看候选",
+    legacyEmpty: "这一页没有可核验的旧记录。其他记录保持原样。",
+    legacyWarning: "只勾选应迁往同一项目的记录。确认后先备份，勾选项将离开原工作区、暂停召回。请刷新列表并为该批次手动指定目标。",
+    legacyConfirm: "确认移入等待区",
+    legacyQueued: "所选记录已进入等待区。请刷新并为新批次保存目标。",
+    legacyBatch: "刚核对的批次",
+    manualTarget: "等待手动指定",
     waitingHint: "未匹配的项目可自动匹配，也可手动指定目标工作区。调整只影响还在等待的实体，不移动已迁移的实体。刷新列表查看最新状态。",
     waitingIdle: "尚未读取等待列表。",
     waitingStale: "正在显示上次读取的记录。刷新成功后才能保存目标。",
@@ -161,6 +171,16 @@
     previousPage: "Previous page",
     nextPage: "Next page",
     waitingTitle: "Waiting migrations",
+    legacyTitle: "Review earlier imports",
+    legacyHint: "This database was upgraded. If you imported into the default workspace, prefer recovery with the original snapshot. Otherwise select the previous workspace to inspect static memories with import evidence and no detected local changes. Import evidence does not prove ownership.",
+    legacyChoose: "Select the previous workspace",
+    legacyInspect: "Review candidates",
+    legacyEmpty: "No verifiable records on this page. Other records remain unchanged.",
+    legacyWarning: "Select only memories that belong together. After a backup, selected items leave the old workspace and stop appearing in recall. Refresh and assign this batch manually.",
+    legacyConfirm: "Confirm move to waiting list",
+    legacyQueued: "Selected memories are waiting. Refresh and save a destination for the batch.",
+    legacyBatch: "Last reviewed batch",
+    manualTarget: "Awaiting manual assignment",
     waitingHint: "Projects can match automatically or be assigned a workspace. Changes affect only entities still waiting, not ones already migrated. Refresh the list to check its status.",
     waitingIdle: "The waiting list has not been loaded.",
     waitingStale: "Showing previously loaded entries. Refresh the list before saving a destination.",
@@ -410,7 +430,7 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
     return isResult(value) && Array.isArray(targetProjects) && targetProjects.every(isWorkspace) && (value.planToken === void 0 || typeof value.planToken === "string" && /^[0-9a-f]{64}$/iu.test(value.planToken)) && Array.isArray(projects) && projects.every((project) => recordOf(project) && typeof project.ref === "string" && typeof project.projectId === "string" && typeof project.rootHint === "string" && (project.matchedWorkspaceId === void 0 || typeof project.matchedWorkspaceId === "string"));
   }
   function isWaitingList(value) {
-    return recordOf(value) && value.ok === true && (value.activity === void 0 || value.activity === "idle" || value.activity === "busy" || value.activity === "disabled" || value.activity === "unavailable") && Array.isArray(value.targetProjects) && value.targetProjects.every(isWorkspace) && Array.isArray(value.groups) && value.groups.every((group) => recordOf(group) && typeof group.id === "string" && typeof group.projectId === "string" && typeof group.rootHint === "string" && countOf(group.entities) && (group.requestedWorkspaceId === void 0 || typeof group.requestedWorkspaceId === "string") && (group.sourceWorkspaceId === void 0 || typeof group.sourceWorkspaceId === "string"));
+    return recordOf(value) && value.ok === true && (value.activity === void 0 || value.activity === "idle" || value.activity === "busy" || value.activity === "disabled" || value.activity === "unavailable") && Array.isArray(value.targetProjects) && value.targetProjects.every(isWorkspace) && (value.legacyReview === void 0 || typeof value.legacyReview === "boolean") && Array.isArray(value.groups) && value.groups.every((group) => recordOf(group) && typeof group.id === "string" && typeof group.projectId === "string" && typeof group.rootHint === "string" && countOf(group.entities) && (group.requestedWorkspaceId === void 0 || typeof group.requestedWorkspaceId === "string") && (group.sourceWorkspaceId === void 0 || typeof group.sourceWorkspaceId === "string"));
   }
   async function readSnapshot(file) {
     if (file.size > MAX_PORTABLE_SNAPSHOT_BYTES) throw new TransferIssue("fileTooLarge");
@@ -506,6 +526,20 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
         if (!isWaitingList(value)) throw new TransferIssue("invalidResponse");
         return value;
       },
+      async previewLegacy(workspaceId, after, signal) {
+        const value = await requestJson("waiting", signal, JSON.stringify({ action: "legacy-preview", workspaceId, after }));
+        const page = recordOf(value) && value.ok === true ? value.page : void 0;
+        if (!recordOf(page) || page.workspaceId !== workspaceId || page.after !== after || typeof page.more !== "boolean" || typeof page.token !== "string" || !/^[a-f0-9]{64}$/u.test(page.token) || !Array.isArray(page.items) || page.items.length > 24 || !page.items.every((row) => recordOf(row) && typeof row.id === "string" && typeof row.label === "string")) {
+          throw new TransferIssue("invalidResponse");
+        }
+        return { workspaceId, after, token: page.token, items: page.items, more: page.more };
+      },
+      async queueLegacy(page, ids, signal) {
+        const { workspaceId, after, token } = page;
+        const value = await requestJson("waiting", signal, JSON.stringify({ action: "legacy-queue", workspaceId, after, token, ids }));
+        if (!recordOf(value) || value.ok !== true || typeof value.backupPath !== "string" || typeof value.groupId !== "string" || !/^[a-f0-9]{40}$/u.test(value.groupId)) throw new TransferIssue("assignmentUnknown");
+        return { backupPath: value.backupPath, groupId: value.groupId };
+      },
       async assignWaiting(groupId, workspaceId, signal, expected) {
         const value = await requestJson("waiting", signal, JSON.stringify({ groupId, workspaceId, expected }));
         if (!recordOf(value) || value.ok !== true) throw new TransferIssue("assignmentUnknown");
@@ -520,6 +554,8 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
     result: null,
     waiting: null,
     waitingFresh: false,
+    legacy: null,
+    legacyBackup: null,
     transfer: null,
     reviewFeedback: null,
     waitingFeedback: null
@@ -673,10 +709,26 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
       },
       loadWaiting() {
         return run("waitingLoading", "waitingFeedback", async (signal) => ({
+          legacy: null,
           waiting: await transport.loadWaiting(signal),
           waitingFresh: true,
           waitingFeedback: { notice: "waitingLoaded" }
         }));
+      },
+      previewLegacy(workspaceId, after = "") {
+        if (!state.waitingFresh || !state.waiting?.legacyReview || !state.waiting.targetProjects.some((item) => item.workspaceId === workspaceId)) return Promise.resolve();
+        return run("waitingLoading", "waitingFeedback", async (signal) => ({
+          legacy: await transport.previewLegacy(workspaceId, after, signal)
+        }), { legacy: null });
+      },
+      queueLegacy(page, ids) {
+        if (!state.waitingFresh || !state.waiting?.legacyReview || state.legacy !== page || ids.length === 0 || new Set(ids).size !== ids.length || !ids.every((id) => page.items.some((item) => item.id === id))) return Promise.resolve();
+        return run("waitingSaving", "waitingFeedback", async (signal) => ({
+          legacyBackup: await transport.queueLegacy(page, ids, signal),
+          legacy: null,
+          waitingFresh: false,
+          waitingFeedback: { notice: "legacyQueued" }
+        }), { legacyBackup: null });
       },
       assignWaiting(groupId, workspaceId) {
         const { waiting, waitingFresh } = state;
@@ -723,6 +775,8 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
       const state = React.useSyncExternalStore(session.subscribe, session.getSnapshot);
       const [projectPage, setProjectPage] = React.useState(0);
       const [waitingPage, setWaitingPage] = React.useState(0);
+      const [legacySource, setLegacySource] = React.useState(null);
+      const [selectedIds, setSelectedIds] = React.useState([]);
       const [edits, setEdits] = React.useState({});
       const root = React.useRef(null);
       const picker = React.useRef(null);
@@ -957,8 +1011,54 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
         else if (!session.getSnapshot().waitingFresh) refreshWaiting();
         waitingSummary.current?.focus();
       }
+      function legacyReview() {
+        if (!waiting?.legacyReview || !waitingFresh) return null;
+        const page = state.legacy?.workspaceId === legacySource ? state.legacy : null;
+        const inspect = (after = "") => {
+          setSelectedIds([]);
+          if (legacySource !== null) void session.previewLegacy(legacySource, after);
+        };
+        const inputId = `${id}-legacy`;
+        return h(
+          "section",
+          { className: "omb-notes" },
+          h("label", { htmlFor: inputId, className: "omb-row-title" }, t("legacyTitle")),
+          h("p", { className: "omb-note" }, t("legacyHint")),
+          h("div", { className: "omb-actions" }, workspaceSelect(inputId, legacySource, waiting.targetProjects, "legacyChoose", (value) => {
+            setSelectedIds([]);
+            setLegacySource(value);
+          }), button("legacyInspect", () => inspect(), { disabled: !legacySource })),
+          page === null ? null : page.items.length === 0 ? h("p", { className: "omb-note" }, t("legacyEmpty")) : h(
+            "fieldset",
+            null,
+            h("legend", { className: "omb-note" }, t("legacyWarning")),
+            ...page.items.map((item) => h(
+              "label",
+              { className: "omb-row", key: item.id },
+              h("input", {
+                type: "checkbox",
+                disabled: busy,
+                checked: selectedIds.includes(item.id),
+                onChange: () => setSelectedIds((previous) => previous.includes(item.id) ? previous.filter((value) => value !== item.id) : [...previous, item.id])
+              }),
+              h("bdi", { className: "omb-row__copy" }, item.label, " · ", item.id)
+            )),
+            h(
+              "div",
+              { className: "omb-actions" },
+              button("legacyConfirm", () => {
+                setWaitingPage(0);
+                void session.queueLegacy(page, selectedIds);
+              }, { disabled: selectedIds.length === 0 }),
+              page.more ? button("nextPage", () => inspect(page.items.at(-1)?.id), { disabled: selectedIds.length > 0 }) : null
+            )
+          )
+        );
+      }
       function waitingMigrations() {
-        const groups = pageOf(waiting?.groups ?? [], waitingPage, setWaitingPage);
+        const latest = state.legacyBackup?.groupId;
+        const ordered = [...waiting?.groups ?? []].sort((a, b) => Number(b.id === latest) - Number(a.id === latest));
+        const groups = pageOf(ordered, waitingPage, setWaitingPage);
         const activity = waiting?.activity;
         const activityLabel = activity === "busy" ? "migrationBusy" : activity === "disabled" ? "migrationDisabled" : activity === "unavailable" ? "migrationUnavailable" : void 0;
         return h(
@@ -980,6 +1080,8 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
             button("refreshWaiting", refreshWaiting, { phase: "waitingLoading" })
           ),
           feedback("waitingFeedback"),
+          state.legacyBackup === null ? null : h("p", { className: "omb-note" }, t("backup"), " ", h("bdi", null, state.legacyBackup.backupPath)),
+          legacyReview(),
           waitingFresh && activityLabel !== void 0 ? h("p", { className: "omb-note omb-notes" }, t(activityLabel)) : null,
           waiting !== null && !waitingFresh && phase !== "waitingLoading" ? h("p", { className: "omb-note omb-notes" }, t("waitingStale")) : null,
           waiting === null ? phase === "waitingLoading" || state.waitingFeedback !== null ? null : h("p", { className: "omb-note omb-notes" }, t("waitingIdle")) : waiting.groups.length === 0 ? waitingFresh ? h("p", { className: "omb-note omb-notes" }, t("waitingEmpty")) : null : groups.rows.map((group, index) => {
@@ -995,10 +1097,10 @@ body[data-ds-dark-theme] [data-omb-ui] .omb-select { color-scheme: dark; }
               h(
                 "div",
                 { className: "omb-row__copy" },
-                h("label", { htmlFor: inputId, className: "omb-row-title" }, t("destinationFor", { project })),
+                h("label", { htmlFor: inputId, className: "omb-row-title" }, group.id === latest ? `${t("legacyBatch")} · ` : "", t("destinationFor", { project })),
                 h("p", { id: descriptionId, className: "omb-note" }, `${group.projectId} · ${group.sourceWorkspaceId || group.id} · ${t("pendingMemoryCount", { count: group.entities })}`)
               ),
-              workspaceSelect(inputId, selected, waiting.targetProjects, "automaticTarget", (target) => {
+              workspaceSelect(inputId, selected, waiting.targetProjects, group.projectId.startsWith("unknown:") ? "manualTarget" : "automaticTarget", (target) => {
                 setEdits((previous) => ({ ...previous, [group.id]: target }));
               }, { disabled: !waitingFresh, describedBy: descriptionId }),
               button("saveDestination", () => {
