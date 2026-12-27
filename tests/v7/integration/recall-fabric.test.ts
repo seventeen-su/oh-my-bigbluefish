@@ -29,6 +29,14 @@ beforeEach(resetDatabase)
 afterAll(async () => { await db.close() })
 
 describe('证据定位、目录与轨迹层', () => {
+  it('自动提示选择密集日志后段的共现对象和结论', async () => {
+    const body = 'ECONNRESET '.repeat(8) + '甲'.repeat(150) + ' ECONNRESET 连接池 最终结论'
+    const id = await write(memory(body))
+    const text = await buildEventRecallText(engine, { sessionId: 'dense-log' }, 'ECONNRESET 连接池', 'session-start')
+    expect(text).toContain(id)
+    expect(text).toContain('ECONNRESET 连接池 最终结论')
+  })
+
   it('真实双字索引可产生近邻，但不能让乱序或同一段前缀凑足三个切面', async () => {
     const prefix = '甲乙'.repeat(100)
     const missing = await write(memory(prefix + ' 接池……连接 灰度 回滚'))

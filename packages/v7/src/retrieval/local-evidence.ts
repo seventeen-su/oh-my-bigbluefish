@@ -52,22 +52,21 @@ function excerpt(
     return word
   }).join('')
   const raw = anchors.size || manual?.size ? slash(text) : text
-  const occurrences: { start: number; end: number; term: string }[] = []
-  const perTerm = 8
+  const maxSpan = 92
+  const byEnd: { start: number; term: string }[][] = []
+  const record = (term: string, i: number, length: number): void => {
+    const start = positions[i]!
+    const end = positions[i + length - 1]! + 1
+    if (end - start > maxSpan) return
+    const hits = byEnd[end] ??= []
+    hits.push({ start, term })
+  }
   const collect = (term: string, pattern: RegExp): void => {
-    let count = 0
-    for (const hit of raw.matchAll(pattern)) {
-      const i = hit.index
-      const start = positions[i]!
-      const end = positions[i + hit[0].length - 1]! + 1
-      if (manual && end - start > 92) continue
-      occurrences.push({ start, end, term })
-      if (++count >= perTerm) break
-    }
+    for (const hit of raw.matchAll(pattern)) record(term, hit.index, hit[0].length)
   }
   if (manual) for (const [term, pattern] of manual) collect(term, pattern)
   // 完整命中和分词不叠加计分，只有缺少完整证据才使用词袋。
-  const complete = occurrences.length > 0
+  const complete = byEnd.length > 0
   const tokens = complete ? [] : [...new Set(needles.map(normalizeText).filter(term => term.length > 1))].slice(0, 48)
   for (const term of tokens) {
     const kind = anchors.get(term)
@@ -75,30 +74,38 @@ function excerpt(
       collect(term, anchorPattern(kind, slash(term)))
       continue
     }
-    let count = 0
-    for (let i = text.indexOf(term); i >= 0 && count++ < perTerm; i = text.indexOf(term, i + term.length)) {
-      occurrences.push({ start: positions[i]!, end: positions[i + term.length - 1]! + 1, term })
-    }
+    for (let i = text.indexOf(term); i >= 0; i = text.indexOf(term, i + term.length)) record(term, i, term.length)
   }
-  occurrences.sort((a, b) => a.start - b.start || a.end - b.end)
   let best = { start: 0, end: 0, gain: 0, anchored: false }
-  // 在有限窗口上枚举左端点，奖励不同词覆盖、惩罚跨度；重复出现同一个词不涨分。
-  for (let i = 0; i < occurrences.length; i++) {
-    const start = occurrences[i]!.start
-    const seen = new Set<string>()
-    let anchored = false
+  // 固定右端后，每个词最靠右的起点决定它在哪些区间内可见。按起点聚合，同一词只留一票。
+  const latest = new Map<string, number>()
+  const weights = new Uint16Array(chars.length)
+  let totalWeight = 0
+  let anchorStart = -1
+  for (let end = 1; end < byEnd.length; end++) {
+    const hits = byEnd[end]
+    if (!hits) continue
+    for (const { start, term } of hits) {
+      const previous = latest.get(term)
+      if (previous !== undefined && previous >= start) continue
+      // 权重放大 12 倍，用整数累加，避免匹配顺序改变同分位置。
+      const weight = 12 + Math.min(12, term.length)
+      if (previous !== undefined) weights[previous]! -= weight
+      else totalWeight += weight
+      weights[start]! += weight
+      latest.set(term, start)
+      if (anchors.has(term)) anchorStart = Math.max(anchorStart, start)
+    }
     let weight = 0
-    let end = start
-    for (let j = i; j < occurrences.length; j++) {
-      const next = occurrences[j]!
-      if (next.start - start > 92) break
-      if (next.end - start > 92 || seen.has(next.term)) continue
-      seen.add(next.term)
-      anchored ||= anchors.has(next.term)
-      end = Math.max(end, next.end)
-      weight += 1 + Math.min(1, next.term.length / 12)
-      const gain = weight / (1 + (end - start) / 360)
-      if (anchored !== best.anchored ? anchored : gain > best.gain) best = { start, end, gain, anchored }
+    for (let start = end - 1; start >= 0 && end - start <= maxSpan; start--) {
+      if (!weights[start]) continue
+      weight += weights[start]!
+      const anchored = start <= anchorStart
+      const gain = weight * (360 / 12) / (360 + end - start)
+      if (anchored !== best.anchored ? anchored : gain > best.gain || (gain === best.gain && start < best.start)) {
+        best = { start, end, gain, anchored }
+      }
+      if (weight === totalWeight) break
     }
   }
   const left = Math.max(0, Math.min(chars.length - 96, best.start - Math.floor((96 - best.end + best.start) / 3)))
