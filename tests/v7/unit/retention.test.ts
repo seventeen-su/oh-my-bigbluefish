@@ -11,8 +11,9 @@ const clock = { now: () => now, iso: () => now.toISOString() }
 const project = { kind: 'project', projectKey: 'project-a' } as const
 const body = '检查动态缓存的依赖关系与失效传播'
 
-function memory(text = body, scope: Scope = project, title = '更新规则'): Entity {
-  const result = normalizeWrite({ kind: 'memory', category: 'fact', scope, attrs: { title, body: text } })
+function memory(text: string | null = body, scope: Scope = project, title = '更新规则'): Entity {
+  const attrs: Record<string, string> = text === null ? { title } : { title, body: text }
+  const result = normalizeWrite({ kind: 'memory', category: 'fact', scope, attrs })
   if (!result.ok) throw new Error('测试记忆校验失败')
   return {
     ...result.value, revision: 1, lifecycle: 'active', isCurrent: true, accessCount: 0, adoptionCount: 0,
@@ -69,6 +70,22 @@ describe('非破坏性再发现与近似关联', () => {
     expect(await linkBestOverlap({ ...deps, embedder }, first, 'dedupe')).toBe(false)
     expect(deps.store.vector).toHaveBeenCalledOnce()
     expect(deps.queries.linkOverlap).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['甲', '乙', false],
+    ['！', '？', false],
+    ['甲', null, false],
+    [null, '甲', false],
+    ['甲', '甲', true],
+    ['Ａ', 'a', true],
+    [null, null, true],
+  ] as const)('同模板标题且正文无内容词时，%s 与 %s 的关联应为 %s', async (left, right, expected) => {
+    const title = '项目配置指南 开发约定与验收测试操作手册'
+    const a = memory(left, project, title)
+    const deps = setup(a, memory(right, project, title))
+    expect(await linkBestOverlap({ ...deps, embedder }, a, 'dedupe')).toBe(expected)
+    expect(deps.queries.linkOverlap).toHaveBeenCalledTimes(expected ? 1 : 0)
   })
 
   it('近邻重读后仍校验项目、生命周期、置顶、反证和版本，过滤过期与等待区条目', async () => {

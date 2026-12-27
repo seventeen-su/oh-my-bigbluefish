@@ -72,7 +72,8 @@ function content(entity: Entity) {
   if (text.length > 8000) return undefined
   const tokens = terms(text)
   if (tokens.length < 3 || tokens.length > 512) return undefined
-  return { text, tokens, body: typeof body === 'string' ? terms(body) : [] }
+  const bodyText = typeof body === 'string' ? body : ''
+  return { text, tokens, bodyText, bodyTerms: terms(bodyText) }
 }
 
 function similarity(a: readonly string[], b: readonly string[]) {
@@ -116,8 +117,10 @@ export async function linkBestOverlap(deps: OverlapDeps, entity: Entity, mode: O
     if (other === undefined || !compatibleMemories(entity, other)) continue
     const target = content(other)
     if (target === undefined) continue
-    // 长模板标题不可压倒不同的正文。正文存在时必须单独有词法支持。
-    if ((source.body.length || target.body.length) && similarity(source.body, target.body).jaccard < 0.5) continue
+    // 单字、标点等正文可能没有内容词，此时只认可正规化后相同的正文或双方都无正文。
+    if (source.bodyTerms.length || target.bodyTerms.length) {
+      if (similarity(source.bodyTerms, target.bodyTerms).jaccard < 0.5) continue
+    } else if (normalizeText(source.bodyText) !== normalizeText(target.bodyText)) continue
     const overlap = similarity(source.tokens, target.tokens)
     if (overlap.sharedTerms < 3 || overlap.jaccard < (cosine === undefined ? 0.82 : 0.6)) continue
     if (best === undefined || overlap.jaccard > best.basis.jaccard

@@ -350,6 +350,7 @@ describe('skills 说明与实现一致', () => {
     expect(recall).toContain('至少 3 个内容切面')
     const consolidate = contents.get('omb-consolidate')?.content ?? ''
     expect(consolidate).toContain('content_overlap')
+    expect(consolidate).toContain('两边都无内容词时，正文规范化后必须相同')
     expect(consolidate).toContain('不自动归档')
     expect(consolidate).toContain('不是全表扫描周期')
     expect(consolidate).toContain('utilityConfidence')
