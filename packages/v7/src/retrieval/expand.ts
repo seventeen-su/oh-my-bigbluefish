@@ -36,30 +36,46 @@ export interface ExpansionOutcome {
   readonly warnings: readonly string[]
 }
 
-/** 每通道取前 seedLimit 名作为阶段二种子；同实体跨通道保留多条种子记录用于解释。 */
+type RankedHit = Pick<ChannelHit, 'entityId' | 'rank' | 'rawScore'>
+
+/** 单通道内每个实体只有一票。融合用最佳原名次，门控用最强原始分，两者可来自不同行。 */
+export function bestHitsByEntity(hits: readonly ChannelHit[]): Iterable<RankedHit> {
+  if (hits.length < 2) return hits
+  const best = new Map<string, RankedHit>()
+  for (const hit of hits) {
+    const previous = best.get(hit.entityId)
+    if (previous === undefined) best.set(hit.entityId, hit)
+    else if (hit.rank < previous.rank || hit.rawScore > previous.rawScore) {
+      best.set(hit.entityId, {
+        entityId: hit.entityId,
+        rank: Math.min(previous.rank, hit.rank),
+        rawScore: Math.max(previous.rawScore, hit.rawScore),
+      })
+    }
+  }
+  return best.values()
+}
+
+/** 每通道取前 seedLimit 个不同实体作为阶段二种子；同实体跨通道保留多条种子记录用于解释。 */
 export function collectSeeds(
   hitsByChannel: ReadonlyMap<StageOneChannel, readonly ChannelHit[]>,
   config: RetrievalConfig,
 ): SeedSet {
   const refs: SeedRef[] = []
   const byEntity = new Map<string, SeedRef[]>()
-  const entityIds: string[] = []
-  const bootstrapped = new Set<string>()
   for (const channel of STAGE_ONE_CHANNELS) {
-    const hits = [...(hitsByChannel.get(channel) ?? [])].sort((left, right) => left.rank - right.rank)
+    const rows = hitsByChannel.get(channel)
+    if (rows === undefined || rows.length === 0) continue
+    const hits = [...bestHitsByEntity(rows)].sort((left, right) => left.rank - right.rank)
     for (const hit of hits.slice(0, config.seedLimit)) {
       const ref: SeedRef = { entityId: hit.entityId, channel, rank: hit.rank, rawScore: hit.rawScore }
       refs.push(ref)
       const existing = byEntity.get(hit.entityId)
       if (existing === undefined) byEntity.set(hit.entityId, [ref])
       else existing.push(ref)
-      if (!bootstrapped.has(hit.entityId)) {
-        bootstrapped.add(hit.entityId)
-        entityIds.push(hit.entityId)
-      }
     }
   }
-  return { refs, byEntity, entityIds }
+  return { refs, byEntity, entityIds: [...byEntity.keys()] }
 }
 
 const CHANNEL_ORDER: ReadonlyMap<StageOneChannel, number> = new Map(

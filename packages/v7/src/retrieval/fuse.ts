@@ -2,7 +2,7 @@ import type { Expansion } from '../domain/link.js'
 import type { ChannelHit } from '../ports/search.js'
 import type { RetrievalConfig, ScenarioWeights } from './config.js'
 import type { ChainInfo, SeedSet } from './expand.js'
-import { resolveExpansionProvenance } from './expand.js'
+import { bestHitsByEntity, resolveExpansionProvenance } from './expand.js'
 import type { RecallChannel, StageOneChannel } from './types.js'
 import { RECALL_CHANNELS, STAGE_ONE_CHANNELS } from './constants.js'
 
@@ -53,26 +53,6 @@ function ensureCandidate(candidates: Map<string, FusionCandidate>, entityId: str
   return created
 }
 
-function addChannelContribution(
-  candidate: FusionCandidate,
-  channel: RecallChannel,
-  rank: number,
-  rawScore: number,
-  weight: number,
-  rrfK: number,
-): void {
-  const contribution = weight / (rrfK + rank)
-  candidate.fused += contribution
-  const previousContribution = candidate.contributionByChannel.get(channel) ?? 0
-  candidate.contributionByChannel.set(channel, previousContribution + contribution)
-  const previousRaw = candidate.rawByChannel.get(channel)
-  candidate.rawByChannel.set(channel, previousRaw === undefined ? rawScore : Math.max(previousRaw, rawScore))
-  if (channel !== 'links') {
-    const previousRank = candidate.rankByChannel.get(channel)
-    if (previousRank === undefined || rank < previousRank) candidate.rankByChannel.set(channel, rank)
-  }
-}
-
 /**
  * 加权 RRF：sum(weight[channel] / (rrfK + rank))；只看名次，不看原始分。
  * `rrfK` 与 `weight` 都由调用方从 RetrievalConfig / 场景配置传入，不在这里写死；
@@ -85,10 +65,16 @@ export function fuseStageOne(
 ): Map<string, FusionCandidate> {
   const candidates = new Map<string, FusionCandidate>()
   for (const channel of STAGE_ONE_CHANNELS) {
+    const rows = hitsByChannel.get(channel)
+    if (rows === undefined || rows.length === 0) continue
     const weight = weights[channel]
-    for (const hit of hitsByChannel.get(channel) ?? []) {
+    for (const hit of bestHitsByEntity(rows)) {
       const candidate = ensureCandidate(candidates, hit.entityId)
-      addChannelContribution(candidate, channel, hit.rank, hit.rawScore, weight, rrfK)
+      const contribution = weight / (rrfK + hit.rank)
+      candidate.fused += contribution
+      candidate.contributionByChannel.set(channel, contribution)
+      candidate.rawByChannel.set(channel, hit.rawScore)
+      candidate.rankByChannel.set(channel, hit.rank)
     }
   }
   return candidates

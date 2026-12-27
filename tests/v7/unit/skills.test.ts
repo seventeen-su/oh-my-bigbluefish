@@ -362,6 +362,7 @@ describe('skills 说明与实现一致', () => {
 it('技能明确召回、动态缓存、后台投递和冲突保护的协议边界', async () => {
   const body = (name: string) => readFile(join(SKILLS_ROOT, name, 'SKILL.md'), 'utf8')
   const recall = await body('omb-recall')
+  expect(recall).toContain('同一实体在同一通道只计一票')
   expect(recall).toContain('实际来源种子')
   expect(recall).toContain('实际主题才是相关性证据')
   expect(recall).toContain('并列意图分别核对')

@@ -48,6 +48,37 @@ const FAILED_REPORTS = reports(
 const EMPTY_GATE = gateCandidates([], DEFAULT_RETRIEVAL_CONFIG)
 
 describe('融合：加权 RRF 与每通道贡献', () => {
+  const repeated = hitsOf(
+    ['fulltext', [
+      hit('mem_b', 3, 0.6, 'fulltext'),
+      hit('mem_a', 2, 0.5, 'fulltext'),
+      hit('mem_a', 1, 0.4, 'fulltext'),
+      hit('mem_a', 7, 0.9, 'fulltext'),
+    ]],
+    ['vector', [hit('mem_a', 4, 0.7, 'vector')]],
+  )
+
+  it('同通道重复命中只按最佳名次投一票，原始分取最高值，跨通道仍累加', () => {
+    const fused = fuseStageOne(repeated, MANUAL_WEIGHTS, DEFAULT_RRF_K)
+    const candidate = fused.get('mem_a')
+    expect(candidate?.contributionByChannel.get('fulltext')).toBeCloseTo(1 / 61, 12)
+    expect(candidate?.fused).toBeCloseTo(1 / 61 + 1 / 64, 12)
+    expect(candidate?.rankByChannel.get('fulltext')).toBe(1)
+    expect(candidate?.rawByChannel.get('fulltext')).toBe(0.9)
+    expect(candidate?.rawByChannel.get('vector')).toBe(0.7)
+    expect(fused.get('mem_b')?.fused).toBeCloseTo(1 / 63, 12)
+  })
+
+  it('按通道去重后再截取种子，保留原名次与限额外的最强原始分', () => {
+    const seeds = collectSeeds(repeated, createRetrievalConfig({ seedLimit: 2 }))
+    expect(seeds.entityIds).toEqual(['mem_a', 'mem_b'])
+    expect(seeds.refs).toEqual([
+      hit('mem_a', 1, 0.9, 'fulltext'),
+      hit('mem_b', 3, 0.6, 'fulltext'),
+      hit('mem_a', 4, 0.7, 'vector'),
+    ])
+  })
+
   it('给定默认配置当融合则 RRF k=60 且单通道第一名贡献为 weight/(60+rank)', () => {
     expect(DEFAULT_RRF_K).toBe(60)
 
