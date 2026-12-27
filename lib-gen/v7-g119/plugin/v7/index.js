@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.10.5 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.11.0 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -4571,13 +4571,16 @@ function revisionConflict(expectedRevision, currentRevision, context) {
   return new OmbFailure(versionConflict(details));
 }
 
+// packages/v7/src/ports/search.ts
+var MAX_EVIDENCE_CODEPOINTS = 320;
+
 // packages/v7/src/adapters/postgres/fragments.ts
 function splitEvidence(body) {
   const chars = Array.from(body);
   if (chars.length <= 180) return [];
   const rows = [];
   for (let start = 0; start < chars.length; ) {
-    let end = Math.min(start + 320, chars.length);
+    let end = Math.min(start + MAX_EVIDENCE_CODEPOINTS, chars.length);
     if (end < chars.length) {
       let sentence = 0;
       for (let i = end - 1; i >= start + 191; i--) {
@@ -10493,7 +10496,7 @@ var PostgresStore = class {
         `select v.entity_id, v.kind, v.title, v.category, v.status, v.scope, v.project_key,
                 v.snippet, v.search_text, v.archived_at, v.is_current, v.lifecycle, v.updated_at, v.event_time,
                 case when v.kind = 'memory' then jsonb_build_object('taskId', v.attrs->'taskId', 'goalId', v.attrs->'goalId') else v.attrs end as attrs,
-                ${windows} as windows, e.origin, successor.entity_id as superseded_by,
+                ${windows} as windows, e.revision, e.origin, successor.entity_id as superseded_by,
                 e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
                 case when v.kind = 'chain' then (
                   select count(*)::int from omb.recall_arc a
@@ -10526,7 +10529,7 @@ var PostgresStore = class {
           scope: row.scope === "global" ? { kind: "global" } : { kind: "project", projectKey: row.project_key },
           ...row.origin.length === 0 ? {} : { origin: row.origin },
           snippet: row.snippet,
-          ...row.windows ? { evidenceWindows: row.windows } : {},
+          ...row.windows ? { evidenceWindows: row.windows, revision: Number(row.revision) } : {},
           ...row.previous_status ? { previousStatus: row.previous_status } : {},
           ...row.child_count === null ? {} : { childCount: Number(row.child_count) },
           // 严格召回需要完整 search_text 做切面覆盖；snippet 只覆盖前 240 字。
@@ -33471,7 +33474,8 @@ var recallSchema = external_exports.object({
   limit: external_exports.number().int().min(1).max(50).optional(),
   timeFrom: external_exports.string().max(MAX_TIME_CHARS).optional(),
   timeTo: external_exports.string().max(MAX_TIME_CHARS).optional(),
-  explain: external_exports.boolean().optional().describe("显示通道、分数和依据")
+  explain: external_exports.boolean().optional().describe("显示通道、分数和依据"),
+  passage: external_exports.string().min(1).max(80).optional().describe("沿用原查询和筛选，传 explain 返回的定位串，仅读该原窗")
 });
 var updateSchema = external_exports.strictObject({
   id: idText,
@@ -34617,7 +34621,7 @@ function extractRecallFacets(input2) {
     acceptAnchor(path2[0].replace(/^\.\//u, ""), "path");
   }
   for (const [code] of text2.matchAll(ERRNO_CODE)) {
-    if (/^[45]\d{2}$/u.test(code) && !httpCodeHit(text2, code)) continue;
+    if (/^[45]\d{2}$/u.test(code) && !anchorPattern("error-code", code).test(text2)) continue;
     acceptAnchor(code, "error-code");
   }
   for (const [version2] of text2.matchAll(VERSION_TOKEN)) acceptAnchor(version2, "version");
@@ -34686,13 +34690,6 @@ function buildSearchable(candidate) {
   }
   return { raw, tokens, projection: extra ? ` ${normalizeText(extra)} ` : "" };
 }
-function cjkBigrams(text2) {
-  const bigrams = [];
-  for (const token of tokenize(text2)) {
-    if (token.length === 2 && /^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2}$/u.test(token)) bigrams.push(token);
-  }
-  return bigrams;
-}
 function isCjkText(text2) {
   return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u.test(text2);
 }
@@ -34703,18 +34700,18 @@ function longestSharedRun(text2, raw, need) {
   const chars = Array.from(text2);
   let low = need;
   let high = chars.length - 1;
-  let best = 0;
+  let best = "";
   while (low <= high) {
     const length = low + high >>> 1;
-    let found = false;
+    let match = "";
     for (let i = 0; i + length <= chars.length; i++) {
-      if (raw.includes(chars.slice(i, i + length).join(""))) {
-        found = true;
-        break;
-      }
+      const part = chars.slice(i, i + length).join("");
+      if (!raw.includes(part)) continue;
+      match = part;
+      if (!/^(.)\1+$/u.test(part)) break;
     }
-    if (found) {
-      best = length;
+    if (match) {
+      best = match;
       low = length + 1;
     } else high = length - 1;
   }
@@ -34733,40 +34730,32 @@ function matchContent(facet, searchable, config2) {
     return void 0;
   }
   if (searchable.raw.includes(text2)) return { facet, score: 1, via: "text" };
-  const bigrams = cjkBigrams(text2);
-  if (bigrams.length > 0) {
-    let run2 = 0;
-    let best = 0;
-    for (const bigram of bigrams) {
-      run2 = searchable.tokens.has(bigram) ? run2 + 1 : 0;
-      if (run2 > best) best = run2;
-    }
-    if (best === bigrams.length) return { facet, score: 1, via: "tokens" };
-    if (best >= 2 && best / bigrams.length >= config2.bigramRatio) {
-      return { facet, score: best / bigrams.length, via: "tokens" };
-    }
+  if (!isCjkText(text2)) return void 0;
+  if (text2.length === 2 && searchable.tokens.has(text2)) return { facet, score: 1, via: "tokens" };
+  if (text2.length < 4) return void 0;
+  const need = Math.max(config2.minSharedChars, Math.ceil(text2.length / 2));
+  const minRun = Math.max(3, 1 + Math.ceil(config2.bigramRatio * (text2.length - 1)));
+  const sharedText = longestSharedRun(text2, searchable.raw, Math.min(minRun, need));
+  if (sharedText.length >= minRun && !/^(.)\1+$/u.test(sharedText)) {
+    return { facet, score: (sharedText.length - 1) / (text2.length - 1), via: "text", sharedText };
   }
-  if (isCjkText(text2) && text2.length >= 4) {
-    const need = Math.max(config2.minSharedChars, Math.ceil(text2.length / 2));
-    const shared = longestSharedRun(text2, searchable.raw, need);
-    if (shared >= need) return { facet, score: shared / text2.length, via: "text" };
-  }
+  if (sharedText.length >= need) return { facet, score: sharedText.length / text2.length, via: "text", sharedText };
   return void 0;
 }
-function httpCodeHit(text2, code) {
-  return new RegExp(`(?:\\bHTTP|\\bstatus|响应码|状态码|\\bcode)[^\\n]{0,12}\\b${code}\\b`, "iu").test(text2);
+function anchorPattern(kind, text2) {
+  if (kind === "error-code" && /^\d{3}$/u.test(text2)) {
+    return new RegExp(`(?:\\bHTTP|\\bstatus|响应码|状态码|\\bcode)[^\\n]{0,12}\\b${text2}\\b`, "giu");
+  }
+  const start = /^\w/u.test(text2) ? "(?<![a-z0-9_])" : "";
+  const end = /\w$/u.test(text2) ? "(?![a-z0-9_]|[.+-][a-z0-9_])" : "";
+  return new RegExp(`${start}${escapeRegExp(text2)}${end}`, "gu");
 }
 function matchAnchor(facet, searchable) {
   const text2 = slash(normalizeText(facet.text));
   if (text2.length < 2) return void 0;
   const { raw, projection } = searchable;
-  if (facet.kind === "error-code" && /^\d{3}$/u.test(text2)) {
-    return httpCodeHit(raw, text2) ? { facet, score: 1, via: "text" } : void 0;
-  }
-  if (raw.includes(text2)) {
-    const start = /^\w/u.test(text2) ? "(?:^|[^a-z0-9_])" : "";
-    const end = /\w$/u.test(text2) ? "(?![a-z0-9_]|[.+-][a-z0-9_])" : "";
-    return new RegExp(`${start}${escapeRegExp(text2)}${end}`, "u").test(raw) ? { facet, score: 1, via: "text" } : void 0;
+  if (raw.includes(text2) || facet.kind === "error-code" && /^\d{3}$/u.test(text2)) {
+    return anchorPattern(facet.kind, text2).test(raw) ? { facet, score: 1, via: "text" } : void 0;
   }
   if ((facet.kind === "error-code" || facet.kind === "commit") && /^[a-z0-9]+$/u.test(text2) && projection.includes(` ${text2} `)) return { facet, score: 1, via: "tokens" };
   if (facet.kind === "path") {
@@ -34791,6 +34780,19 @@ function assessAspects(facets, candidate, config2, required2, alternatives = [])
   }
   return best;
 }
+function independentMatches(hits) {
+  const ranked = hits.filter((hit) => hit !== void 0).sort((a, b) => b.score - a.score);
+  const kept = /* @__PURE__ */ new Set();
+  const used = [];
+  for (const hit of ranked) {
+    const text2 = hit.sharedText ?? slash(normalizeText(hit.facet.text));
+    const reused = hit.sharedText === void 0 ? used.includes(text2) : used.some((other) => other.includes(text2) || text2.includes(other));
+    if (reused) continue;
+    used.push(text2);
+    kept.add(hit);
+  }
+  return kept;
+}
 function assessGroup(facets, candidate, searchable, config2, required2) {
   const matched = [];
   const missing = [];
@@ -34799,9 +34801,11 @@ function assessGroup(facets, candidate, searchable, config2, required2) {
   if (derived2 && !facets.some(namesCandidate)) {
     return { passed: false, required: required2, matched: [], missing: facets, anchors: 0, contents: 0, reason: "derived-structure" };
   }
-  for (const facet of facets) {
-    const found = namesCandidate(facet) ? { facet, score: 1, via: "text" } : matchFacet(facet, searchable, config2);
-    if (found === void 0) missing.push(facet);
+  const hits = facets.map((facet) => namesCandidate(facet) ? { facet, score: 1, via: "text" } : matchFacet(facet, searchable, config2));
+  const kept = independentMatches(hits);
+  for (const [index, facet] of facets.entries()) {
+    const found = hits[index];
+    if (found === void 0 || !kept.has(found)) missing.push(facet);
     else matched.push(found);
   }
   const anchors = matched.filter((item) => item.facet.anchor).length;
@@ -35580,11 +35584,16 @@ function prepareDelivery(window, explain, gate) {
     if (next.done) return void 0;
     const hit = next.value;
     const members3 = hit.kind === "chain" ? chains.get(hit.entityId)?.members : void 0;
-    const text2 = renderSafeRow(hit, explain);
+    let text2 = renderSafeRow(hit, explain);
+    const source2 = explain ? window.passages?.get(hit.entityId) : void 0;
+    const locator = source2 && `${hit.entityId}@${source2.revision}:${source2.offset}`;
+    if (text2 !== void 0 && locator) text2 += `
+   passage=${locator}`;
     const row = {
       hit,
       rank: inspected.length,
       direct: gate === void 0 || hasManualEvidence(hit.rawScores, gate),
+      ...locator === void 0 ? {} : { locator },
       ...members3 === void 0 ? {} : { members: members3 },
       ...text2 === void 0 ? {} : { text: text2 }
     };
@@ -35669,6 +35678,26 @@ function prepareDelivery(window, explain, gate) {
   }
   return { rows, quarantinedIds, omitted: Math.max(0, Math.min(candidateCount - folded, limit) - rows.length - quarantinedIds.length) };
 }
+function validPassage(value) {
+  const [id, at, extra] = value.split("@");
+  return !!id && id.startsWith("mem_") && isId(id) && extra === void 0 && at !== void 0 && /^[1-9][0-9]{0,15}:(?:0|[1-9][0-9]{0,15})$/u.test(at);
+}
+function selectDelivery(window, explain, gate, passage) {
+  const delivery = prepareDelivery(window, explain, gate);
+  if (passage === void 0) return delivery;
+  const row = delivery.rows.find((item) => item.locator === passage);
+  const source = row && window.passages?.get(row.hit.entityId);
+  if (!row || !source || Array.from(source.text).length > MAX_EVIDENCE_CODEPOINTS) {
+    return { rows: [], quarantinedIds: [], omitted: 0 };
+  }
+  const title = excerpt(row.hit.title ?? "", 180);
+  const text2 = `原窗（${passage}，起点 ${source.offset} 码点）${title}
+${source.text}`;
+  if (unsafe(source.text) || unsafe(text2)) {
+    return { rows: [], quarantinedIds: [row.hit.entityId], omitted: 0 };
+  }
+  return { rows: [{ ...row, text: text2 }], quarantinedIds: [], omitted: 0 };
+}
 function formatDelivery(result, delivery, explain) {
   const { rows, quarantinedIds, omitted } = delivery;
   if (rows.length === 0 && quarantinedIds.length === 0 && omitted === 0) {
@@ -35750,6 +35779,10 @@ var RecallService = class {
   }
   async recall(input2, context) {
     if (input2.query.trim().length === 0) return err({ code: "invalid-input", message: "query 不能为空" });
+    const passage = input2.passage;
+    if (passage !== void 0 && !validPassage(passage)) {
+      return err({ code: "invalid-input", message: "passage 需要 explain 返回的原窗定位串" });
+    }
     const projectKey = context.projectKey ?? context.cwd;
     const projectRoot = context.projectIdentity?.projectRoot ?? (context.projectIdentity === void 0 ? projectKey : void 0);
     if (input2.scope !== "global" && projectKey === void 0) {
@@ -35795,17 +35828,18 @@ var RecallService = class {
     };
     try {
       const deadline = createDeadline(this.engine.recallBudgetMs ?? DEFAULT_RECALL_BUDGET_MS);
-      const explain = input2.explain === true;
+      const explain = input2.explain === true || passage !== void 0;
       let selection;
       let result = await this.engine.recall(request, {
         includeSiblingTitles: explain,
+        includePassages: explain,
         select: (window) => {
-          selection = prepareDelivery(window, explain, manualGate);
+          selection = selectDelivery(window, explain, manualGate, passage);
           return selection.rows.map((row) => row.hit);
         }
       });
       if (selection === void 0) result = this.applyManualFloor(result, manualGate);
-      const delivery = selection ?? prepareDelivery(resultWindow(result, input2.limit), explain, manualGate);
+      const delivery = selection ?? selectDelivery(resultWindow(result, input2.limit), explain, manualGate, passage);
       const hits = delivery.rows.map((row) => row.hit);
       const dependencyWarnings = /* @__PURE__ */ new Set();
       const dynamic = this.dynamic;
@@ -35840,6 +35874,9 @@ var RecallService = class {
           updatedAt: hit.updatedAt
         }))
       });
+      if (passage !== void 0 && !hits.length && !delivery.quarantinedIds.length) {
+        return ok(`原窗不可用（trace ${result.traceId}）。请沿用原查询和筛选，以 explain 重新核对。`);
+      }
       return ok(withWarnings(formatDelivery(result, delivery, explain), [...result.warnings, ...[...dependencyWarnings].sort()]));
     } catch (error62) {
       return err({ code: "internal", message: error62 instanceof Error ? error62.message : String(error62) });
@@ -36424,40 +36461,75 @@ function anchorTerms(strict, terms2) {
   }
   return { anchorTerms: [...result] };
 }
-function excerpt2(window, needles, anchors) {
+function manualPatterns(query, config2) {
+  const patterns = /* @__PURE__ */ new Map();
+  if (query.length > 4096) return patterns;
+  for (const facet of extractRecallFacets({ query, config: config2 }).facets.slice(0, 48)) {
+    const term = slash(normalizeText(facet.text));
+    patterns.set(term, anchorPattern(facet.kind, term));
+  }
+  return patterns;
+}
+function excerpt2(window, needles, anchors, manual) {
   const chars = Array.from(window.text);
-  const tokens = [...new Set(needles.map(normalizeText).filter((term) => term.length > 1))].slice(0, 48);
   const positions = [];
   const text2 = chars.map((char, index) => {
     const word = char.normalize("NFKC").toLowerCase();
     for (let k = 0; k < word.length; k++) positions.push(index);
     return word;
   }).join("");
-  const occurrences = [];
+  const raw = anchors.size || manual?.size ? slash(text2) : text2;
+  const maxSpan = 92;
+  const byEnd = [];
+  const record2 = (term, i, length) => {
+    const start = positions[i];
+    const end = positions[i + length - 1] + 1;
+    if (end - start > maxSpan) return;
+    const hits = byEnd[end] ??= [];
+    hits.push({ start, term });
+  };
+  const collect = (term, pattern) => {
+    for (const hit of raw.matchAll(pattern)) record2(term, hit.index, hit[0].length);
+  };
+  if (manual) for (const [term, pattern] of manual) collect(term, pattern);
+  const complete = byEnd.length > 0;
+  const tokens = complete ? [] : [...new Set(needles.map(normalizeText).filter((term) => term.length > 1))].slice(0, 48);
   for (const term of tokens) {
-    let count = 0;
-    for (let i = text2.indexOf(term); i >= 0 && count++ < 8; i = text2.indexOf(term, i + term.length)) {
-      occurrences.push({ start: positions[i], end: positions[i + term.length - 1] + 1, term });
+    const kind = anchors.get(term);
+    if (kind) {
+      collect(term, anchorPattern(kind, slash(term)));
+      continue;
     }
+    for (let i = text2.indexOf(term); i >= 0; i = text2.indexOf(term, i + term.length)) record2(term, i, term.length);
   }
-  occurrences.sort((a, b) => a.start - b.start || a.end - b.end);
   let best = { start: 0, end: 0, gain: 0, anchored: false };
-  for (let i = 0; i < occurrences.length; i++) {
-    const start = occurrences[i].start;
-    const seen = /* @__PURE__ */ new Set();
-    let anchored = false;
+  const latest = /* @__PURE__ */ new Map();
+  const weights = new Uint16Array(chars.length);
+  let totalWeight = 0;
+  let anchorStart = -1;
+  for (let end = 1; end < byEnd.length; end++) {
+    const hits = byEnd[end];
+    if (!hits) continue;
+    for (const { start, term } of hits) {
+      const previous = latest.get(term);
+      if (previous !== void 0 && previous >= start) continue;
+      const weight2 = 12 + Math.min(12, term.length);
+      if (previous !== void 0) weights[previous] -= weight2;
+      else totalWeight += weight2;
+      weights[start] += weight2;
+      latest.set(term, start);
+      if (anchors.has(term)) anchorStart = Math.max(anchorStart, start);
+    }
     let weight = 0;
-    let end = start;
-    for (let j = i; j < occurrences.length; j++) {
-      const next = occurrences[j];
-      if (next.start - start > 92) break;
-      if (next.end - start > 92 || seen.has(next.term)) continue;
-      seen.add(next.term);
-      anchored ||= anchors.has(next.term);
-      end = Math.max(end, next.end);
-      weight += 1 + Math.min(1, next.term.length / 12);
-      const gain = weight / (1 + (end - start) / 360);
-      if (anchored !== best.anchored ? anchored : gain > best.gain) best = { start, end, gain, anchored };
+    for (let start = end - 1; start >= 0 && end - start <= maxSpan; start--) {
+      if (!weights[start]) continue;
+      weight += weights[start];
+      const anchored = start <= anchorStart;
+      const gain = weight * (360 / 12) / (360 + end - start);
+      if (anchored !== best.anchored ? anchored : gain > best.gain || gain === best.gain && start < best.start) {
+        best = { start, end, gain, anchored };
+      }
+      if (weight === totalWeight) break;
     }
   }
   const left = Math.max(0, Math.min(chars.length - 96, best.start - Math.floor((96 - best.end + best.start) / 3)));
@@ -36465,10 +36537,11 @@ function excerpt2(window, needles, anchors) {
   return {
     offset: window.offset + left,
     gain: best.gain,
+    complete,
     snippet: `${left || window.offset ? "…" : ""}${chars.slice(left, right).join("").replace(/\s+/gu, " ").trim()}${right < chars.length ? "…" : ""}`
   };
 }
-function locateEvidence(summary, strict, terms2) {
+function locateEvidence(summary, strict, terms2, manual) {
   const evaluate = (row) => strict === void 0 ? void 0 : assessAspects(strict.facets, row, strict.settings, strict.required, strict.alternatives);
   const windows = summary.evidenceWindows;
   if (!windows?.length) {
@@ -36477,6 +36550,7 @@ function locateEvidence(summary, strict, terms2) {
   }
   let best;
   let utility2 = -1;
+  let complete = false;
   const { searchText: _whole, evidenceWindows: _windows, ...metadata } = summary;
   for (const window of windows) {
     const assessment = evaluate({ ...metadata, snippet: window.text });
@@ -36486,13 +36560,14 @@ function locateEvidence(summary, strict, terms2) {
       }
       continue;
     }
-    const needles = assessment ? assessment.matched.map((item) => item.facet.text) : terms2;
-    const anchors = new Set(assessment?.matched.filter((item) => item.facet.anchor).map((item) => normalizeText(item.facet.text)));
-    const focus = excerpt2(window, needles, anchors);
+    const needles = assessment ? assessment.matched.map((item) => item.sharedText ?? item.facet.text) : terms2;
+    const anchors = new Map(assessment?.matched.filter((item) => item.facet.anchor).map(({ facet }) => [normalizeText(facet.text), facet.kind]));
+    const focus = excerpt2(window, needles, anchors, manual);
     const score = (assessment?.matched.length ?? 0) * 4 + focus.gain;
-    if (score <= utility2) continue;
+    if (focus.complete !== complete ? !focus.complete : score <= utility2) continue;
+    complete = focus.complete;
     utility2 = score;
-    best = { summary: { ...metadata, snippet: focus.snippet }, offset: focus.offset, ...assessment ? { assessment } : {} };
+    best = { summary: { ...metadata, snippet: focus.snippet }, offset: focus.offset, window, ...assessment ? { assessment } : {} };
   }
   return best ?? { summary };
 }
@@ -37876,7 +37951,9 @@ var RecallEngine = class {
     }
     const summaryMap = /* @__PURE__ */ new Map();
     const offsets = /* @__PURE__ */ new Map();
+    const passages = input2.delivery?.includePassages ? /* @__PURE__ */ new Map() : void 0;
     const evidenceTerms2 = plan.terms.map((item) => item.term);
+    let patterns;
     let summariesFailed = false;
     const summaryIds = gate.passed.map((candidate) => candidate.entityId);
     if (deadline.remainingMs() < MIN_POST_READ_MS) return deadlineEmpty("实体摘要读取");
@@ -37973,8 +38050,12 @@ var RecallEngine = class {
         continue;
       }
       if (deadline.remainingMs() <= 0) return deadlineEmpty("严格切面判定");
-      const located = locateEvidence(summary, strict, evidenceTerms2);
+      if (manual && !strict && summary.evidenceWindows?.length) patterns ??= manualPatterns(plan.query, plan.strict.settings);
+      const located = locateEvidence(summary, strict, evidenceTerms2, patterns);
       if (located.offset !== void 0) offsets.set(summary.id, located.offset);
+      if (passages && located.window && strongIds?.has(summary.id) && summary.kind === "memory" && summary.lifecycle === "active" && summary.isCurrent && !summary.archived && summary.revision !== void 0 && Number.isSafeInteger(summary.revision) && summary.revision > 0) {
+        passages.set(summary.id, { ...located.window, revision: summary.revision });
+      }
       const assessment = located.assessment;
       if (assessment) {
         if (!assessment.passed) {
@@ -38178,6 +38259,7 @@ var RecallEngine = class {
       candidates: (function* () {
         for (const item of selected) yield toHit(item);
       })(),
+      ...passages === void 0 ? {} : { passages },
       candidateCount: selected.length,
       chains: displayChains,
       limit: plan.limit
@@ -50996,7 +51078,7 @@ async function queueLegacySelection(db, source, review, current) {
 }
 
 // packages/v7/src/version.ts
-var OMB_VERSION = "7.10.5";
+var OMB_VERSION = "7.11.0";
 
 // plugin/v7/transfer-events.ts
 var FRAMES = {

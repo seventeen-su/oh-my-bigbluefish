@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.10.5 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
+/*! oh-my-bigbluefish v7.11.0 — 插件页浏览器半侧（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/client.ts */
 "use strict";
 (() => {
   // plugin/v7/client/copy.ts
@@ -257,7 +257,7 @@
   }
 
   // packages/v7/src/version.ts
-  var OMB_VERSION = "7.10.5";
+  var OMB_VERSION = "7.11.0";
 
   // plugin/v7/client/database-status.ts
   async function readDatabaseStatus(signal, fetcher = fetch) {
