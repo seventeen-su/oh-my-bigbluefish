@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChannelHit } from '../../../../packages/v7/src/ports/search.js'
 import { createRetrievalConfig } from '../../../../packages/v7/src/retrieval/config.js'
-import { collectSeeds } from '../../../../packages/v7/src/retrieval/expand.js'
+import { collectSeeds, filterExpansions } from '../../../../packages/v7/src/retrieval/expand.js'
 import { explainHit } from '../../../../packages/v7/src/retrieval/explain.js'
 import { applyExpansions, fuseStageOne } from '../../../../packages/v7/src/retrieval/fuse.js'
 import type { StageOneChannel } from '../../../../packages/v7/src/retrieval/types.js'
@@ -215,6 +215,37 @@ describe('阶段二图扩展', () => {
 })
 
 describe('图扩展归因（RET-05）', () => {
+  it.each(['related', 'chain'])('直接链接 %s 附带同组目录时，原链接与下一跳都按真实种子计分', relation => {
+    const config = createRetrievalConfig({ scenarios: { manual: { weights: { links: 1 } } } })
+    const weights = config.scenarios.manual.weights
+    const stageOne = hitsOf(['fulltext', [hit('top', 1, 0.8, 'fulltext'), hit('deep', 8, 0.2, 'fulltext')]])
+    const candidates = fuseStageOne(stageOne, weights, config.rrfK)
+    const chainId = 'ch_group'
+    const members = new Set(['top', 'mid', 'sibling', 'orphan'])
+    const rows = [
+      expansion({ entityId: 'far', fromId: 'mid', hop: 2, score: 0.125, viaLinkId: 'lnk_2' }),
+      {
+        ...expansion({ entityId: 'mid', fromId: 'deep', viaLinkId: 'lnk_1', relation, chainId }),
+        pathKind: 'link' as const, chainPosition: 1,
+      },
+      {
+        ...expansion({ entityId: 'sibling', fromId: 'top', viaLinkId: `chain:${chainId}`, relation: 'chain', chainId, score: 0.4 }),
+        pathKind: 'chain' as const, chainPosition: 1,
+      },
+      expansion({ entityId: 'orphan', fromId: 'missing', viaLinkId: 'lnk_missing', relation, chainId }),
+    ]
+    expect(filterExpansions(rows, 'links').map(row => row.entityId)).toEqual(['far', 'mid', 'orphan'])
+    expect(filterExpansions(rows, 'chain').map(row => row.entityId)).toEqual(['sibling'])
+    const result = applyExpansions(candidates, rows, collectSeeds(stageOne, config),
+      new Map([[chainId, { chainId, members }]]), weights, config)
+
+    expect(candidates.get('mid')?.link).toMatchObject({ seedId: 'deep', seedRank: 8, rawScore: 0.1, viaLinkId: 'lnk_1', chainId })
+    expect(candidates.get('far')?.link).toMatchObject({ seedId: 'deep', seedRank: 8, rawScore: 0.05, viaLinkId: 'lnk_2' })
+    expect(candidates.get('sibling')?.link).toMatchObject({ seedId: 'top', chainId })
+    expect(candidates.has('orphan')).toBe(false)
+    expect(result).toEqual({ applied: 3, unresolved: 1 })
+  })
+
   it('给定 2 跳扩展当融合则继承 1 跳祖先种子，而不是全局最强种子', () => {
     const config = createRetrievalConfig({ scenarios: { manual: { weights: { links: 1 } } } })
     const weights = config.scenarios.manual.weights

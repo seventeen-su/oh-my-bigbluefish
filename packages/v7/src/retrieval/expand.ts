@@ -182,11 +182,18 @@ export async function expandSeeds(
   return { expansions, chains, warnings }
 }
 
+function isChainPath(row: Expansion): boolean {
+  if (row.pathKind !== undefined) return row.pathKind === 'chain'
+  // 旧适配器用合成边或链实体本身标识链路径；人工链接也可命名为 chain。
+  return row.chainId !== undefined && (row.viaLinkId === `chain:${row.chainId}`
+    || (row.fromId === row.chainId && row.relation === 'chain'))
+}
+
 /** 按 T2 的 expand 模式裁剪阶段二结果：none/links/chain/both。 */
 export function filterExpansions(expansions: readonly Expansion[], mode: ExpansionMode): Expansion[] {
   if (mode === 'none') return []
-  if (mode === 'links') return expansions.filter(expansion => expansion.chainId === undefined)
-  if (mode === 'chain') return expansions.filter(expansion => expansion.chainId !== undefined)
+  if (mode === 'links') return expansions.filter(expansion => !isChainPath(expansion))
+  if (mode === 'chain') return expansions.filter(isChainPath)
   return [...expansions]
 }
 
@@ -228,7 +235,7 @@ export function resolveExpansionProvenance(
   const resolved = new Map<string, ExpansionProvenance>()
   for (const expansion of ordered) {
     if (resolved.has(expansion.entityId)) continue
-    if (expansion.chainId !== undefined) {
+    if (expansion.chainId !== undefined && isChainPath(expansion)) {
       const chain = chains.get(expansion.chainId)
       const chainSeed = chain === undefined ? undefined : bestSeedForChain(seedSet, chain)
       if (chainSeed !== undefined) {

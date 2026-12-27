@@ -409,15 +409,25 @@ describe('QueryCompiler + Providers（真实 PostgreSQL）', () => {
     expect(bounded.map(entry => entry.entityId)).toContain(id)
   })
 
-  it('给定真实 2 跳链接当融合则来源种子是 1 跳祖先，而不是全局最强种子（RET-05）', async () => {
+  it.each([false, true])('真实 2 跳链接继承实际种子，不借用最强种子（中间节点与最强种子同组：%s）', async sameGroup => {
     const top = await writeMemory({ title: '全局最强种子' })
     const deep = await writeMemory({ title: '深种子' })
     const mid = await writeMemory({ title: '中间节点' })
     const far = await writeMemory({ title: '两跳终点' })
-    await db.link({ fromId: deep, toId: mid, relation: 'related', directed: true, strength: 0.5 })
+    const chain: WriteEntityInput = { kind: 'chain', title: '同组目录', scope: { kind: 'global' }, group: [top, mid] }
+    const chainId = sameGroup ? (await db.write(normalized(chain), derived(chain))).entity.id : undefined
+    const { link } = await db.link({ fromId: deep, toId: mid, relation: 'related', directed: true, strength: 0.5 })
     await db.link({ fromId: mid, toId: far, relation: 'related', directed: true, strength: 0.5 })
 
     const expansions = await db.expand([top, deep], 2)
+    const routes = await db.routeChains([top, deep], 4, 1000, {})
+    const chains = new Map(routes.map(({ chainId, members }) => [chainId, { chainId, members: new Set(members.map(m => m.id)) }]))
+    if (chainId !== undefined) {
+      expect(chains.get(chainId)?.members).toEqual(new Set([top, mid]))
+      expect(expansions.filter(row => row.entityId === mid)).toEqual([expect.objectContaining({
+        pathKind: 'link', fromId: deep, viaLinkId: link.id, chainId, chainPosition: 1,
+      })])
+    }
     const farExpansion = expansions.find(expansion => expansion.entityId === far)
     // 先证明真实 SQL 的 2 跳行：from_id 是中间节点 mid，而不是种子 deep。
     expect(farExpansion).toMatchObject({ hop: 2, fromId: mid })
@@ -432,13 +442,13 @@ describe('QueryCompiler + Providers（真实 PostgreSQL）', () => {
       candidates,
       expansions,
       collectSeeds(stageOne, config),
-      new Map(),
+      chains,
       config.scenarios.manual.weights,
       config,
     )
 
     expect(outcome.unresolved).toBe(0)
-    expect(candidates.get(far)?.link?.seedId).toBe(deep)
-    expect(candidates.get(far)?.link?.hop).toBe(2)
+    expect(candidates.get(mid)?.link).toMatchObject({ seedId: deep, seedRank: 8, rawScore: 0.1, viaLinkId: link.id })
+    expect(candidates.get(far)?.link).toMatchObject({ seedId: deep, seedRank: 8, rawScore: 0.05, hop: 2 })
   })
 })
