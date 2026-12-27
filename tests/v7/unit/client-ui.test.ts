@@ -1,6 +1,6 @@
 import vm from 'node:vm'
 import { build } from 'esbuild'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DICT, translator } from '../../../plugin/v7/client/copy.js'
 import { createTransferSession, isReviewed, type TransferSession } from '../../../plugin/v7/client/transfer-model.js'
 import {
@@ -24,6 +24,7 @@ function mocks(preview = newPreview) {
     download: vi.fn<TransferTransport['download']>().mockResolvedValue({ filename: 'snapshot.json', blob: new Blob([snapshot]) }),
     preview: vi.fn<TransferTransport['preview']>().mockResolvedValue(preview),
     apply: vi.fn<TransferTransport['apply']>().mockResolvedValue({ counts: preview.counts, warnings: [], backupPath: 'backup.json' }),
+    loadTargets: vi.fn<TransferTransport['loadTargets']>().mockResolvedValue(preview.targetProjects),
     loadWaiting: vi.fn<TransferTransport['loadWaiting']>().mockResolvedValue({
       groups: [{ id: 'g1', rootHint: project.rootHint, projectId: project.projectId, entities: 2 }],
       targetProjects: [workspace],
@@ -38,6 +39,11 @@ function draft(session: TransferSession) {
   const value = session.getSnapshot().draft
   if (value === null) throw new Error('Missing preview draft')
   return value
+}
+
+function assign(session: TransferSession, target: string) {
+  session.editWaiting('g1', target)
+  return session.saveWaiting('g1')
 }
 
 function ok(value: object): Response {
@@ -123,6 +129,29 @@ describe('client transfer transport', () => {
     await expect(transport.assignWaiting('g1', null, signal)).resolves.toBeUndefined()
     expect(send.mock.calls[2]).toEqual(['/omb/transfer/waiting', expect.objectContaining({ method: 'GET', signal, credentials: 'same-origin' })])
     expect(send.mock.calls[3]).toEqual(['/omb/transfer/waiting', expect.objectContaining({ method: 'POST', body: '{"groupId":"g1","workspaceId":null}' })])
+  })
+
+  it('只在显式精简响应中沿用已加载的目标，旧宿主全量响应优先', async () => {
+    const slim = { groups: [], targetsOmitted: true }
+    const send = vi.fn<typeof fetch>().mockResolvedValueOnce(ok(slim)).mockResolvedValueOnce(ok(slim))
+      .mockResolvedValueOnce(ok({ groups: [], targetProjects: [fallback] })).mockResolvedValueOnce(ok({ groups: [] }))
+    const transport = createTransferTransport(send)
+    await expect(transport.loadWaiting(signal)).rejects.toMatchObject({ label: 'invalidResponse' })
+    const targets = [workspace]
+    expect((await transport.loadWaiting(signal, targets)).targetProjects).toBe(targets)
+    expect(send.mock.calls[1]?.[0]).toBe('/omb/transfer/waiting?targets=0')
+    expect((await transport.loadWaiting(signal, targets)).targetProjects).toEqual([fallback])
+    await expect(transport.loadWaiting(signal, targets)).rejects.toMatchObject({ label: 'invalidResponse' })
+  })
+
+  it('仅核对工作区也要求合法的同源清单，精简响应不能当作空列表', async () => {
+    const send = vi.fn<typeof fetch>().mockResolvedValueOnce(ok({ targetProjects: [workspace] }))
+      .mockResolvedValueOnce(ok({ groups: [], targetsOmitted: true })).mockResolvedValueOnce(ok({ targetProjects: [{}] }))
+    const transport = createTransferTransport(send)
+    await expect(transport.loadTargets(signal)).resolves.toEqual([workspace])
+    expect(send.mock.calls[0]).toEqual(['/omb/transfer/waiting?targets=only', expect.objectContaining({ method: 'GET', signal, credentials: 'same-origin' })])
+    await expect(transport.loadTargets(signal)).rejects.toMatchObject({ label: 'invalidResponse' })
+    await expect(transport.loadTargets(signal)).rejects.toMatchObject({ label: 'invalidResponse' })
   })
 })
 
@@ -245,8 +274,15 @@ describe('client transfer workflow', () => {
     expect(transport.apply).toHaveBeenCalledTimes(1)
     expect(isReviewed(draft(session))).toBe(false)
     expect(session.getSnapshot()).toMatchObject({ result: null, reviewFeedback: { issue: { label: 'importUnknown' } } })
+    session.targetsChanged()
+    session.setDestination('p0', workspace.workspaceId)
+    session.setRecovery(fallback.workspaceId)
+    session.reconcile()
     await session.refreshPreview()
-    expect(isReviewed(draft(session))).toBe(true)
+    await session.apply()
+    expect(transport.preview).toHaveBeenCalledOnce()
+    expect(transport.apply).toHaveBeenCalledOnce()
+    expect(session.getSnapshot().reviewFeedback).toMatchObject({ issue: { label: 'importUnknown' } })
     expect(session.cancelPreview()).toBe(true)
     expect(session.getSnapshot()).toMatchObject({ draft: null, transfer: { notice: 'previewCancelled' } })
   })
@@ -294,13 +330,13 @@ describe('client transfer workflow', () => {
   it('only reads the waiting list on request and saves an explicit destination without polling', async () => {
     const transport = mocks()
     const session = createTransferSession(transport)
-    await session.assignWaiting('g1', workspace.workspaceId)
+    await assign(session, workspace.workspaceId)
     expect(transport.loadWaiting).not.toHaveBeenCalled()
     expect(transport.assignWaiting).not.toHaveBeenCalled()
     await session.loadWaiting()
-    await session.assignWaiting('g1', fallback.workspaceId)
+    await assign(session, fallback.workspaceId)
     expect(transport.assignWaiting).not.toHaveBeenCalled()
-    await session.assignWaiting('g1', workspace.workspaceId)
+    await assign(session, workspace.workspaceId)
     expect(transport.assignWaiting).toHaveBeenCalledWith('g1', workspace.workspaceId, expect.any(AbortSignal), { destination: null, entities: 2 })
     expect(transport.loadWaiting).toHaveBeenCalledTimes(1)
     expect(session.getSnapshot()).toMatchObject({ waiting: { groups: [{ requestedWorkspaceId: workspace.workspaceId }] }, waitingFeedback: { notice: 'waitingSaved' } })
@@ -312,15 +348,15 @@ describe('client transfer workflow', () => {
     await session.loadWaiting()
     expect(session.getSnapshot().waitingFresh).toBe(true)
     session.markWaitingStale()
-    await session.assignWaiting('g1', workspace.workspaceId)
+    await assign(session, workspace.workspaceId)
     expect(transport.assignWaiting).not.toHaveBeenCalled()
     transport.loadWaiting.mockRejectedValueOnce(new TypeError('connection lost'))
     await session.loadWaiting()
     expect(session.getSnapshot()).toMatchObject({ waiting: { groups: [{ id: 'g1' }] }, waitingFresh: false })
-    await session.assignWaiting('g1', workspace.workspaceId)
+    await assign(session, workspace.workspaceId)
     expect(transport.assignWaiting).not.toHaveBeenCalled()
     await session.loadWaiting()
-    await session.assignWaiting('g1', workspace.workspaceId)
+    await assign(session, workspace.workspaceId)
     expect(transport.assignWaiting).toHaveBeenCalledTimes(1)
   })
 
@@ -329,13 +365,230 @@ describe('client transfer workflow', () => {
     const session = createTransferSession(transport)
     await session.loadWaiting()
     transport.assignWaiting.mockRejectedValueOnce(new TypeError('connection lost'))
-    await session.assignWaiting('g1', workspace.workspaceId)
+    await assign(session, workspace.workspaceId)
     expect(session.getSnapshot()).toMatchObject({ waitingFresh: false, waitingFeedback: { issue: { label: 'assignmentUnknown' } } })
-    await session.assignWaiting('g1', workspace.workspaceId)
+    await assign(session, workspace.workspaceId)
     expect(transport.assignWaiting).toHaveBeenCalledTimes(1)
     await session.loadWaiting()
-    await session.assignWaiting('g1', workspace.workspaceId)
+    await assign(session, workspace.workspaceId)
     expect(transport.assignWaiting).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('事件驱动的预览与等待列表', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it('重连时只比对工作区，清单相同不重传；新匹配必须指出变动页，不能代为确认', async () => {
+    vi.useFakeTimers()
+    const projects = Array.from({ length: 17 }, (_, i) => ({ ...project, ref: `p${i}` }))
+    const transport = mocks({ ...newPreview, projects })
+    const session = createTransferSession(transport)
+    await session.previewFile(file)
+    session.reconcile()
+    await vi.runAllTimersAsync()
+    expect(transport.loadTargets).toHaveBeenCalledOnce()
+    expect(transport.loadWaiting).not.toHaveBeenCalled()
+    expect(transport.preview).toHaveBeenCalledOnce()
+    expect(session.getSnapshot().waiting).toBeNull()
+    session.reconcile(true)
+    await vi.runAllTimersAsync()
+    expect(transport.loadTargets).toHaveBeenCalledOnce()
+    const changed = { ...newPreview, projects: projects.map((item, i) => i === 16 || i < 2
+      ? { ...item, matchedWorkspaceId: workspace.workspaceId } : item) }
+    transport.preview.mockResolvedValue(changed)
+    session.targetsChanged()
+    await vi.runAllTimersAsync()
+    expect(draft(session).changedPages).toEqual([1, 3])
+    expect(session.getSnapshot().reviewFeedback).toEqual({ notice: 'previewRechecked' })
+    session.targetsChanged()
+    await vi.runAllTimersAsync()
+    expect(draft(session).changedPages).toEqual([1, 3])
+    expect(transport.apply).not.toHaveBeenCalled()
+  })
+
+  it('只读预览失败时，网络恢复即使目录不变也能重试一次；计数变更给出可见回执', async () => {
+    vi.useFakeTimers()
+    const transport = mocks()
+    const session = createTransferSession(transport)
+    await session.previewFile(file)
+    transport.preview.mockRejectedValueOnce(new TypeError('offline'))
+    session.targetsChanged()
+    await vi.runAllTimersAsync()
+    expect(isReviewed(draft(session))).toBe(false)
+    transport.preview.mockResolvedValueOnce({ ...newPreview, counts: { ...newPreview.counts, queuedEntities: 0 } })
+    transport.loadWaiting.mockResolvedValue({ groups: [], targetProjects: newPreview.targetProjects })
+    session.reconcile()
+    await vi.runAllTimersAsync()
+    expect(transport.preview).toHaveBeenCalledTimes(3)
+    expect(transport.apply).not.toHaveBeenCalled()
+    expect(session.getSnapshot().reviewFeedback).toEqual({ notice: 'previewRechecked' })
+    expect(isReviewed(draft(session))).toBe(true)
+  })
+
+  it.each(['destination', 'count', 'identity'])('保存以编辑时目标与数量为准，其他页面改变 %s 后只清除冲突行', async change => {
+    vi.useFakeTimers()
+    const transport = mocks()
+    const session = createTransferSession(transport)
+    const g1 = { id: 'g1', projectId: 'p1', rootHint: 'repo', entities: 2 }
+    const g2 = { ...g1, id: 'g2', requestedWorkspaceId: workspace.workspaceId }
+    const targets = [workspace, fallback]
+    transport.loadWaiting.mockResolvedValue({ groups: [g1, g2], targetProjects: targets })
+    session.setWaitingOpen(true)
+    await vi.runAllTimersAsync()
+    session.editWaiting('g1', workspace.workspaceId)
+    session.editWaiting('g2', null)
+    session.invalidateWaiting()
+    await vi.runAllTimersAsync()
+    expect(session.getSnapshot().waitingEdits.size).toBe(2)
+    transport.loadWaiting.mockResolvedValueOnce({
+      groups: [change === 'destination' ? { ...g1, requestedWorkspaceId: fallback.workspaceId }
+        : change === 'count' ? { ...g1, entities: 1 } : g1, g2],
+      targetProjects: change === 'identity' ? [{ ...workspace, projectId: 'different' }, fallback] : targets,
+    })
+    session.targetsChanged()
+    await vi.runAllTimersAsync()
+    expect(session.getSnapshot().waitingEdits.has('g1')).toBe(false)
+    expect(session.getSnapshot().waitingFeedback).toEqual({ notice: 'waitingConflict' })
+    await session.saveWaiting('g1')
+    expect(transport.assignWaiting).not.toHaveBeenCalled()
+    await session.saveWaiting('g2')
+    expect(transport.assignWaiting).toHaveBeenCalledExactlyOnceWith('g2', null, expect.any(AbortSignal), {
+      destination: workspace.workspaceId, entities: 2,
+    })
+    session.dispose()
+  })
+
+  it('隐藏页面推迟计划中的预览和列表读取；恢复后只核对最后一次选择', async () => {
+    vi.useFakeTimers()
+    const transport = mocks()
+    const session = createTransferSession(transport)
+    await session.previewFile(file)
+    session.setWaitingOpen(true)
+    session.setDestination('p0', workspace.workspaceId)
+    session.markWaitingStale()
+    session.invalidateWaiting()
+    await vi.runAllTimersAsync()
+    expect(transport.preview).toHaveBeenCalledOnce()
+    expect(transport.loadWaiting).not.toHaveBeenCalled()
+    transport.preview.mockResolvedValueOnce({ ...newPreview, projects: [{ ...project, matchedWorkspaceId: workspace.workspaceId }] })
+    session.reconcile()
+    await vi.runAllTimersAsync()
+    expect(transport.preview).toHaveBeenCalledTimes(2)
+    expect(transport.loadWaiting).toHaveBeenCalledOnce()
+    expect(isReviewed(draft(session))).toBe(true)
+    expect(transport.apply).not.toHaveBeenCalled()
+  })
+
+  it('连续变更只预览最后一次，改回已核验选择不上传文件，不自动写入', async () => {
+    vi.useFakeTimers()
+    const transport = mocks({ ...newPreview, projects: [{ ...project, matchedWorkspaceId: workspace.workspaceId }] })
+    const session = createTransferSession(transport)
+    await session.previewFile(file)
+    session.setDestination('p0', fallback.workspaceId)
+    session.setDestination('p0', workspace.workspaceId)
+    await vi.runAllTimersAsync()
+    expect(transport.preview).toHaveBeenCalledTimes(1)
+    session.setDestination('p0', null)
+    session.setDestination('p0', fallback.workspaceId)
+    transport.preview.mockResolvedValueOnce({ ...newPreview, planToken: token, projects: [{ ...project, matchedWorkspaceId: fallback.workspaceId }] })
+    await session.apply()
+    await vi.runAllTimersAsync()
+    expect(transport.preview).toHaveBeenCalledTimes(2)
+    expect(transport.apply).not.toHaveBeenCalled()
+    await session.apply()
+    expect(transport.apply).toHaveBeenCalledExactlyOnceWith(snapshot, expect.any(AbortSignal), { mapping: { p0: fallback.workspaceId }, recoverFromWorkspaceId: null }, token)
+  })
+
+  it('预览在途时仍可改选，丢弃迟到的旧结果并合并补读；关闭后不复活', async () => {
+    vi.useFakeTimers()
+    const transport = mocks()
+    const session = createTransferSession(transport)
+    await session.previewFile(file)
+    const stale = deferred<Preview>()
+    transport.preview.mockReturnValueOnce(stale.promise)
+    session.setRecovery(workspace.workspaceId)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(session.getSnapshot().phase).toBe('previewing')
+    session.setRecovery(fallback.workspaceId)
+    session.setDestination('p0', workspace.workspaceId)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(transport.preview).toHaveBeenCalledTimes(2)
+    stale.reject(new Error('old response'))
+    transport.preview.mockResolvedValueOnce({ ...newPreview, projects: [{ ...project, matchedWorkspaceId: workspace.workspaceId }] })
+    await vi.runAllTimersAsync()
+    expect(transport.preview).toHaveBeenCalledTimes(3)
+    expect(draft(session).selection).toEqual({ mapping: { p0: workspace.workspaceId }, recoverFromWorkspaceId: fallback.workspaceId })
+    expect(isReviewed(draft(session))).toBe(true)
+    session.setRecovery(null)
+    session.cancelPreview()
+    await vi.runAllTimersAsync()
+    expect(transport.preview).toHaveBeenCalledTimes(3)
+    expect(session.getSnapshot().draft).toBeNull()
+  })
+
+  it('等待区展开才读取；同批事件合并，正在读取时清单失效必须补一次全量', async () => {
+    vi.useFakeTimers()
+    const transport = mocks()
+    const session = createTransferSession(transport)
+    session.invalidateWaiting()
+    await vi.runAllTimersAsync()
+    expect(transport.loadWaiting).not.toHaveBeenCalled()
+    session.setWaitingOpen(true)
+    await vi.runAllTimersAsync()
+    const targets = session.getSnapshot().waiting?.targetProjects
+    expect(targets).toEqual([workspace])
+    const slow = deferred<Awaited<ReturnType<TransferTransport['loadWaiting']>>>()
+    transport.loadWaiting.mockReturnValueOnce(slow.promise)
+    for (let i = 0; i < 50; i++) session.invalidateWaiting()
+    await assign(session, workspace.workspaceId)
+    expect(transport.assignWaiting).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(transport.loadWaiting).toHaveBeenCalledTimes(2)
+    expect(transport.loadWaiting.mock.calls[1]?.[1]).toBe(targets)
+    session.targetsChanged()
+    session.invalidateWaiting()
+    session.setActivity('idle')
+    slow.resolve({ groups: [], targetProjects: [fallback], activity: 'busy' })
+    await vi.runAllTimersAsync()
+    expect(transport.loadWaiting).toHaveBeenCalledTimes(3)
+    expect(transport.loadWaiting.mock.calls[2]?.[1]).toBeUndefined()
+    expect(session.getSnapshot().waiting?.targetProjects).toEqual([workspace])
+    session.setActivity('busy')
+    session.setActivity('idle')
+    expect(session.getSnapshot().waiting?.activity).toBe('idle')
+    session.setWaitingOpen(false)
+    session.invalidateWaiting()
+    await vi.runAllTimersAsync()
+    expect(transport.loadWaiting).toHaveBeenCalledTimes(3)
+  })
+
+  it('保存期间合并通知，成功后重读且保留回执；列表加载不锁住其它操作', async () => {
+    vi.useFakeTimers()
+    const transport = mocks()
+    const session = createTransferSession(transport)
+    const slow = deferred<Awaited<ReturnType<TransferTransport['loadWaiting']>>>()
+    transport.loadWaiting.mockReturnValueOnce(slow.promise)
+    session.setWaitingOpen(true)
+    await vi.advanceTimersByTimeAsync(500)
+    const save = vi.fn()
+    await session.download(save)
+    expect(save).toHaveBeenCalledOnce()
+    slow.resolve({ targetProjects: [workspace], groups: [{ id: 'g1', entities: 2, rootHint: 'project', projectId: 'project' }] })
+    await vi.runAllTimersAsync()
+    const write = deferred<void>()
+    transport.assignWaiting.mockReturnValueOnce(write.promise)
+    const pending = assign(session, workspace.workspaceId)
+    session.invalidateWaiting()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(transport.loadWaiting).toHaveBeenCalledTimes(1)
+    write.resolve()
+    await pending
+    session.invalidateWaiting()
+    await vi.runAllTimersAsync()
+    expect(transport.loadWaiting).toHaveBeenCalledTimes(2)
+    expect(session.getSnapshot().waitingFeedback).toEqual({ notice: 'waitingSaved' })
+    session.dispose()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 

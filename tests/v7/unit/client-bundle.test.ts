@@ -21,15 +21,6 @@ function clientArtifact(): { path: string; code: string } {
   return { path, code: readFileSync(path, 'utf8') }
 }
 
-function fakeReact(): Record<string, unknown> {
-  return {
-    createElement: (...args: unknown[]) => args,
-    useState: (value: unknown) => [typeof value === 'function' ? (value as () => unknown)() : value, () => {}],
-    useEffect: () => {},
-    useRef: (value: unknown) => ({ current: value }),
-  }
-}
-
 describe('插件页浏览器半侧', () => {
   it('注册裸包名与 plugins.bundle.config slot，且按钮样式含 sm / reduced-motion', () => {
     const artifact = clientArtifact()
@@ -37,6 +28,11 @@ describe('插件页浏览器半侧', () => {
     expect(artifact.code).toContain('plugins.bundle.config')
     expect(artifact.code).toContain('.omb-btn--sm')
     expect(artifact.code).toContain('prefers-reduced-motion')
+    expect(artifact.code).toContain('forced-colors: active')
+    expect(artifact.code).toContain('pointer: coarse')
+    expect(artifact.code).toContain('/omb/transfer/events')
+    expect(artifact.code).not.toMatch(/刷新|Refresh|refreshButton|setInterval\(/u)
+    expect(artifact.code).not.toContain('@deepseek-ai/dsh-client-')
     expect(artifact.code).not.toContain('require("node:')
   })
 
@@ -55,7 +51,8 @@ describe('插件页浏览器半侧', () => {
     sandbox.globalThis = sandbox
     vm.runInNewContext(artifact.code, sandbox, { filename: artifact.path })
     expect(registration?.id).toBe('oh-my-bigbluefish')
-    const plugin = registration?.factory(() => fakeReact())
+    // 注册不需要加载组件或模拟渲染树。
+    const plugin = registration?.factory(() => ({}))
     expect(plugin?.inject).toContain('slots')
     plugin?.apply({
       effect: (callback: () => unknown) => {

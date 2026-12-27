@@ -54,6 +54,7 @@ const issueByCode = {
   'schema-mismatch': 'schemaMismatch',
   'concurrent-conflict': 'concurrentConflict',
   'preview-changed': 'planChanged',
+  'transfer-busy': 'transferBusy',
   'invalid-mapping': 'destinationUnavailable',
   'waiting-group-absent': 'waitingGroupAbsent',
 } as const
@@ -186,7 +187,7 @@ export function createTransferTransport(fetcher: typeof fetch = (input, init) =>
   const requestJson = async (path: string, signal: AbortSignal, body?: string): Promise<unknown> => {
     const response = await request(path, signal, body)
     const value = await jsonOf(response)
-    if (!response.ok) reject(response, value, path === 'waiting')
+    if (!response.ok) reject(response, value, path === 'waiting' || path.startsWith('waiting?'))
     return value
   }
 
@@ -226,8 +227,17 @@ export function createTransferTransport(fetcher: typeof fetch = (input, init) =>
       }
       return value
     },
-    async loadWaiting(signal: AbortSignal): Promise<WaitingList> {
-      const value = await requestJson('waiting', signal)
+    async loadTargets(signal: AbortSignal): Promise<readonly Workspace[]> {
+      const response = await requestJson('waiting?targets=only', signal)
+      if (!recordOf(response) || response.ok !== true || !Array.isArray(response.targetProjects)
+        || !response.targetProjects.every(isWorkspace)) throw new TransferIssue('invalidResponse')
+      return response.targetProjects
+    },
+    async loadWaiting(signal: AbortSignal, targets?: readonly Workspace[]): Promise<WaitingList> {
+      const response = await requestJson(targets === undefined ? 'waiting' : 'waiting?targets=0', signal)
+      // 只有明确约定的精简响应才复用本页的清单；完整响应总是优先。
+      const value = targets !== undefined && recordOf(response) && response.targetsOmitted === true && response.targetProjects === undefined
+        ? { ...response, targetProjects: targets } : response
       if (!isWaitingList(value)) throw new TransferIssue('invalidResponse')
       return value
     },

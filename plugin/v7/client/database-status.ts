@@ -46,7 +46,7 @@ export async function readDatabaseStatus(signal: AbortSignal, fetcher: typeof fe
 
 const INITIAL: DatabaseCheck = { kind: 'checking' }
 
-/** One request per page open or explicit refresh. An older request cannot update the current view. */
+/** 只接收最后一次事件触发的检查；重验时保持状态行稳定。 */
 export function createDatabaseCheck(read: (signal: AbortSignal) => Promise<CheckResult> = readDatabaseStatus) {
   let snapshot: DatabaseCheck = INITIAL
   let current: AbortController | undefined
@@ -62,11 +62,11 @@ export function createDatabaseCheck(read: (signal: AbortSignal) => Promise<Check
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    async refresh(): Promise<void> {
+    async refresh(background = false): Promise<void> {
       current?.abort()
       const controller = new AbortController()
       current = controller
-      update(INITIAL)
+      if (!background) update(INITIAL)
       let result: CheckResult
       try {
         result = await read(controller.signal)
@@ -75,6 +75,9 @@ export function createDatabaseCheck(read: (signal: AbortSignal) => Promise<Check
       }
       if (current !== controller) return
       current = undefined
+      if (snapshot.kind === 'verified' && result.kind === 'verified' && result.state === snapshot.state
+        && result.upgrade === snapshot.upgrade && result.missingPermissions === snapshot.missingPermissions
+        && result.pending.join(',') === snapshot.pending.join(',')) return
       update(result)
     },
     dispose(): void {
