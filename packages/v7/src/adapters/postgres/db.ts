@@ -11,6 +11,10 @@ export interface PostgresConfig {
   readonly statementTimeoutMs?: number
 }
 
+interface TransactionOptions {
+  readonly jit?: false
+}
+
 export class PostgresDb {
   readonly pool: Pool
 
@@ -36,7 +40,11 @@ export class PostgresDb {
     return this.transact(work)
   }
 
-  private async transact<T>(work: (client: PoolClient) => Promise<T>, timeoutMs?: number): Promise<T> {
+  private async transact<T>(
+    work: (client: PoolClient) => Promise<T>,
+    timeoutMs?: number,
+    options?: TransactionOptions,
+  ): Promise<T> {
     const client = await this.pool.connect()
     // 被借出的连接在管理员 terminate/数据库重启时，socket 会同时触发 query reject 与
     // client 'error'。pg 默认把后者当 uncaught；这里显式消费，让调用方只看到 query
@@ -47,7 +55,8 @@ export class PostgresDb {
       // 同一次 simple-query 消息；SET LOCAL 随回滚或提交清理。仅允许十进制正整数毫秒。
       const timeout = timeoutMs === undefined ? undefined : Number.isFinite(timeoutMs)
         ? Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs))) : 1
-      await client.query(timeout === undefined ? 'begin' : `begin; set local statement_timeout = ${timeout}`)
+      const begin = timeout === undefined ? 'begin' : `begin; set local statement_timeout = ${timeout}`
+      await client.query(options?.jit === false ? `${begin}; set local jit = off` : begin)
       const value = await work(client)
       await client.query('commit')
       return value
@@ -67,8 +76,12 @@ export class PostgresDb {
    * 只 race 放弃等待会留下仍在跑的查询占住连接。事务级 `set_config(..., true)` 是
    * PostgreSQL 的服务端取消，超时后语句被取消、事务回滚、连接归还连接池（RET-10）。
    */
-  async transactionWithin<T>(timeoutMs: number, work: (client: PoolClient) => Promise<T>): Promise<T> {
-    return this.transact(work, timeoutMs)
+  async transactionWithin<T>(
+    timeoutMs: number,
+    work: (client: PoolClient) => Promise<T>,
+    options?: TransactionOptions,
+  ): Promise<T> {
+    return this.transact(work, timeoutMs, options)
   }
 
   /** 单条语句的服务端超时（内部开事务设置 local statement_timeout）。 */

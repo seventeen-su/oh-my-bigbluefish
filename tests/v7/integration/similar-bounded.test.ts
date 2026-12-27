@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PostgresDb } from '../../../packages/v7/src/adapters/postgres/db.js'
 import {
   findSimilar,
   similarCandidateQuery,
@@ -7,7 +8,7 @@ import {
   SIMILAR_ENTITY_LIMIT,
 } from '../../../packages/v7/src/adapters/postgres/similar.js'
 import type { WriteEntityInput } from '../../../packages/v7/src/domain/entity.js'
-import { derived, normalized, prepareDatabase, resetDatabase, store } from './helpers.js'
+import { derived, normalized, prepareDatabase, resetDatabase, store, TEST_DATABASE_URL } from './helpers.js'
 
 /**
  * 写后相似建议的有界语义（ADR-0013 / PLAN Phase 1 Task 8）：
@@ -61,6 +62,22 @@ describe('写后相似建议（有界候选窗口，真实 PostgreSQL）', () =>
       await db.write(normalized(input), derived(input))
     }
   }
+
+  it('同一连接的建议查询仅在事务内关闭 JIT，提交与服务端超时回滚都恢复原设置', async () => {
+    const pool = new PostgresDb({ connectionString: TEST_DATABASE_URL, max: 1 })
+    const settings = `select pg_backend_pid() as pid, current_setting('jit') as jit,
+                            current_setting('statement_timeout') as timeout`
+    try {
+      await pool.query('set jit = on')
+      const before = (await pool.query(settings)).rows[0]
+      const inside = await pool.transactionWithin(25, client => client.query(settings), { jit: false })
+      expect(inside.rows[0]).toEqual({ ...before, jit: 'off', timeout: '25ms' })
+      expect((await pool.query(settings)).rows[0]).toEqual(before)
+      await expect(pool.transactionWithin(25, client => client.query('select pg_sleep(1)'), { jit: false }))
+        .rejects.toMatchObject({ code: '57014' })
+      expect((await pool.query(settings)).rows[0]).toEqual(before)
+    } finally { await pool.close() }
+  })
 
   it('相似建议读失败时写入仍成功，并明确标明建议不可用', async () => {
     const probe = memory('已提交的记忆', '独立建议查询')

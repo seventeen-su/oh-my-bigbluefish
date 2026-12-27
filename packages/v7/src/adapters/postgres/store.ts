@@ -376,6 +376,7 @@ export class PostgresStore implements Store {
       const entity = outcome.entity
       if (entity === undefined) throw new OmbFailure(internal('写入没有返回实体'))
       // 写入已提交。建议只读且尽力提供，取消/查询失败不能把成功写入报告为失败。
+      // 候选窗口很小，但计划估价可能触发 JIT，编译时间会挤占短查询预算。
       const similar = outcome.deduped === 'content'
         ? { similarAttributes: [], similarEntities: [], archivedMatches: [] }
         : await this.db.transactionWithin(25, client => findSimilar({
@@ -385,7 +386,7 @@ export class PostgresStore implements Store {
           kind: input.kind,
           attributes: entity.attributes,
           title: titleOf(entity)?.trim() ?? null,
-        })).catch(() => ({ similarAttributes: [], similarEntities: [], archivedMatches: [], suggestionsUnavailable: true }))
+        }), { jit: false }).catch(() => ({ similarAttributes: [], similarEntities: [], archivedMatches: [], suggestionsUnavailable: true }))
       return {
         entity,
         ...similar,
