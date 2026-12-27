@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.10.4 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.10.5 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -3660,14 +3660,15 @@ var PostgresDb = class {
   async transaction(work) {
     return this.transact(work);
   }
-  async transact(work, timeoutMs) {
+  async transact(work, timeoutMs, options) {
     const client = await this.pool.connect();
     const consumeClientError = () => {
     };
     client.on("error", consumeClientError);
     try {
       const timeout = timeoutMs === void 0 ? void 0 : Number.isFinite(timeoutMs) ? Math.min(2147483647, Math.max(1, Math.floor(timeoutMs))) : 1;
-      await client.query(timeout === void 0 ? "begin" : `begin; set local statement_timeout = ${timeout}`);
+      const begin = timeout === void 0 ? "begin" : `begin; set local statement_timeout = ${timeout}`;
+      await client.query(options?.jit === false ? `${begin}; set local jit = off` : begin);
       const value = await work(client);
       await client.query("commit");
       return value;
@@ -3687,8 +3688,8 @@ var PostgresDb = class {
    * 只 race 放弃等待会留下仍在跑的查询占住连接。事务级 `set_config(..., true)` 是
    * PostgreSQL 的服务端取消，超时后语句被取消、事务回滚、连接归还连接池（RET-10）。
    */
-  async transactionWithin(timeoutMs, work) {
-    return this.transact(work, timeoutMs);
+  async transactionWithin(timeoutMs, work, options) {
+    return this.transact(work, timeoutMs, options);
   }
   /** 单条语句的服务端超时（内部开事务设置 local statement_timeout）。 */
   async queryWithin(timeoutMs, text2, values = []) {
@@ -5461,7 +5462,8 @@ function content(entity) {
   if (text2.length > 8e3) return void 0;
   const tokens = terms(text2);
   if (tokens.length < 3 || tokens.length > 512) return void 0;
-  return { text: text2, tokens, body: typeof body === "string" ? terms(body) : [] };
+  const bodyText = typeof body === "string" ? body : "";
+  return { text: text2, tokens, bodyText, bodyTerms: terms(bodyText) };
 }
 function similarity(a, b) {
   const other = new Set(b);
@@ -5505,7 +5507,9 @@ async function linkBestOverlap(deps, entity, mode, signal) {
     if (other === void 0 || !compatibleMemories(entity, other)) continue;
     const target = content(other);
     if (target === void 0) continue;
-    if ((source.body.length || target.body.length) && similarity(source.body, target.body).jaccard < 0.5) continue;
+    if (source.bodyTerms.length || target.bodyTerms.length) {
+      if (similarity(source.bodyTerms, target.bodyTerms).jaccard < 0.5) continue;
+    } else if (normalizeText(source.bodyText) !== normalizeText(target.bodyText)) continue;
     const overlap = similarity(source.tokens, target.tokens);
     if (overlap.sharedTerms < 3 || overlap.jaccard < (cosine2 === void 0 ? 0.82 : 0.6)) continue;
     if (best === void 0 || overlap.jaccard > best.basis.jaccard || overlap.jaccard === best.basis.jaccard && other.id < best.other.id) {
@@ -10024,7 +10028,7 @@ var PostgresStore = class {
         kind: input2.kind,
         attributes: entity.attributes,
         title: titleOf(entity)?.trim() ?? null
-      })).catch(() => ({ similarAttributes: [], similarEntities: [], archivedMatches: [], suggestionsUnavailable: true }));
+      }), { jit: false }).catch(() => ({ similarAttributes: [], similarEntities: [], archivedMatches: [], suggestionsUnavailable: true }));
       return {
         entity,
         ...similar,
@@ -10338,6 +10342,7 @@ var PostgresStore = class {
           hop: Number(row.hop),
           score: Number(row.score),
           viaLinkId: row.via_link_id,
+          pathKind: "link",
           ...row.association_strength === null ? {} : { associationStrength: Number(row.association_strength) },
           fromId: row.from_id,
           relation: row.relation
@@ -10352,6 +10357,7 @@ var PostgresStore = class {
             hop: 1,
             score,
             viaLinkId: `chain:${row.chain_id}`,
+            pathKind: "chain",
             fromId: row.seed_id,
             relation: "chain",
             chainId: row.chain_id,
@@ -10453,6 +10459,18 @@ var PostgresStore = class {
       [ids, MAX_CHAIN_DEPTH, ...scope.params]
     );
     return rows.rows.map((row) => row.chain_id);
+  }
+  async siblingTitles(ids, timeoutMs, options) {
+    if (ids.length === 0) return [];
+    const scope = this.graphScope(options, 2);
+    const result = await this.queryWithinOptional(
+      timeoutMs,
+      `select v.entity_id as id, v.title from omb.available_entity_view v
+       where v.entity_id = any($1::text[]) and v.is_current and v.lifecycle = 'active'
+         and v.archived_at is null and v.title is not null ${scope.sql}`,
+      [ids, ...scope.params]
+    );
+    return result.rows;
   }
   async summaries(ids, timeoutMs, options = {}) {
     const scope = this.graphScope(options, 2);
@@ -35950,26 +35968,38 @@ var UpdateService = class {
 };
 
 // packages/v7/src/retrieval/expand.ts
+function bestHitsByEntity(hits) {
+  if (hits.length < 2) return hits;
+  const best = /* @__PURE__ */ new Map();
+  for (const hit of hits) {
+    const previous = best.get(hit.entityId);
+    if (previous === void 0) best.set(hit.entityId, hit);
+    else if (hit.rank < previous.rank || hit.rawScore > previous.rawScore) {
+      best.set(hit.entityId, {
+        entityId: hit.entityId,
+        rank: Math.min(previous.rank, hit.rank),
+        rawScore: Math.max(previous.rawScore, hit.rawScore)
+      });
+    }
+  }
+  return best.values();
+}
 function collectSeeds(hitsByChannel, config2) {
   const refs = [];
   const byEntity = /* @__PURE__ */ new Map();
-  const entityIds = [];
-  const bootstrapped = /* @__PURE__ */ new Set();
   for (const channel of STAGE_ONE_CHANNELS) {
-    const hits = [...hitsByChannel.get(channel) ?? []].sort((left, right) => left.rank - right.rank);
+    const rows = hitsByChannel.get(channel);
+    if (rows === void 0 || rows.length === 0) continue;
+    const hits = [...bestHitsByEntity(rows)].sort((left, right) => left.rank - right.rank);
     for (const hit of hits.slice(0, config2.seedLimit)) {
       const ref = { entityId: hit.entityId, channel, rank: hit.rank, rawScore: hit.rawScore };
       refs.push(ref);
       const existing = byEntity.get(hit.entityId);
       if (existing === void 0) byEntity.set(hit.entityId, [ref]);
       else existing.push(ref);
-      if (!bootstrapped.has(hit.entityId)) {
-        bootstrapped.add(hit.entityId);
-        entityIds.push(hit.entityId);
-      }
     }
   }
-  return { refs, byEntity, entityIds };
+  return { refs, byEntity, entityIds: [...byEntity.keys()] };
 }
 var CHANNEL_ORDER = new Map(
   STAGE_ONE_CHANNELS.map((channel, index) => [channel, index])
@@ -35994,10 +36024,14 @@ function bestSeedForChain(seedSet, chain) {
   }
   return best;
 }
+function isChainPath(row) {
+  if (row.pathKind !== void 0) return row.pathKind === "chain";
+  return row.chainId !== void 0 && (row.viaLinkId === `chain:${row.chainId}` || row.fromId === row.chainId && row.relation === "chain");
+}
 function filterExpansions(expansions, mode) {
   if (mode === "none") return [];
-  if (mode === "links") return expansions.filter((expansion) => expansion.chainId === void 0);
-  if (mode === "chain") return expansions.filter((expansion) => expansion.chainId !== void 0);
+  if (mode === "links") return expansions.filter((expansion) => !isChainPath(expansion));
+  if (mode === "chain") return expansions.filter(isChainPath);
   return [...expansions];
 }
 function resolveExpansionProvenance(expansions, seedSet, chains) {
@@ -36005,7 +36039,7 @@ function resolveExpansionProvenance(expansions, seedSet, chains) {
   const resolved = /* @__PURE__ */ new Map();
   for (const expansion of ordered) {
     if (resolved.has(expansion.entityId)) continue;
-    if (expansion.chainId !== void 0) {
+    if (expansion.chainId !== void 0 && isChainPath(expansion)) {
       const chain = chains.get(expansion.chainId);
       const chainSeed = chain === void 0 ? void 0 : bestSeedForChain(seedSet, chain);
       if (chainSeed !== void 0) {
@@ -36944,25 +36978,19 @@ function ensureCandidate(candidates, entityId) {
   candidates.set(entityId, created);
   return created;
 }
-function addChannelContribution(candidate, channel, rank, rawScore, weight, rrfK) {
-  const contribution = weight / (rrfK + rank);
-  candidate.fused += contribution;
-  const previousContribution = candidate.contributionByChannel.get(channel) ?? 0;
-  candidate.contributionByChannel.set(channel, previousContribution + contribution);
-  const previousRaw = candidate.rawByChannel.get(channel);
-  candidate.rawByChannel.set(channel, previousRaw === void 0 ? rawScore : Math.max(previousRaw, rawScore));
-  if (channel !== "links") {
-    const previousRank = candidate.rankByChannel.get(channel);
-    if (previousRank === void 0 || rank < previousRank) candidate.rankByChannel.set(channel, rank);
-  }
-}
 function fuseStageOne(hitsByChannel, weights, rrfK) {
   const candidates = /* @__PURE__ */ new Map();
   for (const channel of STAGE_ONE_CHANNELS) {
+    const rows = hitsByChannel.get(channel);
+    if (rows === void 0 || rows.length === 0) continue;
     const weight = weights[channel];
-    for (const hit of hitsByChannel.get(channel) ?? []) {
+    for (const hit of bestHitsByEntity(rows)) {
       const candidate = ensureCandidate(candidates, hit.entityId);
-      addChannelContribution(candidate, channel, hit.rank, hit.rawScore, weight, rrfK);
+      const contribution = weight / (rrfK + hit.rank);
+      candidate.fused += contribution;
+      candidate.contributionByChannel.set(channel, contribution);
+      candidate.rawByChannel.set(channel, hit.rawScore);
+      candidate.rankByChannel.set(channel, hit.rank);
     }
   }
   return candidates;
@@ -37606,6 +37634,12 @@ function compareScored(left, right) {
   if (right.score !== left.score) return right.score - left.score;
   return left.candidate.entityId < right.candidate.entityId ? -1 : left.candidate.entityId > right.candidate.entityId ? 1 : 0;
 }
+function visibleSibling(summary, legacyScope) {
+  if (!summary.isCurrent || summary.archived || summary.lifecycle !== "active") return false;
+  if (legacyScope?.scope === "global") return summary.scope.kind === "global";
+  if (legacyScope?.scope !== "project") return true;
+  return summary.scope.kind === "project" && !!legacyScope.projectKey && summary.scope.projectKey === legacyScope.projectKey;
+}
 function missingSiblingIdsOf(hitIds, chains, summaries) {
   const missing = /* @__PURE__ */ new Set();
   for (const { chainId, members: members3 } of chains.values()) {
@@ -38053,6 +38087,7 @@ var RecallEngine = class {
     const titles = /* @__PURE__ */ new Map();
     if (delivery?.includeSiblingTitles !== false) {
       for (const summary of summaryMap.values()) {
+        if (!visibleSibling(summary, this.store.siblingTitles === void 0 ? filters : void 0)) continue;
         if (strict !== void 0 && !aspectEvidence.has(summary.id)) continue;
         if (summary.title !== void 0) titles.set(summary.id, summary.title);
       }
@@ -38066,15 +38101,16 @@ var RecallEngine = class {
           const step = await runWithinDeadline(
             deadline,
             "思维链同组标题读取",
-            (timeoutMs) => this.store.summaries(missingSiblingIds, timeoutMs, plan.filters)
+            async (timeoutMs) => {
+              if (this.store.siblingTitles !== void 0) return this.store.siblingTitles(missingSiblingIds, timeoutMs, filters);
+              const rows = await this.store.summaries(missingSiblingIds, timeoutMs, filters);
+              return rows.filter((row) => visibleSibling(row, filters));
+            }
           );
           if (step.status === "deadline") {
             warnings.push(`${step.message}（同组标题为空，不影响命中）`);
           } else {
-            for (const summary of step.value) {
-              summaryMap.set(summary.id, summary);
-              if (summary.title !== void 0) titles.set(summary.id, summary.title);
-            }
+            for (const { id, title } of step.value) if (title !== void 0) titles.set(id, title);
           }
         } catch (error62) {
           warnings.push(`读取思维链同组标题失败：${toOmbError(error62).message}`);
@@ -50960,7 +50996,7 @@ async function queueLegacySelection(db, source, review, current) {
 }
 
 // packages/v7/src/version.ts
-var OMB_VERSION = "7.10.4";
+var OMB_VERSION = "7.10.5";
 
 // plugin/v7/transfer-events.ts
 var FRAMES = {
