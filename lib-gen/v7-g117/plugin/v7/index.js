@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.10.3 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.10.4 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -40902,6 +40902,11 @@ function createUpgradeRuntime(options) {
   let retryTimer;
   let retries = 0;
   let attempt;
+  const update = (next) => {
+    if (status.state === next.state && status.reason === next.reason) return;
+    status = next;
+    options.onChange?.(next.state);
+  };
   const clear = () => {
     eligible = false;
     if (retryTimer !== void 0) clearTimeout(retryTimer);
@@ -40915,12 +40920,12 @@ function createUpgradeRuntime(options) {
     const state = options.activity.status();
     if (state !== "idle") {
       attempt?.controller.abort(new AgentBecameActive());
-      status = waiting(state);
+      update(waiting(state));
       return;
     }
     if (attempt !== void 0 || queued) return;
     if (retryTimer !== void 0) {
-      status = { state: "retrying", reason: "数据库暂时忙，稍后将在 Agent 空闲时自动重试" };
+      update({ state: "retrying", reason: "数据库暂时忙，稍后将在 Agent 空闲时自动重试" });
       return;
     }
     queued = true;
@@ -40929,26 +40934,26 @@ function createUpgradeRuntime(options) {
       if (closed || !eligible) return;
       const latest = options.activity.status();
       if (latest !== "idle") {
-        status = waiting(latest);
+        update(waiting(latest));
         return;
       }
       const controller = new AbortController();
       const assertIdle = () => {
         const activity = options.activity.status();
         if (activity !== "idle") {
-          status = waiting(activity);
+          update(waiting(activity));
           controller.abort(new AgentBecameActive());
         }
         controller.signal.throwIfAborted();
       };
-      status = RUNNING;
+      update(RUNNING);
       const done = Promise.resolve().then(async () => {
         let settled = false;
         try {
           assertIdle();
           const report = await migrate(controller.signal, assertIdle);
           if (closed) return;
-          status = { state: "applied" };
+          update({ state: "applied" });
           terminal = settled = true;
           clear();
           options.logger.info(`OMB 后台数据库升级完成，应用 ${report.applied.length} 项迁移`);
@@ -40967,7 +40972,7 @@ function createUpgradeRuntime(options) {
             return;
           }
           const reason = error62 instanceof UpgradeRefused ? error62.message : `数据库自动升级未完成${code}；请核对结构、权限或锁占用`;
-          status = { state: "failed", reason };
+          update({ state: "failed", reason });
           terminal = settled = true;
           clear();
           options.logger.warn(reason);
@@ -40991,13 +40996,13 @@ function createUpgradeRuntime(options) {
       if (schema.state === "unavailable" || attempt !== void 0) return;
       if (schema.state === "ready") {
         clear();
-        status = { state: "armed" };
+        update({ state: "armed" });
         return;
       }
       const reason = schema.state === "conflict" ? schema.reason ?? "数据库结构与已发布迁移不一致" : schema.initialized !== true ? "首次初始化不在自动升级范围内" : schema.orderedPrefix !== true ? "迁移账本不是已发布迁移的有序前缀" : schema.pending.includes(AUTO_UPGRADE_MINIMUM) ? AUTO_UPGRADE_MINIMUM_REASON : void 0;
       if (reason !== void 0) {
         clear();
-        status = { state: "failed", reason };
+        update({ state: "failed", reason });
         return;
       }
       eligible = true;
@@ -41015,6 +41020,30 @@ function createUpgradeRuntime(options) {
 }
 
 // plugin/v7/boot.ts
+function createSchemaMonitor(db, notify) {
+  let probe = createDatabaseProbe(db);
+  let previous;
+  return {
+    read: () => probe(),
+    async observe() {
+      const current = probe;
+      const result = await current();
+      if (current !== probe) return probe();
+      const next = JSON.stringify([result.state, result.pending]);
+      const changed = previous !== void 0 && previous !== next;
+      previous = next;
+      if (changed) notify();
+      return result;
+    },
+    onChange(migrated = false) {
+      if (migrated) {
+        probe = createDatabaseProbe(db);
+        previous = void 0;
+      }
+      notify();
+    }
+  };
+}
 function createBoot(deps) {
   const { config: config2, logger, clock, store, embedder, queue } = deps;
   let migrated = false;
@@ -41031,6 +41060,7 @@ function createBoot(deps) {
     activity: deps.upgradeActivity,
     logger,
     ...url2 === void 0 ? {} : { migrate: (signal, assertIdle) => upgradeExistingSchema(store.db, url2, signal, assertIdle) },
+    onChange: (state) => deps.onDatabaseChange?.(state === "applied"),
     onSettled() {
       void startup.whenIdle().then(() => startup.ensureReady({ force: true }));
     }
@@ -41050,7 +41080,9 @@ function createBoot(deps) {
     if (schema.state !== "ready") throw new Error(readinessMessage(schema));
     const allowed = await runtimeSchemaPermissionsReady(store.db);
     assertOpen();
+    const previous = permissions;
     permissions = allowed ? "ready" : "missing";
+    if (permissions !== previous) deps.onDatabaseChange?.();
     if (!allowed) throw new Error("OMB 迁移账本已就绪，但运行角色缺少必要的读写权限");
   }
   const startup = new LazyInitializer({
@@ -41067,6 +41099,7 @@ function createBoot(deps) {
       if (config2.autoMigrate && config2.autoUpgrade === false && !migrated) {
         const report = await migrateDatabase(config2.databaseUrl, config2.adminDatabaseUrl);
         assertOpen();
+        if (report.applied.length > 0) deps.onDatabaseChange?.(true);
         if (report.applied.includes("028_transfer_waiting.sql") && report.applied.length < report.total) {
           logger.warn("检测到旧迁移库：曾用默认工作区接收导入时，可在等待迁移中核对旧记录；未自动移动记忆。");
         }
@@ -48369,7 +48402,7 @@ async function setWaitingDestination(db, groupId, workspaceId, targets, expected
           and $3 = (select count(*) from omb.transfer_binding b where b.group_id = g.id and b.assigned_at is null)))`,
       [groupId, workspaceId, expected?.entities ?? null, expected?.destination ?? null]
     );
-    if (result.rowCount !== 1) throw new TransferError("waiting-group-absent", "等待项目已变更或完成分配，请刷新等待列表");
+    if (result.rowCount !== 1) throw new TransferError("waiting-group-absent", "等待项目已变更或完成分配，本次未保存");
     await insertAudit(client, {
       actor: "user:owner",
       actorKind: "user",
@@ -50927,7 +50960,92 @@ async function queueLegacySelection(db, source, review, current) {
 }
 
 // packages/v7/src/version.ts
-var OMB_VERSION = "7.10.3";
+var OMB_VERSION = "7.10.4";
+
+// plugin/v7/transfer-events.ts
+var FRAMES = {
+  database: "data: database\n\n",
+  waiting: "data: waiting\n\n",
+  targets: "data: targets\n\n",
+  "activity:busy": "data: activity:busy\n\n",
+  "activity:idle": "data: activity:idle\n\n",
+  "activity:disabled": "data: activity:disabled\n\n",
+  "activity:unavailable": "data: activity:unavailable\n\n"
+};
+var MAX_STREAMS = 16;
+function createTransferEvents(onEmpty) {
+  const subscribers = /* @__PURE__ */ new Set();
+  return {
+    get active() {
+      return subscribers.size !== 0;
+    },
+    open(res, signal) {
+      if (subscribers.size >= MAX_STREAMS) return false;
+      if (res.destroyed || res.writableEnded) return true;
+      const release = () => {
+        if (!subscribers.delete(subscriber)) return false;
+        signal.removeEventListener("abort", close);
+        res.off("close", release);
+        res.off("finish", release);
+        res.off("error", drop);
+        if (subscribers.size === 0) onEmpty();
+        return true;
+      };
+      const drop = () => {
+        release();
+        try {
+          res.destroy();
+        } catch {
+        }
+      };
+      const close = () => {
+        if (!release() || res.destroyed || res.writableEnded) return;
+        try {
+          res.end();
+        } catch {
+          drop();
+        }
+      };
+      const subscriber = {
+        close,
+        send(frame) {
+          if (signal.aborted || res.destroyed || res.writableEnded) return close();
+          try {
+            if (!res.write(frame)) drop();
+          } catch {
+            drop();
+          }
+        }
+      };
+      subscribers.add(subscriber);
+      res.once("close", release);
+      res.once("finish", release);
+      res.once("error", drop);
+      signal.addEventListener("abort", close, { once: true });
+      try {
+        res.statusCode = 200;
+        res.setHeader("content-type", "text/event-stream; charset=utf-8");
+        res.setHeader("cache-control", "no-store, no-transform");
+        res.setHeader("x-content-type-options", "nosniff");
+        res.setHeader("referrer-policy", "no-referrer");
+        res.setHeader("x-accel-buffering", "no");
+        res.flushHeaders();
+        subscriber.send(": connected\n\n");
+      } catch {
+        drop();
+      }
+      return true;
+    },
+    send(change) {
+      const frame = FRAMES[change];
+      if (typeof frame !== "string") return;
+      for (const subscriber of subscribers) subscriber.send(frame);
+    },
+    close() {
+      for (const subscriber of subscribers) subscriber.close();
+    }
+  };
+}
 
 // plugin/v7/web-transfer.ts
 function singleHeader(headers, name) {
@@ -50955,7 +51073,7 @@ var AUTH_REQUIRED = { status: 401, code: "authentication-required", message: "�
 var AUTH_UNAVAILABLE = { status: 503, code: "authentication-unavailable", message: "宿主认证暂不可用" };
 var OWNER_REQUIRED = { status: 403, code: "owner-required", message: "导出/导入只允许已认证的 owner" };
 var ORIGIN_MISMATCH = { status: 403, code: "origin-mismatch", message: "请求来源与当前实例不一致" };
-function transferRouteDenial(ctx, webServer, request, admittedPeer) {
+function admitTransfer(ctx, webServer, request, admittedPeer) {
   try {
     let peer = admittedPeer;
     if (peer === void 0) {
@@ -50971,23 +51089,54 @@ function transferRouteDenial(ctx, webServer, request, admittedPeer) {
     }
     const resolved = asRecord(peer);
     if (asRecord(resolved?.["principal"])?.["kind"] !== "owner") return OWNER_REQUIRED;
-    if (asRecord(resolved?.["signal"])?.["aborted"] === true) return AUTH_REQUIRED;
-    return sameOrigin(request, webServer) ? void 0 : ORIGIN_MISMATCH;
+    const signal = resolved?.["signal"];
+    if (asRecord(signal)?.["aborted"] === true) return AUTH_REQUIRED;
+    if (!sameOrigin(request, webServer)) return ORIGIN_MISMATCH;
+    return { signal: signal instanceof AbortSignal ? signal : void 0 };
   } catch {
     return AUTH_UNAVAILABLE;
   }
+}
+function transferRouteDenial(ctx, webServer, request, admittedPeer) {
+  const result = admitTransfer(ctx, webServer, request, admittedPeer);
+  return "status" in result ? result : void 0;
 }
 
 // plugin/v7/transfer-routes.ts
 var PREFIX = "/omb/transfer";
 var DATABASE_PATH = `${PREFIX}/database`;
+var EVENTS_PATH = `${PREFIX}/events`;
 var EXPORT_PATH = `${PREFIX}/export`;
 var IMPORT_PATH = `${PREFIX}/import`;
 var WAITING_PATH = `${PREFIX}/waiting`;
 var MAX_TRANSFER_BYTES = MAX_PORTABLE_SNAPSHOT_BYTES + 4 * 1024 * 1024;
+var MAX_READERS = 32;
 var BACKUP_PREFIX = "omb-backup";
 var UNAVAILABLE = { available: false, reason: "宿主没有可用的 webServer", dispose: () => {
 } };
+function sharedRead(load) {
+  let current;
+  return {
+    get pending() {
+      return current !== void 0;
+    },
+    read() {
+      if (current === void 0) {
+        const operation = load().finally(() => {
+          if (current === operation) current = void 0;
+        });
+        current = operation;
+      }
+      return current;
+    },
+    invalidate() {
+      current = void 0;
+    }
+  };
+}
+function displayTarget({ workspaceId, projectId, rootHint, title }) {
+  return { workspaceId, projectId, rootHint, title };
+}
 function headerValue(req, name) {
   const value = req.headers[name];
   return Array.isArray(value) ? value[0] : value;
@@ -51078,9 +51227,33 @@ function createTransferRoutes(ctx, options) {
   const server = raw;
   let closed = false;
   const pending = /* @__PURE__ */ new Set();
-  const statusPending = /* @__PURE__ */ new Set();
+  const reads = /* @__PURE__ */ new Set();
+  let inventory;
+  const events = createTransferEvents(() => {
+    inventory = void 0;
+  });
+  const database = options.databaseStatus === void 0 ? void 0 : sharedRead(options.databaseStatus);
+  const waiting2 = sharedRead(async () => {
+    const groups = await listWaitingProjects(options.db);
+    const legacyReview = !closed && await upgradedFromLegacy(options.db).catch(() => false);
+    return { groups, ...legacyReview ? { legacyReview } : {} };
+  });
+  const targetRead = sharedRead(async () => (await options.targets?.(() => !closed) ?? []).map(displayTarget));
+  const notify = (change) => {
+    if (closed) return;
+    if (change === "database") database?.invalidate();
+    if (change === "waiting") waiting2.invalidate();
+    if (change === "targets") {
+      const current = events.active ? options.targetsSignature?.(true) : void 0;
+      if (current !== void 0 && current === inventory) return;
+      inventory = current;
+      targetRead.invalidate();
+    }
+    events.send(change);
+  };
   const unregister2 = () => {
     closed = true;
+    events.close();
     for (const dispose of disposers.splice(0)) {
       try {
         dispose();
@@ -51094,14 +51267,16 @@ function createTransferRoutes(ctx, options) {
       fail2(res, denial.status, denial.code, denial.message);
       return;
     }
-    const operations = kind === "database-status" ? statusPending : pending;
-    if (closed || operations.size > 0) {
+    const read = kind === "database-status" || kind === "waiting" && req.method === "GET";
+    const operations = read ? reads : pending;
+    if (closed || operations.size >= (read ? MAX_READERS : 1)) {
       req.resume?.();
       return kind === "database-status" ? fail2(res, closed ? 503 : 429, "database-status-unavailable", "暂无法检查数据库结构") : fail2(res, closed ? 503 : 429, "transfer-busy", "迁移服务忙，请稍后再试");
     }
     const operation = Promise.resolve().then(async () => {
       try {
-        if (kind === "transfer" && options.ready !== void 0 && !await options.ready()) {
+        if (closed) return fail2(res, 503, "closing", "迁移服务正在关闭");
+        if (kind !== "database-status" && options.ready !== void 0 && !await options.ready()) {
           fail2(res, 503, "database-not-ready", "OMB 数据库尚未就绪；请查看 omb_status");
           return;
         }
@@ -51133,8 +51308,28 @@ function createTransferRoutes(ctx, options) {
   };
   const disposers = [];
   try {
-    const databaseStatus = options.databaseStatus;
-    if (databaseStatus !== void 0) {
+    disposers.push(server.register({
+      kind: "exact",
+      path: EVENTS_PATH,
+      auth: "required",
+      handler(req, res, peer) {
+        const admission = admitTransfer(ctx, raw, req, peer);
+        if ("status" in admission) return fail2(res, admission.status, admission.code, admission.message);
+        if (req.method !== "GET") {
+          res.setHeader("allow", "GET");
+          req.resume?.();
+          return fail2(res, 405, "method-not-allowed", "变更订阅只接受 GET");
+        }
+        if (closed || admission.signal === void 0) return fail2(res, 503, "events-unavailable", "变更订阅暂不可用");
+        const first = !events.active;
+        if (!events.open(res, admission.signal)) return fail2(res, 429, "events-busy", "订阅数量已达上限");
+        if (first && events.active) {
+          targetRead.invalidate();
+          inventory = options.targetsSignature?.(true);
+        }
+      }
+    }));
+    if (database !== void 0) {
       disposers.push(server.register({
         kind: "exact",
         path: DATABASE_PATH,
@@ -51145,7 +51340,7 @@ function createTransferRoutes(ctx, options) {
             req.resume?.();
             return fail2(res, 405, "method-not-allowed", "数据库结构检查只接受 GET");
           }
-          const { state, pending: pending2, reason } = await databaseStatus();
+          const { state, pending: pending2, reason } = await database.read();
           if (closed) return fail2(res, 503, "closing", "数据库结构检查正在关闭");
           const upgrade = options.upgradeStatus?.().state;
           const permissions = options.runtimePermissions?.();
@@ -51228,13 +51423,14 @@ function createTransferRoutes(ctx, options) {
         };
         if (dryRun) {
           const preview2 = await previewPortableImport(options.db, snapshot, importOptions);
-          sendJson(res, 200, preview2);
+          sendJson(res, 200, { ...preview2, targetProjects: preview2.targetProjects.map(displayTarget) });
           return;
         }
         const reviewed = await previewPortableImport(options.db, snapshot, importOptions);
         if (reviewed.planToken !== expectedPlanToken) throw new TransferError("preview-changed", "待处理的记录发生变化，请重新预览");
         const backupPath = await writeBackup(options.db);
         const result = await importPortableSnapshot(options.db, snapshot, importOptions);
+        if (result.counts.queuedEntities > 0) notify("waiting");
         options.requestAssignment?.();
         sendJson(res, 200, { ...result, backupPath });
       })
@@ -51245,10 +51441,24 @@ function createTransferRoutes(ctx, options) {
       auth: "required",
       handler: guard(async (req, res) => {
         if (req.method === "GET") {
-          const [groups, targetProjects2] = await Promise.all([listWaitingProjects(options.db), options.targets?.() ?? []]);
+          const targets2 = new URL(req.url ?? WAITING_PATH, "http://omb.invalid").searchParams.get("targets");
+          if (targets2 === "only") {
+            const targetProjects2 = await targetRead.read();
+            if (closed) return fail2(res, 503, "closing", "迁移服务正在关闭");
+            return sendJson(res, 200, { ok: true, targetProjects: targetProjects2 });
+          }
+          const omit2 = targets2 === "0";
+          const [list, projects] = await Promise.allSettled([waiting2.read(), omit2 ? void 0 : targetRead.read()]);
+          if (closed) return fail2(res, 503, "closing", "迁移服务正在关闭");
+          if (list.status === "rejected") throw list.reason;
+          if (projects.status === "rejected") throw projects.reason;
           const activity = options.activity?.();
-          const legacyReview = await upgradedFromLegacy(options.db).catch(() => false);
-          sendJson(res, 200, { ok: true, groups, targetProjects: targetProjects2, ...legacyReview ? { legacyReview } : {}, ...activity === void 0 ? {} : { activity } });
+          sendJson(res, 200, {
+            ok: true,
+            ...list.value,
+            ...omit2 ? { targetsOmitted: true } : { targetProjects: projects.value },
+            ...activity === void 0 ? {} : { activity }
+          });
           return;
         }
         if (req.method !== "POST") {
@@ -51272,7 +51482,7 @@ function createTransferRoutes(ctx, options) {
             throw new TransferError("invalid-mapping", "原工作区缺失或项目身份有歧义");
           }
           const page = await previewLegacyPage(options.db, source, after);
-          if (!current()) throw new TransferError("preview-changed", "工作区已变化，请刷新");
+          if (!current()) throw new TransferError("preview-changed", "工作区已变化，请重新核对");
           if (value["action"] === "legacy-preview") return sendJson(res, 200, { ok: true, page });
           const token = value["token"];
           const ids = value["ids"];
@@ -51283,6 +51493,7 @@ function createTransferRoutes(ctx, options) {
           assertLegacySelection(page, review);
           const backupPath = await writeBackup(options.db);
           const queued = await queueLegacySelection(options.db, source, review, current);
+          notify("waiting");
           return sendJson(res, 200, { ok: true, groupId: queued, backupPath });
         }
         if (value?.["action"] !== void 0) return fail2(res, 400, "body-invalid", "未知等待区操作");
@@ -51292,7 +51503,7 @@ function createTransferRoutes(ctx, options) {
         }
         const expected = value?.["expected"];
         if (expected === null || expected === void 0 || typeof expected !== "object" || expected.destination !== null && typeof expected.destination !== "string" || typeof expected.entities !== "number" || !Number.isSafeInteger(expected.entities) || expected.entities < 1) {
-          fail2(res, 409, "waiting-group-absent", "请刷新等待列表后再保存目标");
+          fail2(res, 409, "waiting-group-absent", "请等待列表更新后再保存目标");
           return;
         }
         const signature = options.targetsSignature?.();
@@ -51302,9 +51513,10 @@ function createTransferRoutes(ctx, options) {
           destination: expected.destination,
           entities: expected.entities
         });
+        notify("waiting");
         options.requestAssignment?.();
         sendJson(res, 200, { ok: true });
-      })
+      }, "waiting")
     }));
   } catch (error62) {
     unregister2();
@@ -51315,9 +51527,13 @@ function createTransferRoutes(ctx, options) {
   }
   return {
     available: true,
+    get watching() {
+      return events.active || targetRead.pending;
+    },
+    notify,
     dispose: unregister2,
     drain: async () => {
-      await Promise.allSettled([...pending, ...statusPending]);
+      await Promise.allSettled([...pending, ...reads]);
     }
   };
 }
@@ -51382,9 +51598,11 @@ function watchDshMigrationEvents(ctx, options) {
     const change = asRecord(payload);
     if (change?.["domain"] === "workspace" && (change["table"] === "" || change["table"] === "workspaces") && (change["operation"] === "put" || change["operation"] === "deleted")) options.workspaceChanged();
   });
-  observe("agent/status", options.agentChanged);
-  observe("agent/created", options.agentChanged);
-  observe("agent/disposed", options.agentChanged);
+  if (options.agentChanged !== void 0) {
+    observe("agent/status", options.agentChanged);
+    observe("agent/created", options.agentChanged);
+    observe("agent/disposed", options.agentChanged);
+  }
   return () => {
     closed = true;
     for (const off of disposers.splice(0)) {
@@ -51408,8 +51626,8 @@ function createIdleMigrationQueue(options) {
   let retries = 0;
   let timer;
   let running;
-  const schedule = (delay) => {
-    if (closed || !requested || timer !== void 0 || running !== void 0 || !options.idle()) return;
+  const schedule = (delay, alreadyIdle = false) => {
+    if (closed || !requested || timer !== void 0 || running !== void 0 || !alreadyIdle && !options.idle()) return;
     timer = setTimeout(() => {
       timer = void 0;
       if (closed || !requested || !options.idle()) return;
@@ -51442,13 +51660,14 @@ function createIdleMigrationQueue(options) {
       epoch += 1;
       schedule(options.delayMs ?? SETTLE_MS);
     },
-    activityChanged() {
-      if (!options.idle()) {
+    activityChanged(idle = options.idle()) {
+      if (!idle) {
         epoch += 1;
         if (timer !== void 0) clearTimeout(timer);
         timer = void 0;
+        return;
       }
-      schedule(options.delayMs ?? SETTLE_MS);
+      schedule(options.delayMs ?? SETTLE_MS, true);
     },
     async stop() {
       closed = true;
@@ -51493,9 +51712,17 @@ async function resolveMigrationTargets(workspaces, canContinue = () => true) {
   return canContinue() ? [...targets.values()] : [];
 }
 function createMigrationRuntime(ctx, options) {
+  let closed = false;
   let cursor;
+  let inventoryCheck;
+  const status = () => options.enabled ? readDshAgentActivity(ctx) : "disabled";
+  let lastActivity;
   const queue = createIdleMigrationQueue({
-    idle: () => readDshAgentActivity(ctx) === "idle",
+    idle: () => {
+      const current = status();
+      lastActivity ??= current;
+      return current === "idle";
+    },
     run: async (canWrite) => {
       const workspaces = readDshWorkspaceInventory(ctx);
       if (!canWrite() || workspaces === void 0 || workspaces.length === 0 || !await options.ready()) return { more: false };
@@ -51509,28 +51736,50 @@ function createMigrationRuntime(ctx, options) {
       const targets = await resolveMigrationTargets(workspaces, canWrite);
       if (!valid()) return { more: false, retry: true };
       const result = await assignWaitingBatch(options.db, targets, valid, cursor);
+      if (result.moved > 0) options.notify?.("waiting");
       if (canWrite() && !result.retry) cursor = result.cursor;
       return result;
     },
     onError: (error62) => options.logger.warn("等待区分配未完成；有限退避后等待下一次事件", { reason: messageOf8(error62) })
   });
   const request = () => {
-    if (!options.enabled) return;
+    if (closed || !options.enabled) return;
     cursor = void 0;
     queue.request();
   };
-  const off = options.enabled ? watchDshMigrationEvents(ctx, { workspaceChanged: request, agentChanged: queue.activityChanged }) : () => {
+  const workspaceChanged = () => {
+    request();
+    if (closed || inventoryCheck !== void 0 || !options.watching?.()) return;
+    inventoryCheck = setImmediate(() => {
+      inventoryCheck = void 0;
+      if (!closed && options.watching?.()) options.notify?.("targets");
+    });
+    inventoryCheck.unref();
   };
+  const agentChanged = () => {
+    if (closed) return;
+    const current = status();
+    queue.activityChanged(current === "idle");
+    if (current === lastActivity) return;
+    lastActivity = current;
+    if (options.watching?.()) options.notify?.(`activity:${current}`);
+  };
+  const off = watchDshMigrationEvents(ctx, { workspaceChanged, agentChanged: options.enabled ? agentChanged : void 0 });
   request();
   return {
     request,
-    targets: async () => resolveMigrationTargets(readDshWorkspaceInventory(ctx) ?? []),
-    targetsSignature: () => {
+    workspaceChanged,
+    agentChanged,
+    targets: async (canContinue) => resolveMigrationTargets(readDshWorkspaceInventory(ctx) ?? [], canContinue),
+    targetsSignature: (display = false) => {
       const workspaces = readDshWorkspaceInventory(ctx);
+      if (display) return JSON.stringify(workspaces ?? null);
       return workspaces === void 0 ? "unavailable" : inventorySignature(workspaces);
     },
-    status: () => options.enabled ? readDshAgentActivity(ctx) : "disabled",
+    status,
     async stop() {
+      closed = true;
+      if (inventoryCheck !== void 0) clearImmediate(inventoryCheck);
       off();
       await queue.stop();
     }
@@ -51620,7 +51869,6 @@ function applyRuntime(ctx, parsed) {
   const store = new PostgresStore(config2.databaseUrl, {
     legacyPreferenceBoard: config2.legacyPreferenceBoard
   });
-  const databaseStatus = createDatabaseProbe(store.db);
   const embedder = new OnnxEmbedder({ ...config2.embeddingModelDir !== void 0 ? { modelDir: config2.embeddingModelDir } : {} });
   const queue = new PgBossQueue({
     connectionString: config2.databaseUrl,
@@ -51730,11 +51978,15 @@ function applyRuntime(ctx, parsed) {
     startupError
   });
   handles.event = eventRuntime;
+  let routeHandle;
+  const schema = createSchemaMonitor(store.db, () => routeHandle?.notify?.("database"));
   const migration = createMigrationRuntime(ctx, {
     db: store.db,
     logger,
     enabled: config2.jobs,
-    ready: async () => startupRef.current?.isReady === true && !startupRef.current.isClosed
+    ready: async () => startupRef.current?.isReady === true && !startupRef.current.isClosed,
+    watching: () => routeHandle?.watching === true,
+    notify: (change) => routeHandle?.notify?.(change)
   });
   const boot = createBoot({
     config: config2,
@@ -51742,7 +51994,7 @@ function applyRuntime(ctx, parsed) {
     clock,
     lifecycle: managedDb,
     store,
-    databaseStatus,
+    databaseStatus: schema.observe,
     upgradeActivity: createUpgradeActivity(ctx),
     embedder,
     queue,
@@ -51752,11 +52004,20 @@ function applyRuntime(ctx, parsed) {
     projection,
     eventRuntime,
     consolidation,
-    onReady: migration.request
+    onReady: migration.request,
+    onDatabaseChange: schema.onChange
   });
   startupRef.current = boot.startup;
   try {
-    ctx.inject?.(["workspaceRegistry", "agents"], () => migration.request());
+    ctx.inject?.(["workspaceRegistry"], () => {
+      migration.workspaceChanged();
+      return migration.workspaceChanged;
+    });
+    if (config2.jobs) ctx.inject?.(["agents"], () => {
+      migration.agentChanged();
+      migration.request();
+      return migration.agentChanged;
+    });
   } catch (error62) {
     logger.debug("等待区可选宿主服务未立即就绪", error62);
   }
@@ -51767,7 +52028,7 @@ function applyRuntime(ctx, parsed) {
     embedder,
     queue,
     startup: boot.startup,
-    databaseStatus,
+    databaseStatus: schema.observe,
     upgradeStatus: boot.upgradeStatus,
     runtimePermissions: boot.runtimePermissions,
     migrationStatus: migration.status,
@@ -51826,7 +52087,6 @@ function applyRuntime(ctx, parsed) {
     resolveContext: identities.resolveContext,
     resolveIdentity: identities.resolveIdentity
   });
-  let routeHandle;
   let routesDisposed = false;
   const draining = /* @__PURE__ */ new Set();
   const retireRoutes = () => {
@@ -51850,11 +52110,11 @@ function applyRuntime(ctx, parsed) {
   const installRoutes = (scope) => {
     if (routesDisposed) return;
     retireRoutes();
-    routeHandle = createTransferRoutes(scope, {
+    const handle = createTransferRoutes(scope, {
       db: store.db,
       logger,
       ready: async () => await boot.requireReady() === void 0,
-      databaseStatus,
+      databaseStatus: schema.read,
       upgradeStatus: boot.upgradeStatus,
       runtimePermissions: boot.runtimePermissions,
       targets: migration.targets,
@@ -51862,7 +52122,11 @@ function applyRuntime(ctx, parsed) {
       requestAssignment: migration.request,
       activity: migration.status
     });
+    routeHandle = handle;
     if (routesDisposed) retireRoutes();
+    return () => {
+      if (routeHandle === handle) retireRoutes();
+    };
   };
   if (typeof ctx.inject === "function") {
     try {
