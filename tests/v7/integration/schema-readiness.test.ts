@@ -4,8 +4,8 @@ import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { PostgresDb } from '../../../packages/v7/src/adapters/postgres/db.js'
 import { ensureDatabase, inspectDatabaseSchema, migrateDatabase } from '../../../packages/v7/src/adapters/postgres/migrate.js'
-import { databaseNameOf, isDisposableDatabaseName } from '../../../packages/v7/src/security/trust.js'
-import { quoteIdentifier } from '../../../scripts/v7-schema.mjs'
+import { assertDestructiveAllowed, databaseNameOf, isDisposableDatabaseName } from '../../../packages/v7/src/security/trust.js'
+import { assertSameDatabase, quoteIdentifier, withSchemaClient } from '../../../scripts/v7-schema.mjs'
 import { TEST_DATABASE_URL } from './helpers.js'
 
 const runId = randomUUID().replaceAll('-', '').slice(0, 12)
@@ -96,7 +96,16 @@ describe('安装与运行共享的数据库迁移预检', () => {
   })
 
   it('空库缺扩展仍为待初始化；检查只读，管理端点不匹配则显式 setup 也不写', async () => {
-    await otherDb.query('drop extension pg_trgm')
+    // 扩展由管理角色安装；只用该角色准备缺扩展的夹具，检查仍走原迁移连接。
+    const adminTarget = new URL(adminUrl)
+    adminTarget.pathname = new URL(otherUrl).pathname
+    assertSameDatabase(otherUrl, adminTarget.href)
+    const name = assertDestructiveAllowed(adminTarget.href)
+    await withSchemaClient(adminTarget.href, async client => {
+      const check = await client.query('select 1 where current_database() = $1', [name])
+      if (!name.endsWith(runId) || check.rowCount !== 1) throw new Error('拒绝修改非本套件测试库')
+      await client.query('drop extension pg_trgm')
+    })
     try {
       expect(await inspectDatabaseSchema(otherDb)).toMatchObject({ state: 'pending', reason: expect.stringContaining('需要扩展：pg_trgm') })
       const checked = await runCli('v7-db-setup', ['--check'], { OMB_INSTALL_DATABASE_URL: otherUrl })
