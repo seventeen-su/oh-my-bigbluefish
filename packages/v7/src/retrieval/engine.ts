@@ -28,7 +28,7 @@ import { gateCandidates } from './gate.js'
 import { filterManual, hasManualEvidence } from './manual.js'
 import { runExpansionProviders, type ExpansionRunResult } from './providers/index.js'
 import { rerankPrior, type PriorResult } from './rerank.js'
-import { anchorTerms, locateEvidence } from './local-evidence.js'
+import { anchorTerms, locateEvidence, manualPatterns } from './local-evidence.js'
 import { facetLabel, type AspectAssessment } from './strict.js'
 import type {
   EmptyReason,
@@ -501,6 +501,7 @@ export class RecallEngine {
     const offsets = new Map<string, number>()
     const passages = input.delivery?.includePassages ? new Map<string, Passage>() : undefined
     const evidenceTerms = plan.terms.map(item => item.term)
+    let patterns: ReadonlyMap<string, RegExp> | undefined
     let summariesFailed = false
     const summaryIds = gate.passed.map(candidate => candidate.entityId)
     if (deadline.remainingMs() < MIN_POST_READ_MS) return deadlineEmpty('实体摘要读取')
@@ -604,7 +605,8 @@ export class RecallEngine {
         continue
       }
       if (deadline.remainingMs() <= 0) return deadlineEmpty('严格切面判定')
-      const located = locateEvidence(summary, strict, evidenceTerms)
+      if (manual && !strict && summary.evidenceWindows?.length) patterns ??= manualPatterns(plan.query, plan.strict.settings)
+      const located = locateEvidence(summary, strict, evidenceTerms, patterns)
       if (located.offset !== undefined) offsets.set(summary.id, located.offset)
       if (passages && located.window && strongIds?.has(summary.id) && summary.kind === 'memory'
         && summary.lifecycle === 'active' && summary.isCurrent && !summary.archived

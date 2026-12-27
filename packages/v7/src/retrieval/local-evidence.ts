@@ -1,7 +1,7 @@
 import { normalizeText, tokenize } from '../domain/text.js'
 import type { EntitySummary, EvidenceWindow } from '../ports/search.js'
 import type { PlanStrict } from './compiler.js'
-import { anchorPattern, assessAspects, slash, type AspectAssessment, type FacetKind } from './strict.js'
+import { anchorPattern, assessAspects, extractRecallFacets, slash, type AspectAssessment, type FacetKind } from './strict.js'
 
 /** 对含有强制单词锚点的所有意图做同一层候选保留。不能用路径的一部分冒充完整锚点。 */
 export function anchorTerms(strict: PlanStrict, terms: readonly string[]): { anchorTerms?: string[] } {
@@ -20,6 +20,17 @@ export function anchorTerms(strict: PlanStrict, terms: readonly string[]): { anc
   return { anchorTerms: [...result] }
 }
 
+/** T2 只借用完整切面定位，不参与门控。超出工具查询上限时沿用词袋，避免截断造词。 */
+export function manualPatterns(query: string, config: PlanStrict['settings']): ReadonlyMap<string, RegExp> {
+  const patterns = new Map<string, RegExp>()
+  if (query.length > 4_096) return patterns
+  for (const facet of extractRecallFacets({ query, config }).facets.slice(0, 48)) {
+    const term = slash(normalizeText(facet.text))
+    patterns.set(term, anchorPattern(facet.kind, term))
+  }
+  return patterns
+}
+
 interface Located {
   readonly summary: EntitySummary
   readonly assessment?: AspectAssessment
@@ -30,9 +41,9 @@ interface Located {
 /** 最小覆盖窗：保留原件的连续引文，不从相距很远的段落拼接一句话。 */
 function excerpt(
   window: EvidenceWindow, needles: readonly string[], anchors: ReadonlyMap<string, FacetKind>,
-): { offset: number; snippet: string; gain: number } {
+  manual?: ReadonlyMap<string, RegExp>,
+): { offset: number; snippet: string; gain: number; complete: boolean } {
   const chars = Array.from(window.text)
-  const tokens = [...new Set(needles.map(normalizeText).filter(term => term.length > 1))].slice(0, 48)
   // 兼容字符可能展开成多个 UTF-16 单元，保留从匹配位置到原文码点的映射。
   const positions: number[] = []
   const text = chars.map((char, index) => {
@@ -40,21 +51,31 @@ function excerpt(
     for (let k = 0; k < word.length; k++) positions.push(index)
     return word
   }).join('')
-  const raw = anchors.size ? slash(text) : text
+  const raw = anchors.size || manual?.size ? slash(text) : text
   const occurrences: { start: number; end: number; term: string }[] = []
   const perTerm = 8
-  for (const term of tokens) {
+  const collect = (term: string, pattern: RegExp): void => {
     let count = 0
+    for (const hit of raw.matchAll(pattern)) {
+      const i = hit.index
+      const start = positions[i]!
+      const end = positions[i + hit[0].length - 1]! + 1
+      if (manual && end - start > 92) continue
+      occurrences.push({ start, end, term })
+      if (++count >= perTerm) break
+    }
+  }
+  if (manual) for (const [term, pattern] of manual) collect(term, pattern)
+  // 完整命中和分词不叠加计分，只有缺少完整证据才使用词袋。
+  const complete = occurrences.length > 0
+  const tokens = complete ? [] : [...new Set(needles.map(normalizeText).filter(term => term.length > 1))].slice(0, 48)
+  for (const term of tokens) {
     const kind = anchors.get(term)
     if (kind) {
-      // 只给严格门认可的位置分配出现名额，路径分隔符归一不改变 UTF-16 位置。
-      for (const hit of raw.matchAll(anchorPattern(kind, slash(term)))) {
-        const i = hit.index
-        occurrences.push({ start: positions[i]!, end: positions[i + hit[0].length - 1]! + 1, term })
-        if (++count >= perTerm) break
-      }
+      collect(term, anchorPattern(kind, slash(term)))
       continue
     }
+    let count = 0
     for (let i = text.indexOf(term); i >= 0 && count++ < perTerm; i = text.indexOf(term, i + term.length)) {
       occurrences.push({ start: positions[i]!, end: positions[i + term.length - 1]! + 1, term })
     }
@@ -82,12 +103,14 @@ function excerpt(
   }
   const left = Math.max(0, Math.min(chars.length - 96, best.start - Math.floor((96 - best.end + best.start) / 3)))
   const right = Math.min(left + 96, chars.length)
-  return { offset: window.offset + left, gain: best.gain,
+  return { offset: window.offset + left, gain: best.gain, complete,
     snippet: `${left || window.offset ? '…' : ''}${chars.slice(left, right).join('').replace(/\s+/gu, ' ').trim()}${right < chars.length ? '…' : ''}` }
 }
 
 /** 局部匹配实行 MaxSim：一个窗口须独立满足同一意图的门槛，标题可作上下文，整篇词袋不能补票。 */
-export function locateEvidence(summary: EntitySummary, strict: PlanStrict | undefined, terms: readonly string[]): Located {
+export function locateEvidence(
+  summary: EntitySummary, strict: PlanStrict | undefined, terms: readonly string[], manual?: ReadonlyMap<string, RegExp>,
+): Located {
   const evaluate = (row: EntitySummary): AspectAssessment | undefined => strict === undefined ? undefined
     : assessAspects(strict.facets, row, strict.settings, strict.required, strict.alternatives)
   const windows = summary.evidenceWindows
@@ -97,6 +120,7 @@ export function locateEvidence(summary: EntitySummary, strict: PlanStrict | unde
   }
   let best: Located | undefined
   let utility = -1
+  let complete = false
   const { searchText: _whole, evidenceWindows: _windows, ...metadata } = summary
   for (const window of windows) {
     const assessment = evaluate({ ...metadata, snippet: window.text })
@@ -110,9 +134,10 @@ export function locateEvidence(summary: EntitySummary, strict: PlanStrict | unde
     const needles = assessment ? assessment.matched.map(item => item.sharedText ?? item.facet.text) : terms
     const anchors = new Map(assessment?.matched.filter(item => item.facet.anchor)
       .map(({ facet }) => [normalizeText(facet.text), facet.kind] as const))
-    const focus = excerpt(window, needles, anchors)
+    const focus = excerpt(window, needles, anchors, manual)
     const score = (assessment?.matched.length ?? 0) * 4 + focus.gain
-    if (score <= utility) continue
+    if (focus.complete !== complete ? !focus.complete : score <= utility) continue
+    complete = focus.complete
     utility = score
     best = { summary: { ...metadata, snippet: focus.snippet }, offset: focus.offset, window, ...(assessment ? { assessment } : {}) }
   }

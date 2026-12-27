@@ -36,6 +36,16 @@ beforeEach(resetDatabase)
 afterAll(async () => { await db.close() })
 
 describe('可见摘要快照决定原窗回读', () => {
+  it('长文包含八个更长编号时，解释摘录仍与实际原窗内的完整错误码对齐', async () => {
+    const body = 'ZX478120 '.repeat(8) + '甲'.repeat(130) + ` 🧭 ${query} 保活结论`
+    const { read, passage } = await fixture(body)
+    const detail = await read({ explain: true })
+    expect(detail).toContain('保活结论')
+    expect(detail).not.toContain('ZX478120')
+    expect(detail).toContain(`正文偏移：${Array.from(body).length - 96} 码点`)
+    expect(await read({ passage })).toContain(body)
+  })
+
   it('含表情的原文逐码点返回；同偏移、同词且内容已更新须重新定位', async () => {
     const { id, read, passage, receipts } = await fixture()
     expect(await read({ passage })).toContain(source)
