@@ -1,10 +1,10 @@
-import { createRequire } from 'node:module'
-import { basename, delimiter, resolve } from 'node:path'
+import { basename, delimiter } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import type { HostContextLike } from '../../../packages/v7/src/adapters/dsh/host.js'
+import { readDshAgentActivity, watchDshMigrationEvents, type DshAgentActivity } from '../../../plugin/v7/dsh-compat.js'
 import { createUpgradeActivity, type UpgradeAgentActivity } from '../../../plugin/v7/upgrade-activity.js'
+import { dshFixture } from '../dsh-fixture.js'
 
 const installs = (process.env.OMB_DSH_TEST_INSTALL_DIRS ?? '').split(delimiter).filter(Boolean)
 
@@ -42,21 +42,6 @@ interface FixtureHost extends HostContextLike {
   on(event: string, listener: (...args: never[]) => unknown, options?: unknown): () => void
 }
 
-function importsFrom(location: string): (name: string) => Promise<unknown> {
-  const fromInstall = createRequire(resolve(location, 'package.json'))
-  const base = '@deepseek-ai/dsh-base'
-  let fromCli = fromInstall
-  try { fromInstall.resolve(base) } catch {
-    fromCli = createRequire(fromInstall.resolve('@deepseek-ai/dsh/package.json'))
-  }
-  const fromBase = createRequire(fromCli.resolve(base))
-  return (name: string) => {
-    let entry: string
-    try { entry = fromBase.resolve(name) } catch { entry = fromCli.resolve(name) }
-    return import(pathToFileURL(entry).href)
-  }
-}
-
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve: (value: T) => void = () => {}
   const promise = new Promise<T>(done => { resolve = done })
@@ -64,17 +49,20 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 }
 
 async function exerciseLoop(location: string): Promise<void> {
-  const load = importsFrom(location)
+  const { load, core, mountTools } = dshFixture(location)
   const { Context } = await load('@deepseek-ai/cordis') as { Context: new () => FixtureHost }
   const llm = await load('@deepseek-ai/dsh-llm') as {
     default: unknown
     createUserMessage(input: { source: { kind: string }; content: { type: 'text'; text: string }[] }): unknown
   }
-  const core = async (name: string): Promise<unknown> => (await load(`@deepseek-ai/dsh-${name}`) as { default: unknown }).default
   const host = new Context()
   const activity = createUpgradeActivity(host)
   const observed: UpgradeAgentActivity[] = []
   const unwatch = activity.watch(() => { observed.push(activity.status()) })
+  const panel: DshAgentActivity[] = []
+  const stopPanel = watchDshMigrationEvents(host, {
+    workspaceChanged: () => {}, agentChanged: () => { panel.push(readDshAgentActivity(host)) },
+  })
   const opening = deferred<FixtureAgent>()
   const releaseOpening = deferred<void>()
   const step = deferred<void>()
@@ -82,6 +70,7 @@ async function exerciseLoop(location: string): Promise<void> {
   onTestFinished(async () => {
     releaseOpening.resolve()
     releaseStep.resolve()
+    stopPanel()
     unwatch()
     await host.fiber.dispose()
   })
@@ -89,11 +78,7 @@ async function exerciseLoop(location: string): Promise<void> {
   // 独立 Context 只挂内存 SessionStore，不挂 Loader、持久化、LLM 提供者或网络服务。
   expect(activity.status()).toBe('unavailable')
   await host.plugin(llm.default)
-  await host.plugin(await core('session'))
-  await host.plugin(await core('session-projection'))
-  await host.plugin(await core('system-prompt'), { personaPrefix: 'Isolated OMB activity fixture' })
-  await host.plugin(await core('tools'))
-  await host.plugin(await load('@deepseek-ai/dsh-tool-executor-native'))
+  await mountTools(host)
   const registryFiber = await host.plugin(await core('agent'))
   await host.plugin(await core('agent-loop'), { agents: [] })
   await setImmediate()
@@ -146,6 +131,7 @@ async function exerciseLoop(location: string): Promise<void> {
   live.followup(message('Start a turn'))
   expect(live.status).toBe('running')
   expect(observed.at(-1)).toBe('busy')
+  expect(panel.at(-1)).toBe('busy')
   await Promise.race([step.promise, live.whenIdle().then(() => {
     throw new Error('AgentLoop 未经过测试的 pre-step 屏障')
   })])
@@ -154,11 +140,15 @@ async function exerciseLoop(location: string): Promise<void> {
   await live.whenIdle()
   await setImmediate()
   expect(observed.at(-1)).toBe('idle')
+  expect(panel.at(-1)).toBe('idle')
+  stopPanel()
+  const delivered = panel.length
 
   await child.dispose()
   expect(host.agents.get(childId)).toBeUndefined()
   await parent.dispose()
   expect(host.agents.list()).toEqual([])
+  expect(panel).toHaveLength(delivered)
   expect(observed.at(-1)).toBe('idle')
   await registryFiber.dispose()
   expect(observed.at(-1)).toBe('unavailable')

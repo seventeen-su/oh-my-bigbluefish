@@ -105,6 +105,28 @@ describe('database schema status route', () => {
     expect(JSON.stringify([response, web.warn.mock.calls])).not.toContain(hidden)
   })
 
+  it('shares only current owner probes and never serves a pre-upgrade probe after invalidation', async () => {
+    const old = deferred<DatabaseStatus>()
+    const current = deferred<DatabaseStatus>()
+    const probe = vi.fn<() => Promise<DatabaseStatus>>().mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise).mockResolvedValue({ state: 'ready', pending: [] })
+    const web = fakeWeb(probe)
+    const first = [web.call(PATH), web.call(PATH)]
+    await expect(web.call(PATH, { peer: undefined })).resolves.toMatchObject({ status: 403 })
+    expect(probe).toHaveBeenCalledTimes(1)
+    web.handle.notify?.('database')
+    const second = web.call(PATH)
+    old.resolve({ state: 'pending', pending: [AHEAD] })
+    for (const request of first) await expect(request).resolves.toMatchObject({ status: 200, body: { state: 'pending' } })
+    const third = web.call(PATH)
+    current.resolve({ state: 'ready', pending: [] })
+    for (const request of [second, third]) await expect(request).resolves.toMatchObject({ status: 200, body: { state: 'ready' } })
+    expect(probe).toHaveBeenCalledTimes(2)
+    await web.call(PATH)
+    expect(probe).toHaveBeenCalledTimes(3)
+    web.handle.dispose()
+  })
+
   it('does not block legacy transfer guards and drains accepted probes on disposal', async () => {
     const probe = deferred<DatabaseStatus>()
     const web = fakeWeb(() => probe.promise)

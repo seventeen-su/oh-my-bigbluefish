@@ -28,7 +28,7 @@ import type { V7Config } from './config.js'
 import type { ConsolidationRuntime } from './consolidation.js'
 import type { EventRuntime } from './event-runtime.js'
 import type { ProjectionRuntime } from './projection.js'
-import { databaseReadinessMessage, type DatabaseStatus } from './database-state.js'
+import { createDatabaseProbe, databaseReadinessMessage, type DatabaseStatus } from './database-state.js'
 import { upgradeExistingSchema } from './schema-upgrade.js'
 import type { UpgradeActivity } from './upgrade-activity.js'
 import { createUpgradeRuntime, type UpgradeStatus } from './upgrade-runtime.js'
@@ -50,6 +50,7 @@ export interface BootDeps {
   readonly eventRuntime: EventRuntime
   readonly consolidation: ConsolidationRuntime
   readonly onReady?: () => void
+  readonly onDatabaseChange?: (migrated?: boolean) => void
 }
 
 export interface BootHandle {
@@ -65,6 +66,33 @@ export interface BootHandle {
    * `boot` 阶段 await，避免初始化后半段在资源关闭后才启动。
    */
   dispose(): Promise<void>
+}
+
+/** 仅启动和 omb_status 主动报告结构变化；页面共享在途查询，但不能因自身读取再触发读取。 */
+export function createSchemaMonitor(db: PostgresStore['db'], notify: () => void) {
+  let probe = createDatabaseProbe(db)
+  let previous: string | undefined
+  return {
+    read: () => probe(),
+    async observe() {
+      const current = probe
+      const result = await current()
+      if (current !== probe) return probe()
+      const next = JSON.stringify([result.state, result.pending])
+      const changed = previous !== undefined && previous !== next
+      previous = next
+      if (changed) notify()
+      return result
+    },
+    onChange(migrated = false) {
+      // COMMIT 后新建一代单飞查询。旧代迟到的结果不能覆盖复核，也不能清空新代的在途查询。
+      if (migrated) {
+        probe = createDatabaseProbe(db)
+        previous = undefined
+      }
+      notify()
+    },
+  }
 }
 
 export function createBoot(deps: BootDeps): BootHandle {
@@ -83,6 +111,7 @@ export function createBoot(deps: BootDeps): BootHandle {
     activity: deps.upgradeActivity,
     logger,
     ...(url === undefined ? {} : { migrate: (signal, assertIdle) => upgradeExistingSchema(store.db, url, signal, assertIdle) }),
+    onChange: state => deps.onDatabaseChange?.(state === 'applied'),
     onSettled() {
       // 不复用已经看到旧账本的那次核验；提交后由运行角色独立检查再恢复读写。
       void startup.whenIdle().then(() => startup.ensureReady({ force: true }))
@@ -105,7 +134,9 @@ export function createBoot(deps: BootDeps): BootHandle {
     if (schema.state !== 'ready') throw new Error(readinessMessage(schema))
     const allowed = await runtimeSchemaPermissionsReady(store.db)
     assertOpen()
+    const previous = permissions
     permissions = allowed ? 'ready' : 'missing'
+    if (permissions !== previous) deps.onDatabaseChange?.()
     if (!allowed) throw new Error('OMB 迁移账本已就绪，但运行角色缺少必要的读写权限')
   }
 
@@ -125,6 +156,7 @@ export function createBoot(deps: BootDeps): BootHandle {
       if (config.autoMigrate && config.autoUpgrade === false && !migrated) {
         const report = await migrateDatabase(config.databaseUrl, config.adminDatabaseUrl)
         assertOpen()
+        if (report.applied.length > 0) deps.onDatabaseChange?.(true)
         if (report.applied.includes('028_transfer_waiting.sql') && report.applied.length < report.total) {
           logger.warn('检测到旧迁移库：曾用默认工作区接收导入时，可在等待迁移中核对旧记录；未自动移动记忆。')
         }

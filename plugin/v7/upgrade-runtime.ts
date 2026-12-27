@@ -14,6 +14,7 @@ interface UpgradeOptions {
   readonly activity: UpgradeActivity
   readonly migrate?: (signal: AbortSignal, assertIdle: () => void) => Promise<MigrationReport>
   readonly onSettled: () => void
+  readonly onChange?: (state: UpgradeStatus['state']) => void
   readonly logger: Logger
 }
 
@@ -44,6 +45,12 @@ export function createUpgradeRuntime(options: UpgradeOptions) {
   let retries = 0
   let attempt: { readonly controller: AbortController; readonly done: Promise<void> } | undefined
 
+  const update = (next: UpgradeStatus): void => {
+    if (status.state === next.state && status.reason === next.reason) return
+    status = next
+    options.onChange?.(next.state)
+  }
+
   const clear = (): void => {
     eligible = false
     if (retryTimer !== undefined) clearTimeout(retryTimer)
@@ -58,12 +65,12 @@ export function createUpgradeRuntime(options: UpgradeOptions) {
     const state = options.activity.status()
     if (state !== 'idle') {
       attempt?.controller.abort(new AgentBecameActive())
-      status = waiting(state)
+      update(waiting(state))
       return
     }
     if (attempt !== undefined || queued) return
     if (retryTimer !== undefined) {
-      status = { state: 'retrying', reason: '数据库暂时忙，稍后将在 Agent 空闲时自动重试' }
+      update({ state: 'retrying', reason: '数据库暂时忙，稍后将在 Agent 空闲时自动重试' })
       return
     }
     queued = true
@@ -72,19 +79,19 @@ export function createUpgradeRuntime(options: UpgradeOptions) {
       if (closed || !eligible) return
       const latest = options.activity.status()
       if (latest !== 'idle') {
-        status = waiting(latest)
+        update(waiting(latest))
         return
       }
       const controller = new AbortController()
       const assertIdle = (): void => {
         const activity = options.activity.status()
         if (activity !== 'idle') {
-          status = waiting(activity)
+          update(waiting(activity))
           controller.abort(new AgentBecameActive())
         }
         controller.signal.throwIfAborted()
       }
-      status = RUNNING
+      update(RUNNING)
       const done = Promise.resolve().then(async () => {
         let settled = false
         try {
@@ -92,7 +99,7 @@ export function createUpgradeRuntime(options: UpgradeOptions) {
           const report = await migrate(controller.signal, assertIdle)
           if (closed) return
           // 已发送的 COMMIT 可能先于 Agent 的唤醒完成，已确认成功不当作取消。
-          status = { state: 'applied' }
+          update({ state: 'applied' })
           terminal = settled = true
           clear()
           options.logger.info(`OMB 后台数据库升级完成，应用 ${report.applied.length} 项迁移`)
@@ -108,7 +115,7 @@ export function createUpgradeRuntime(options: UpgradeOptions) {
             return
           }
           const reason = error instanceof UpgradeRefused ? error.message : `数据库自动升级未完成${code}；请核对结构、权限或锁占用`
-          status = { state: 'failed', reason }
+          update({ state: 'failed', reason })
           terminal = settled = true
           clear()
           options.logger.warn(reason)
@@ -133,7 +140,7 @@ export function createUpgradeRuntime(options: UpgradeOptions) {
       if (schema.state === 'unavailable' || attempt !== undefined) return
       if (schema.state === 'ready') {
         clear()
-        status = { state: 'armed' }
+        update({ state: 'armed' })
         return
       }
       const reason = schema.state === 'conflict' ? schema.reason ?? '数据库结构与已发布迁移不一致'
@@ -142,7 +149,7 @@ export function createUpgradeRuntime(options: UpgradeOptions) {
             : schema.pending.includes(AUTO_UPGRADE_MINIMUM) ? AUTO_UPGRADE_MINIMUM_REASON : undefined
       if (reason !== undefined) {
         clear()
-        status = { state: 'failed', reason }
+        update({ state: 'failed', reason })
         return
       }
       eligible = true

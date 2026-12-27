@@ -9,6 +9,7 @@
  * 路由只允许精确路径、GET/POST，且导入永远先做 dry-run 预览、再在事务内执行；
  * 任何失败都整笔回滚，不修改既有行。
  */
+import type { ServerResponse as RouteResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -29,14 +30,17 @@ import { OMB_VERSION } from '../../packages/v7/src/version.js'
 import type { DatabaseStatus } from './database-state.js'
 import type { BootHandle } from './boot.js'
 import type { UpgradeStatus } from './upgrade-runtime.js'
-import { transferRouteDenial } from './web-transfer.js'
+import { createTransferEvents, type TransferChange } from './transfer-events.js'
+import { admitTransfer, transferRouteDenial } from './web-transfer.js'
 
 const PREFIX = '/omb/transfer'
 const DATABASE_PATH = `${PREFIX}/database`
+const EVENTS_PATH = `${PREFIX}/events`
 const EXPORT_PATH = `${PREFIX}/export`
 const IMPORT_PATH = `${PREFIX}/import`
 const WAITING_PATH = `${PREFIX}/waiting`
 const MAX_TRANSFER_BYTES = MAX_PORTABLE_SNAPSHOT_BYTES + 4 * 1024 * 1024
+const MAX_READERS = 32
 const BACKUP_PREFIX = 'omb-backup'
 
 interface RouteRequest extends AsyncIterable<Uint8Array> {
@@ -45,14 +49,6 @@ interface RouteRequest extends AsyncIterable<Uint8Array> {
   readonly headers: Record<string, string | string[] | undefined>
   readonly socket?: { readonly remoteAddress?: string }
   resume?(): void
-}
-
-interface RouteResponse {
-  statusCode: number
-  setHeader(name: string, value: string): void
-  end(body?: string | Uint8Array): void
-  headersSent?: boolean
-  destroy?(): void
 }
 
 interface WebServerLike {
@@ -67,11 +63,33 @@ interface WebServerLike {
 export interface TransferRoutesHandle {
   readonly available: boolean
   readonly reason?: string
+  readonly watching?: boolean
+  notify?(change: TransferChange): void
   dispose(): void
   drain?(): Promise<void>
 }
 
 const UNAVAILABLE: TransferRoutesHandle = { available: false, reason: '宿主没有可用的 webServer', dispose: () => {} }
+
+/** 只合并尚未完成的显示读取。失效后旧请求可以收尾，但不能清掉新一代读取。 */
+function sharedRead<T>(load: () => Promise<T>) {
+  let current: Promise<T> | undefined
+  return {
+    get pending() { return current !== undefined },
+    read() {
+      if (current === undefined) {
+        const operation = load().finally(() => { if (current === operation) current = undefined })
+        current = operation
+      }
+      return current
+    },
+    invalidate() { current = undefined },
+  }
+}
+
+function displayTarget({ workspaceId, projectId, rootHint, title }: TargetProject) {
+  return { workspaceId, projectId, rootHint, title }
+}
 
 function headerValue(req: RouteRequest, name: string): string | undefined {
   const value = req.headers[name]
@@ -177,8 +195,8 @@ export function createTransferRoutes(
     databaseStatus?: () => Promise<DatabaseStatus>
     upgradeStatus?: () => UpgradeStatus
     runtimePermissions?: BootHandle['runtimePermissions']
-    targets?: () => Promise<readonly TargetProject[]>
-    targetsSignature?: () => string
+    targets?: (canContinue?: () => boolean) => Promise<readonly TargetProject[]>
+    targetsSignature?: (display?: boolean) => string
     requestAssignment?: () => void
     activity?: () => string
   },
@@ -190,25 +208,48 @@ export function createTransferRoutes(
 
   let closed = false
   const pending = new Set<Promise<void>>()
-  const statusPending = new Set<Promise<void>>()
+  const reads = new Set<Promise<void>>()
+  let inventory: string | undefined
+  const events = createTransferEvents(() => { inventory = undefined })
+  const database = options.databaseStatus === undefined ? undefined : sharedRead(options.databaseStatus)
+  const waiting = sharedRead(async () => {
+    const groups = await listWaitingProjects(options.db)
+    const legacyReview = !closed && await upgradedFromLegacy(options.db).catch(() => false)
+    return { groups, ...(legacyReview ? { legacyReview } : {}) }
+  })
+  const targetRead = sharedRead(async () => (await options.targets?.(() => !closed) ?? []).map(displayTarget))
+  const notify = (change: TransferChange): void => {
+    if (closed) return
+    if (change === 'database') database?.invalidate()
+    if (change === 'waiting') waiting.invalidate()
+    if (change === 'targets') {
+      const current = events.active ? options.targetsSignature?.(true) : undefined
+      if (current !== undefined && current === inventory) return
+      inventory = current
+      targetRead.invalidate()
+    }
+    events.send(change)
+  }
   const unregister = (): void => {
     closed = true
+    events.close()
     for (const dispose of disposers.splice(0)) {
       try { dispose() } catch { /* 单条路由注销失败不能妨碍其他路由释放。 */ }
     }
   }
   const guard = (
     handler: (req: RouteRequest, res: RouteResponse) => Promise<void>,
-    kind: 'transfer' | 'database-status' = 'transfer',
+    kind: 'transfer' | 'waiting' | 'database-status' = 'transfer',
   ) => async (req: RouteRequest, res: RouteResponse, peer?: unknown): Promise<void> => {
     const denial = transferRouteDenial(ctx, raw, req, peer)
     if (denial !== undefined) {
       fail(res, denial.status, denial.code, denial.message)
       return
     }
-    // 状态探测与快照操作各自限流，打开详情页不会占用导出/导入的配额。
-    const operations = kind === 'database-status' ? statusPending : pending
-    if (closed || operations.size > 0) {
+    // 并发页面读取共享工作，不占用唯一的快照/写操作名额。写入依据始终独立复核。
+    const read = kind === 'database-status' || (kind === 'waiting' && req.method === 'GET')
+    const operations = read ? reads : pending
+    if (closed || operations.size >= (read ? MAX_READERS : 1)) {
       req.resume?.()
       return kind === 'database-status'
         ? fail(res, closed ? 503 : 429, 'database-status-unavailable', '暂无法检查数据库结构')
@@ -216,7 +257,8 @@ export function createTransferRoutes(
     }
     const operation = Promise.resolve().then(async () => {
       try {
-        if (kind === 'transfer' && options.ready !== undefined && !await options.ready()) {
+        if (closed) return fail(res, 503, 'closing', '迁移服务正在关闭')
+        if (kind !== 'database-status' && options.ready !== undefined && !await options.ready()) {
           fail(res, 503, 'database-not-ready', 'OMB 数据库尚未就绪；请查看 omb_status')
           return
         }
@@ -246,8 +288,27 @@ export function createTransferRoutes(
 
   const disposers: Array<() => void> = []
   try {
-    const databaseStatus = options.databaseStatus
-    if (databaseStatus !== undefined) {
+    disposers.push(server.register({
+      kind: 'exact', path: EVENTS_PATH, auth: 'required',
+      handler(req, res, peer) {
+        const admission = admitTransfer(ctx, raw, req, peer)
+        if ('status' in admission) return fail(res, admission.status, admission.code, admission.message)
+        if (req.method !== 'GET') {
+          res.setHeader('allow', 'GET')
+          req.resume?.()
+          return fail(res, 405, 'method-not-allowed', '变更订阅只接受 GET')
+        }
+        if (closed || admission.signal === undefined) return fail(res, 503, 'events-unavailable', '变更订阅暂不可用')
+        const first = !events.active
+        if (!events.open(res, admission.signal)) return fail(res, 429, 'events-busy', '订阅数量已达上限')
+        if (first && events.active) {
+          // 可能仍有订阅中断前的读取；不能让重连快照复用这次未受事件保护的目标清单。
+          targetRead.invalidate()
+          inventory = options.targetsSignature?.(true)
+        }
+      },
+    }))
+    if (database !== undefined) {
       disposers.push(server.register({
         kind: 'exact', path: DATABASE_PATH, auth: 'required',
         handler: guard(async (req, res) => {
@@ -256,7 +317,7 @@ export function createTransferRoutes(
             req.resume?.()
             return fail(res, 405, 'method-not-allowed', '数据库结构检查只接受 GET')
           }
-          const { state, pending, reason } = await databaseStatus()
+          const { state, pending, reason } = await database.read()
           if (closed) return fail(res, 503, 'closing', '数据库结构检查正在关闭')
           const upgrade = options.upgradeStatus?.().state
           const permissions = options.runtimePermissions?.()
@@ -333,7 +394,7 @@ export function createTransferRoutes(
         }
         if (dryRun) {
           const preview = await previewPortableImport(options.db, snapshot, importOptions)
-          sendJson(res, 200, preview)
+          sendJson(res, 200, { ...preview, targetProjects: preview.targetProjects.map(displayTarget) })
           return
         }
         // 先完成格式/schema/项目匹配校验，再写全库备份；非法快照不产生备份文件。
@@ -341,6 +402,7 @@ export function createTransferRoutes(
         if (reviewed.planToken !== expectedPlanToken) throw new TransferError('preview-changed', '待处理的记录发生变化，请重新预览')
         const backupPath = await writeBackup(options.db)
         const result = await importPortableSnapshot(options.db, snapshot, importOptions)
+        if (result.counts.queuedEntities > 0) notify('waiting')
         options.requestAssignment?.()
         sendJson(res, 200, { ...result, backupPath })
       }),
@@ -349,10 +411,23 @@ export function createTransferRoutes(
       kind: 'exact', path: WAITING_PATH, auth: 'required',
       handler: guard(async (req, res) => {
         if (req.method === 'GET') {
-          const [groups, targetProjects] = await Promise.all([listWaitingProjects(options.db), options.targets?.() ?? []])
+          const targets = new URL(req.url ?? WAITING_PATH, 'http://omb.invalid').searchParams.get('targets')
+          if (targets === 'only') {
+            // 仅恢复快照预览时，等待区仍收起，不查询或传输等待组和旧库资格。
+            const targetProjects = await targetRead.read()
+            if (closed) return fail(res, 503, 'closing', '迁移服务正在关闭')
+            return sendJson(res, 200, { ok: true, targetProjects })
+          }
+          const omit = targets === '0'
+          // 即使其中一项失败，也等另一项收尾再释放读配额；卸载可由 drain 等到全部读者。
+          const [list, projects] = await Promise.allSettled([waiting.read(), omit ? undefined : targetRead.read()])
+          if (closed) return fail(res, 503, 'closing', '迁移服务正在关闭')
+          if (list.status === 'rejected') throw list.reason
+          if (projects.status === 'rejected') throw projects.reason
           const activity = options.activity?.()
-          const legacyReview = await upgradedFromLegacy(options.db).catch(() => false)
-          sendJson(res, 200, { ok: true, groups, targetProjects, ...(legacyReview ? { legacyReview } : {}), ...(activity === undefined ? {} : { activity }) })
+          sendJson(res, 200, { ok: true, ...list.value,
+            ...(omit ? { targetsOmitted: true } : { targetProjects: projects.value }),
+            ...(activity === undefined ? {} : { activity }) })
           return
         }
         if (req.method !== 'POST') {
@@ -377,7 +452,7 @@ export function createTransferRoutes(
             throw new TransferError('invalid-mapping', '原工作区缺失或项目身份有歧义')
           }
           const page = await previewLegacyPage(options.db, source, after)
-          if (!current()) throw new TransferError('preview-changed', '工作区已变化，请刷新')
+          if (!current()) throw new TransferError('preview-changed', '工作区已变化，请重新核对')
           if (value['action'] === 'legacy-preview') return sendJson(res, 200, { ok: true, page })
           const token = value['token']
           const ids: unknown = value['ids']
@@ -388,6 +463,7 @@ export function createTransferRoutes(
           assertLegacySelection(page, review)
           const backupPath = await writeBackup(options.db)
           const queued = await queueLegacySelection(options.db, source, review, current)
+          notify('waiting')
           return sendJson(res, 200, { ok: true, groupId: queued, backupPath })
         }
         if (value?.['action'] !== undefined) return fail(res, 400, 'body-invalid', '未知等待区操作')
@@ -400,7 +476,7 @@ export function createTransferRoutes(
         if (expected === null || expected === undefined || typeof expected !== 'object'
           || (expected.destination !== null && typeof expected.destination !== 'string')
           || typeof expected.entities !== 'number' || !Number.isSafeInteger(expected.entities) || expected.entities < 1) {
-          fail(res, 409, 'waiting-group-absent', '请刷新等待列表后再保存目标')
+          fail(res, 409, 'waiting-group-absent', '请等待列表更新后再保存目标')
           return
         }
         const signature = options.targetsSignature?.()
@@ -409,9 +485,10 @@ export function createTransferRoutes(
         await setWaitingDestination(options.db, groupId, workspaceId, targets, {
           destination: expected.destination, entities: expected.entities,
         })
+        notify('waiting')
         options.requestAssignment?.()
         sendJson(res, 200, { ok: true })
-      }),
+      }, 'waiting'),
     }))
   } catch (error) {
     unregister()
@@ -422,7 +499,9 @@ export function createTransferRoutes(
 
   return {
     available: true,
+    get watching() { return events.active || targetRead.pending },
+    notify,
     dispose: unregister,
-    drain: async () => { await Promise.allSettled([...pending, ...statusPending]) },
+    drain: async () => { await Promise.allSettled([...pending, ...reads]) },
   }
 }

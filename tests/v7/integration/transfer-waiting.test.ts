@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -58,7 +59,7 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
     const noop = (): void => {}
     const runtime = createTransferRoutes({ get: service => service === 'webServer' ? webServer : undefined }, {
       db: db.db, logger: { debug: noop, info: noop, warn: noop, error: noop },
-      targets: async () => [DEFAULT], activity: () => 'busy',
+      targets: async () => [{ ...DEFAULT, legacyKeys: ['internal-only'] }], activity: () => 'busy',
     })
     async function call(path: string, method: string, value?: unknown, principal = 'owner') {
       let payload: unknown
@@ -71,7 +72,18 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
       }, response, { principal: { kind: principal } })
       return { status: response.statusCode, payload }
     }
-    return { call, runtime, routes }
+    async function subscribe() {
+      const messages: string[] = []
+      const response = Object.assign(new EventEmitter(), {
+        statusCode: 0, setHeader: noop, flushHeaders: noop, end: noop,
+        write(text: string) { if (text.startsWith('data:')) messages.push(text); return true },
+      })
+      await routes.get('/omb/transfer/events')?.({ method: 'GET', headers: { 'sec-fetch-site': 'same-origin' },
+        async *[Symbol.asyncIterator]() {} }, response, { principal: { kind: 'owner' }, signal: new AbortController().signal })
+      expect(response.statusCode).toBe(200)
+      return messages
+    }
+    return { call, runtime, routes, subscribe }
   }
 
   it('即使工作区 ID 不变，显式指定的目标换了仓库也不能沿用预览', async () => {
@@ -148,28 +160,33 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
     const folder = await mkdtemp(join(tmpdir(), 'omb-transfer-test-'))
     const backup = process.env.OMB_BACKUP_DIR
     process.env.OMB_BACKUP_DIR = folder
-    const { call, runtime, routes } = testRoutes()
+    const { call, runtime, routes, subscribe } = testRoutes()
     try {
+      const changes = await subscribe()
       expect(await call('waiting', 'GET', undefined, 'guest')).toMatchObject({ status: 403 })
       expect(await call('import', 'POST', { snapshot: fixture, dryRun: false })).toMatchObject({ status: 409 })
       expect(await readdir(folder)).toEqual([])
       const preview = await call('import', 'POST', { snapshot: fixture, dryRun: true })
       expect(preview).toMatchObject({ status: 200, payload: { counts: { queuedEntities: 1 } } })
+      expect((preview.payload as { targetProjects: unknown }).targetProjects).toEqual([DEFAULT])
+      expect(changes).toEqual([])
       const token = (preview.payload as { planToken: string }).planToken
       const confirmation = await call('import', 'POST', { snapshot: fixture, dryRun: false, expectedPlanToken: token })
       expect(confirmation).toMatchObject({ status: 200, payload: { counts: { queuedEntities: 1 } } })
+      expect(changes).toEqual(['data: waiting\n\n'])
       expect(await readdir(folder)).toHaveLength(1)
       expect(await call('import', 'POST', { snapshot: fixture, dryRun: false, expectedPlanToken: token })).toMatchObject({ status: 409 })
       expect(await readdir(folder)).toHaveLength(1)
-      const first = call('waiting', 'GET')
-      expect(await call('waiting', 'GET')).toMatchObject({ status: 429 })
-      expect(await first).toMatchObject({ status: 200 })
-      const waiting = await call('waiting', 'GET')
+      expect(changes).toHaveLength(1)
+      const [waiting, other] = await Promise.all([call('waiting', 'GET'), call('waiting', 'GET')])
+      expect(other).toEqual(waiting)
+      expect((waiting.payload as { targetProjects: unknown }).targetProjects).toEqual([DEFAULT])
       expect(waiting).toMatchObject({ status: 200, payload: { activity: 'busy', groups: [{ projectId: REMOTE, entities: 1 }] } })
       const group = (waiting.payload as { groups: Array<{ id: string }> }).groups[0]
       const expected = { destination: null, entities: 1 }
       expect(await call('waiting', 'POST', { groupId: group?.id, workspaceId: DEFAULT.workspaceId, expected })).toMatchObject({ status: 200 })
       expect(await call('waiting', 'POST', { groupId: group?.id, workspaceId: null, expected })).toMatchObject({ status: 409 })
+      expect(changes).toEqual(['data: waiting\n\n', 'data: waiting\n\n'])
       expect(await call('waiting', 'GET')).toMatchObject({ payload: { groups: [{ requestedWorkspaceId: DEFAULT.workspaceId }] } })
       const inFlight = call('waiting', 'GET')
       runtime.dispose()
@@ -296,20 +313,23 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
       const folder = await mkdtemp(join(tmpdir(), 'omb-legacy-review-'))
       const backup = process.env.OMB_BACKUP_DIR
       process.env.OMB_BACKUP_DIR = folder
-      const { call, runtime } = testRoutes()
+      const { call, runtime, subscribe } = testRoutes()
       let group: string
       try {
+        const changes = await subscribe()
         const request = { action: 'legacy-preview', workspaceId: FALLBACK, after: '' }
         expect(await call('waiting', 'GET')).toMatchObject({ payload: { legacyReview: true } })
         expect(await call('waiting', 'POST', request, 'guest')).toMatchObject({ status: 403 })
         expect(await call('waiting', 'POST', request)).toMatchObject({ status: 200, payload: { page } })
         const confirm = { ...request, ...review, action: 'legacy-queue' }
         expect(await call('waiting', 'POST', { ...confirm, token: 'stale' })).toMatchObject({ status: 409 })
+        expect(changes).toEqual([])
         expect(await readdir(folder)).toEqual([])
         const applied = await call('waiting', 'POST', confirm)
         expect(applied).toMatchObject({ status: 200, payload: { backupPath: expect.stringContaining(folder) } })
         group = (applied.payload as { groupId: string }).groupId
         expect(await call('waiting', 'POST', confirm)).toMatchObject({ status: 409 })
+        expect(changes).toEqual(['data: waiting\n\n'])
         expect(await readdir(folder)).toHaveLength(1)
       } finally {
         runtime.dispose()

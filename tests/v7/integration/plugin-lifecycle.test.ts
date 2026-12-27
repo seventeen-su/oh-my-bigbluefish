@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { basename, delimiter, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import pg from 'pg'
@@ -9,6 +8,7 @@ import { apply } from '../../../plugin/v7/index.js'
 import type { HostContextLike, HostToolDefinition } from '../../../packages/v7/src/adapters/dsh/host.js'
 import { truncateAll } from '../../../packages/v7/src/adapters/postgres/migrate.js'
 import { lastTeardown, resetTeardownLedger } from '../../../plugin/v7/teardown.js'
+import { dshFixture } from '../dsh-fixture.js'
 import { prepareDatabase, TEST_DATABASE_URL } from './helpers.js'
 
 /**
@@ -41,7 +41,8 @@ interface LoaderHost {
   }
   readonly tools: {
     get(name: string): HostToolDefinition | undefined
-    definitions(): readonly HostToolDefinition[]
+    definitions?(): readonly HostToolDefinition[]
+    getAll?(): readonly HostToolDefinition[]
   }
   readonly skills: {
     list(): Promise<readonly { name: string }[]>
@@ -50,26 +51,28 @@ interface LoaderHost {
 }
 
 async function openLoaderHost(location: string): Promise<LoaderHost> {
-  const fromInstall = createRequire(resolve(location, 'package.json'))
-  const moduleUrl = (name: string): string => pathToFileURL(fromInstall.resolve(name)).href
-  const { Context } = await import(moduleUrl('@deepseek-ai/cordis')) as { Context: new () => LoaderHost }
+  const { load, mountTools } = dshFixture(location)
+  const { Context } = await load('@deepseek-ai/cordis') as { Context: new () => LoaderHost }
   const host = new Context()
   try {
-    const [loader, systemPrompt, tools, skills] = await Promise.all([
-      import(moduleUrl('@deepseek-ai/cordis-plugin-loader')) as Promise<{ default: unknown }>,
-      import(moduleUrl('@deepseek-ai/dsh-system-prompt')) as Promise<{ default: unknown }>,
-      import(moduleUrl('@deepseek-ai/dsh-tools')) as Promise<{ ToolsService: unknown }>,
-      import(moduleUrl('@deepseek-ai/dsh-skill')) as Promise<{ SkillRegistry: unknown }>,
+    const [loader, skills] = await Promise.all([
+      load('@deepseek-ai/cordis-plugin-loader') as Promise<{ default: unknown }>,
+      load('@deepseek-ai/dsh-skill') as Promise<{ SkillRegistry: unknown }>,
     ])
     await host.plugin(loader.default)
-    await host.plugin(systemPrompt.default)
-    await host.plugin(tools.ToolsService)
+    await mountTools(host)
     await host.plugin(skills.SkillRegistry)
     return host
   } catch (error) {
     await host.fiber.dispose()
     throw error
   }
+}
+
+function loaderTools(host: LoaderHost): readonly HostToolDefinition[] {
+  const rows = host.tools.getAll?.() ?? host.tools.definitions?.()
+  if (!rows) throw new Error('宿主缺少工具枚举接口')
+  return rows
 }
 
 async function loaderCall(host: LoaderHost, name: string, args: object, callId?: string): Promise<string> {
@@ -285,7 +288,7 @@ describe('插件热开关：apply/dispose 生命周期', () => {
           inject: ['tools', 'skills', 'systemPrompt'],
           config: { databaseUrl: TEST_DATABASE_URL, autoMigrate: false, managePostgres: false, jobs: true },
         })
-        expect(host.tools.definitions().filter(tool => tool.name.startsWith('omb_'))).toHaveLength(7)
+        expect(loaderTools(host).filter(tool => tool.name.startsWith('omb_'))).toHaveLength(7)
         const loaded = await host.skills.list()
         expect(loaded.map(skill => skill.name).sort()).toEqual(['omb-consolidate', 'omb-memory', 'omb-recall', 'omb-state'])
         for (const { name } of loaded) {
@@ -309,13 +312,13 @@ describe('插件热开关：apply/dispose 生命周期', () => {
         // 实际卸载返回时就应完成清理，而不是稍后碰巧结束。
         expect(lastTeardown()).toMatchObject({ failed: [], timedOut: [], managedDbAfter: 'disabled' })
         expect(lastTeardown()?.completed).toEqual(expect.arrayContaining(['queue.stop', 'eventRuntime.stop', 'projection.stop', 'store.close']))
-        expect(host.tools.definitions()).toEqual([])
+        expect(loaderTools(host)).toEqual([])
         expect(await host.skills.list()).toEqual([])
         await expectNoOmbConnections()
 
         await host.loader.update('omb-v7', { disabled: false })
         expect(await loaderCall(host, 'omb_status', {})).toContain('previousTeardown=ok')
-        expect(host.tools.definitions()).toHaveLength(7)
+        expect(loaderTools(host)).toHaveLength(7)
         // 已归档的首次结果由持久审计恢复，而不是依赖原装配实例的缓存。
         expect(await loaderCall(host, 'omb_update', patch, 'loader-completed'))
           .toBe(`${first}；同一调用重试，已返回首次更新结果`)

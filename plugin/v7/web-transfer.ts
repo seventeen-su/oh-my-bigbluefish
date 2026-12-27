@@ -41,13 +41,13 @@ const AUTH_UNAVAILABLE: Denial = { status: 503, code: 'authentication-unavailabl
 const OWNER_REQUIRED: Denial = { status: 403, code: 'owner-required', message: '导出/导入只允许已认证的 owner' }
 const ORIGIN_MISMATCH: Denial = { status: 403, code: 'origin-mismatch', message: '请求来源与当前实例不一致' }
 
-/** 只接受 WebServer 或旧版 Connection 根据当前请求准入的 Peer。 */
-export function transferRouteDenial(
+/** 长连接必须跟随同一次准入的 Peer，不能为订阅再申请一个身份。 */
+export function admitTransfer(
   ctx: HostContextLike | undefined,
   webServer: unknown,
   request: RequestLike,
   admittedPeer?: unknown,
-): Denial | undefined {
+): Denial | { readonly signal?: AbortSignal } {
   try {
     let peer = admittedPeer
     if (peer === undefined) {
@@ -65,9 +65,22 @@ export function transferRouteDenial(
     }
     const resolved = asRecord(peer)
     if (asRecord(resolved?.['principal'])?.['kind'] !== 'owner') return OWNER_REQUIRED
-    if (asRecord(resolved?.['signal'])?.['aborted'] === true) return AUTH_REQUIRED
-    return sameOrigin(request, webServer) ? undefined : ORIGIN_MISMATCH
+    const signal = resolved?.['signal']
+    if (asRecord(signal)?.['aborted'] === true) return AUTH_REQUIRED
+    if (!sameOrigin(request, webServer)) return ORIGIN_MISMATCH
+    return { signal: signal instanceof AbortSignal ? signal : undefined }
   } catch {
     return AUTH_UNAVAILABLE
   }
+}
+
+/** 只接受 WebServer 或旧版 Connection 根据当前请求准入的 Peer。 */
+export function transferRouteDenial(
+  ctx: HostContextLike | undefined,
+  webServer: unknown,
+  request: RequestLike,
+  admittedPeer?: unknown,
+): Denial | undefined {
+  const result = admitTransfer(ctx, webServer, request, admittedPeer)
+  return 'status' in result ? result : undefined
 }

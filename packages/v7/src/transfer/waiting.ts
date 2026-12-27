@@ -49,7 +49,7 @@ export async function setWaitingDestination(
           and $3 = (select count(*) from omb.transfer_binding b where b.group_id = g.id and b.assigned_at is null)))`,
       [groupId, workspaceId, expected?.entities ?? null, expected?.destination ?? null],
     )
-    if (result.rowCount !== 1) throw new TransferError('waiting-group-absent', '等待项目已变更或完成分配，请刷新等待列表')
+    if (result.rowCount !== 1) throw new TransferError('waiting-group-absent', '等待项目已变更或完成分配，本次未保存')
     await insertAudit(client, {
       actor: 'user:owner', actorKind: 'user', source: 'web:transfer', action: 'transfer-destination',
       after: { groupId, workspaceId },

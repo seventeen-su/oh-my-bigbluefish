@@ -51,7 +51,7 @@ export function readDshAgentActivity(ctx: HostContextLike | undefined): DshAgent
 /** 事件只唤醒调度器；工作区的内存清单可能在持久化事件后才更新。 */
 export function watchDshMigrationEvents(ctx: HostContextLike | undefined, options: {
   readonly workspaceChanged: () => void
-  readonly agentChanged: () => void
+  readonly agentChanged?: () => void
 }): () => void {
   const disposers: (() => void)[] = []
   let closed = false
@@ -75,9 +75,11 @@ export function watchDshMigrationEvents(ctx: HostContextLike | undefined, option
     if (change?.['domain'] === 'workspace' && (change['table'] === '' || change['table'] === 'workspaces')
       && (change['operation'] === 'put' || change['operation'] === 'deleted')) options.workspaceChanged()
   })
-  observe('agent/status', options.agentChanged)
-  observe('agent/created', options.agentChanged)
-  observe('agent/disposed', options.agentChanged)
+  if (options.agentChanged !== undefined) {
+    observe('agent/status', options.agentChanged)
+    observe('agent/created', options.agentChanged)
+    observe('agent/disposed', options.agentChanged)
+  }
   return () => {
     closed = true
     for (const off of disposers.splice(0)) {

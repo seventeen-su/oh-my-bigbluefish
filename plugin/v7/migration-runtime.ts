@@ -9,6 +9,7 @@ import type { TargetProject } from '../../packages/v7/src/transfer/types.js'
 import { assignWaitingBatch, waitingCount } from '../../packages/v7/src/transfer/waiting.js'
 import { readDshAgentActivity, readDshWorkspaceInventory, watchDshMigrationEvents, type DshWorkspace } from './dsh-compat.js'
 import { messageOf } from './messages.js'
+import type { TransferChange } from './transfer-events.js'
 
 const SETTLE_MS = 350
 const MORE_DELAY_MS = 750
@@ -31,8 +32,8 @@ export function createIdleMigrationQueue(options: IdleMigrationQueueOptions) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let running: Promise<void> | undefined
 
-  const schedule = (delay: number): void => {
-    if (closed || !requested || timer !== undefined || running !== undefined || !options.idle()) return
+  const schedule = (delay: number, alreadyIdle = false): void => {
+    if (closed || !requested || timer !== undefined || running !== undefined || (!alreadyIdle && !options.idle())) return
     timer = setTimeout(() => {
       timer = undefined
       if (closed || !requested || !options.idle()) return
@@ -66,13 +67,14 @@ export function createIdleMigrationQueue(options: IdleMigrationQueueOptions) {
       epoch += 1
       schedule(options.delayMs ?? SETTLE_MS)
     },
-    activityChanged() {
-      if (!options.idle()) {
+    activityChanged(idle = options.idle()) {
+      if (!idle) {
         epoch += 1
         if (timer !== undefined) clearTimeout(timer)
         timer = undefined
+        return
       }
-      schedule(options.delayMs ?? SETTLE_MS)
+      schedule(options.delayMs ?? SETTLE_MS, true)
     },
     async stop() {
       closed = true
@@ -128,10 +130,20 @@ export function createMigrationRuntime(ctx: HostContextLike, options: {
   readonly logger: Logger
   readonly enabled: boolean
   readonly ready: () => Promise<boolean>
+  readonly notify?: (change: TransferChange) => void
+  readonly watching?: () => boolean
 }) {
+  let closed = false
   let cursor: string | undefined
+  let inventoryCheck: NodeJS.Immediate | undefined
+  const status = () => options.enabled ? readDshAgentActivity(ctx) : 'disabled'
+  let lastActivity: ReturnType<typeof status> | undefined
   const queue = createIdleMigrationQueue({
-    idle: () => readDshAgentActivity(ctx) === 'idle',
+    idle: () => {
+      const current = status()
+      lastActivity ??= current
+      return current === 'idle'
+    },
     run: async canWrite => {
       const workspaces = readDshWorkspaceInventory(ctx)
       if (!canWrite() || workspaces === undefined || workspaces.length === 0 || !await options.ready()) return { more: false }
@@ -146,26 +158,55 @@ export function createMigrationRuntime(ctx: HostContextLike, options: {
       const targets = await resolveMigrationTargets(workspaces, canWrite)
       if (!valid()) return { more: false, retry: true }
       const result = await assignWaitingBatch(options.db, targets, valid, cursor)
+      if (result.moved > 0) options.notify?.('waiting')
       if (canWrite() && !result.retry) cursor = result.cursor
       return result
     },
     onError: error => options.logger.warn('等待区分配未完成；有限退避后等待下一次事件', { reason: messageOf(error) }),
   })
   const request = (): void => {
-    if (!options.enabled) return
+    if (closed || !options.enabled) return
     cursor = undefined
     queue.request()
   }
-  const off = options.enabled ? watchDshMigrationEvents(ctx, { workspaceChanged: request, agentChanged: queue.activityChanged }) : () => {}
+  const workspaceChanged = (): void => {
+    request()
+    if (closed || inventoryCheck !== undefined || !options.watching?.()) return
+    // domain/changed 先于宿主更新内存快照。当前写链完成后再核对，一轮只安排一次。
+    inventoryCheck = setImmediate(() => {
+      inventoryCheck = undefined
+      if (!closed && options.watching?.()) options.notify?.('targets')
+    })
+    inventoryCheck.unref()
+  }
+  const agentChanged = (): void => {
+    if (closed) return
+    // 与调度器共用本次读取，不从事件携带的单个 Agent 推断全局状态。
+    const current = status()
+    queue.activityChanged(current === 'idle')
+    if (current === lastActivity) return
+    lastActivity = current
+    if (options.watching?.()) options.notify?.(`activity:${current}`)
+  }
+  const off = watchDshMigrationEvents(ctx, { workspaceChanged, agentChanged: options.enabled ? agentChanged : undefined })
   request()
   return {
     request,
-    targets: async () => resolveMigrationTargets(readDshWorkspaceInventory(ctx) ?? []),
-    targetsSignature: () => {
+    workspaceChanged,
+    agentChanged,
+    targets: async (canContinue?: () => boolean) => resolveMigrationTargets(readDshWorkspaceInventory(ctx) ?? [], canContinue),
+    targetsSignature: (display = false) => {
       const workspaces = readDshWorkspaceInventory(ctx)
+      // 列表还要感知顺序和标题；无关的会话挂接不需要重新解析目录和 Git 身份。
+      if (display) return JSON.stringify(workspaces ?? null)
       return workspaces === undefined ? 'unavailable' : inventorySignature(workspaces)
     },
-    status: () => options.enabled ? readDshAgentActivity(ctx) : 'disabled',
-    async stop() { off(); await queue.stop() },
+    status,
+    async stop() {
+      closed = true
+      if (inventoryCheck !== undefined) clearImmediate(inventoryCheck)
+      off()
+      await queue.stop()
+    },
   }
 }

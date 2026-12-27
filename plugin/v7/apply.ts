@@ -34,9 +34,8 @@ import { Supervisor } from './supervisor.js'
 import { registerSkills } from './skills.js'
 import { registerMemoryProtocol } from './memory-protocol.js'
 import { parseConfig } from './config.js'
-import { createBoot } from './boot.js'
+import { createBoot, createSchemaMonitor } from './boot.js'
 import { createUpgradeActivity } from './upgrade-activity.js'
-import { createDatabaseProbe } from './database-state.js'
 import { createConsolidationRuntime } from './consolidation.js'
 import { createEventRuntime, type EventRuntime } from './event-runtime.js'
 import { createProjectionRuntime } from './projection.js'
@@ -89,7 +88,6 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
   const store = new PostgresStore(config.databaseUrl, {
     legacyPreferenceBoard: config.legacyPreferenceBoard,
   })
-  const databaseStatus = createDatabaseProbe(store.db)
   const embedder = new OnnxEmbedder({ ...(config.embeddingModelDir !== undefined ? { modelDir: config.embeddingModelDir } : {}) })
   const queue = new PgBossQueue({
     connectionString: config.databaseUrl,
@@ -216,9 +214,13 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
   handles.event = eventRuntime
 
   // 加载期只发起、不等待初始化；失败由下一次真实调用重试。
+  let routeHandle: ReturnType<typeof createTransferRoutes> | undefined
+  const schema = createSchemaMonitor(store.db, () => routeHandle?.notify?.('database'))
   const migration = createMigrationRuntime(ctx, {
     db: store.db, logger, enabled: config.jobs,
     ready: async () => startupRef.current?.isReady === true && !startupRef.current.isClosed,
+    watching: () => routeHandle?.watching === true,
+    notify: change => routeHandle?.notify?.(change),
   })
   const boot = createBoot({
     config,
@@ -226,7 +228,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     clock,
     lifecycle: managedDb,
     store,
-    databaseStatus,
+    databaseStatus: schema.observe,
     upgradeActivity: createUpgradeActivity(ctx),
     embedder,
     queue,
@@ -237,10 +239,19 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     eventRuntime,
     consolidation,
     onReady: migration.request,
+    onDatabaseChange: schema.onChange,
   })
   startupRef.current = boot.startup
   try {
-    ctx.inject?.(['workspaceRegistry', 'agents'], () => migration.request())
+    ctx.inject?.(['workspaceRegistry'], () => {
+      migration.workspaceChanged()
+      return migration.workspaceChanged
+    })
+    if (config.jobs) ctx.inject?.(['agents'], () => {
+      migration.agentChanged()
+      migration.request()
+      return migration.agentChanged
+    })
   } catch (error) {
     logger.debug('等待区可选宿主服务未立即就绪', error)
   }
@@ -252,7 +263,7 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     embedder,
     queue,
     startup: boot.startup,
-    databaseStatus,
+    databaseStatus: schema.observe,
     upgradeStatus: boot.upgradeStatus,
     runtimePermissions: boot.runtimePermissions,
     migrationStatus: migration.status,
@@ -322,7 +333,6 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
   })
   // 插件页导出/导入：webServer 是可选宿主面，等它就绪后再注册精确路由；
   // 没有 Web 宿主时保持不可用，不影响 headless/desktop 的 OMB 功能。
-  let routeHandle: ReturnType<typeof createTransferRoutes> | undefined
   let routesDisposed = false
   const draining = new Set<Promise<void>>()
   const retireRoutes = (): void => {
@@ -338,15 +348,17 @@ function applyRuntime(ctx: HostContextLike, parsed: ParsedV7Config): () => Promi
     dispose: () => { routesDisposed = true; retireRoutes() },
     drain: async () => { await Promise.allSettled(draining) },
   }
-  const installRoutes = (scope: HostContextLike): void => {
+  const installRoutes = (scope: HostContextLike): (() => void) | undefined => {
     if (routesDisposed) return
     retireRoutes()
-    routeHandle = createTransferRoutes(scope, {
-      db: store.db, logger, ready: async () => await boot.requireReady() === undefined, databaseStatus,
+    const handle = createTransferRoutes(scope, {
+      db: store.db, logger, ready: async () => await boot.requireReady() === undefined, databaseStatus: schema.read,
       upgradeStatus: boot.upgradeStatus, runtimePermissions: boot.runtimePermissions, targets: migration.targets,
       targetsSignature: migration.targetsSignature, requestAssignment: migration.request, activity: migration.status,
     })
+    routeHandle = handle
     if (routesDisposed) retireRoutes()
+    return () => { if (routeHandle === handle) retireRoutes() }
   }
   if (typeof ctx.inject === 'function') {
     try { ctx.inject(['webServer'], installRoutes) } catch (error) { logger.warn('迁移路由注入失败', error) }
