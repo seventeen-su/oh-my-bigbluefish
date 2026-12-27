@@ -29,6 +29,23 @@ beforeEach(resetDatabase)
 afterAll(async () => { await db.close() })
 
 describe('证据定位、目录与轨迹层', () => {
+  it('真实双字索引可产生近邻，但不能让乱序或同一段前缀凑足三个切面', async () => {
+    const prefix = '甲乙'.repeat(100)
+    const missing = await write(memory(prefix + ' 接池……连接 灰度 回滚'))
+    const shared = await write(memory(prefix + ' 连接池'))
+    const q = '连接池 灰度 回滚'
+    const repeated = '连接池扩容 连接池超时 连接池泄漏'
+    const raw = await db.fulltext({ query: q, tokens: ['连接', '接池', '灰度', '回滚'], limit: 10 })
+    expect(raw.map(item => item.entityId)).toContain(missing)
+    expect((await engine.recall({ query: repeated, strict: true })).hits.map(row => row.entityId)).not.toContain(shared)
+    const real = await write(memory(prefix + ' 连接池 灰度 回滚'))
+    const result = await engine.recall({ query: q, strict: true })
+    expect(result.hits.map(row => row.entityId)).toEqual([real])
+    const prompt = await buildEventRecallText(engine, { sessionId: 'strict-projection' }, q, 'session-start')
+    expect(prompt).toContain(real)
+    expect(prompt).not.toContain(missing)
+  })
+
   it('长文尾部能进入严格召回和提示，跨窗口的同一原件不重复投票，远距拼接不通过', async () => {
     const id = await write(memory(`${filler}🌿${tail}${tail}`))
     const unrelated = await write(memory(`ZX47812。${'春风。'.repeat(220)}超时。${'秋月。'.repeat(220)}连接池 断开`, '周报'))

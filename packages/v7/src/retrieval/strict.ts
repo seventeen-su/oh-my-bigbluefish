@@ -70,6 +70,8 @@ export interface FacetMatch {
   /** 1 = 整段/完整 token 命中；0..1 = 短语的部分覆盖。 */
   readonly score: number
   readonly via: 'text' | 'tokens'
+  /** 部分命中只定位实际出现的连续子串；切面仍保留原查询用于解释。 */
+  readonly sharedText?: string
 }
 
 export type AspectRejectReason = 'no-facets' | 'below-coverage' | 'no-anchor' | 'derived-structure'
@@ -194,7 +196,7 @@ function uniqueStrings(values: readonly string[]): string[] {
 }
 
 /** 路径比较统一成 `/`（Windows 反斜杠与 POSIX 斜杠是同一个路径语义）。 */
-function slash(value: string): string {
+export function slash(value: string): string {
   return value.replace(/\\/gu, '/')
 }
 
@@ -367,7 +369,7 @@ export function extractRecallFacets(input: FacetExtractionInput): FacetExtractio
   }
   for (const [code] of text.matchAll(ERRNO_CODE)) {
     // 状态码须与自己的 HTTP 上下文匹配，不能让同一行另一个状态码代为作证。
-    if (/^[45]\d{2}$/u.test(code) && !httpCodeHit(text, code)) continue
+    if (/^[45]\d{2}$/u.test(code) && !anchorPattern('error-code', code).test(text)) continue
     acceptAnchor(code, 'error-code')
   }
   for (const [version] of text.matchAll(VERSION_TOKEN)) acceptAnchor(version, 'version')
@@ -462,15 +464,6 @@ function buildSearchable(candidate: CandidateSearchText): Searchable {
   return { raw, tokens, projection: extra ? ` ${normalizeText(extra)} ` : '' }
 }
 
-/** CJK bigram 集合（只保留 2 个 CJK 字的 token）。 */
-function cjkBigrams(text: string): string[] {
-  const bigrams: string[] = []
-  for (const token of tokenize(text)) {
-    if (token.length === 2 && /^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{2}$/u.test(token)) bigrams.push(token)
-  }
-  return bigrams
-}
-
 function isCjkText(text: string): boolean {
   return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u.test(text)
 }
@@ -481,18 +474,22 @@ function isLatinWord(text: string): boolean {
 
 /** 只关心达到门槛的最长连续子串；子串存在性对长度单调。用原生查找，避免为每个
  * 切面把整条原文展开成码点与 O(正文长度) 的动态规划行。汉字切面按码点切边界。 */
-function longestSharedRun(text: string, raw: string, need: number): number {
+function longestSharedRun(text: string, raw: string, need: number): string {
   const chars = Array.from(text)
   let low = need
   let high = chars.length - 1 // 完整短语已优先检查
-  let best = 0
+  let best = ''
   while (low <= high) {
     const length = (low + high) >>> 1
-    let found = false
+    let match = ''
     for (let i = 0; i + length <= chars.length; i++) {
-      if (raw.includes(chars.slice(i, i + length).join(''))) { found = true; break }
+      const part = chars.slice(i, i + length).join('')
+      if (!raw.includes(part)) continue
+      match = part
+      // 同长度优先保留含不同双字的片段，纯重复字只能走长串兜底。
+      if (!/^(.)\1+$/u.test(part)) break
     }
-    if (found) { best = length; low = length + 1 } else high = length - 1
+    if (match) { best = match; low = length + 1 } else high = length - 1
   }
   return best
 }
@@ -512,33 +509,30 @@ function matchContent(facet: RecallFacet, searchable: Searchable, config: Strict
     return undefined
   }
   if (searchable.raw.includes(text)) return { facet, score: 1, via: 'text' }
-  // 2) searchText 词袋：只认**连续 bigram 链**。
-  // 不能把词袋里分散的 bigram 拼起来算命中：`连接池` 与 `泄漏` 会拼出一个假的
-  // `连接泄漏`。链长 ≥2 且覆盖 facet 的 bigramRatio 才算短语实质出现。
-  const bigrams = cjkBigrams(text)
-  if (bigrams.length > 0) {
-    let run = 0
-    let best = 0
-    for (const bigram of bigrams) {
-      run = searchable.tokens.has(bigram) ? run + 1 : 0
-      if (run > best) best = run
-    }
-    if (best === bigrams.length) return { facet, score: 1, via: 'tokens' }
-    if (best >= 2 && best / bigrams.length >= config.bigramRatio) {
-      return { facet, score: best / bigrams.length, via: 'tokens' }
-    }
+  // 词袋没有位置，只能证明一个完整双字词，不能证明多个双字的先后、相邻或重复。
+  if (!isCjkText(text)) return undefined
+  if (text.length === 2 && searchable.tokens.has(text)) return { facet, score: 1, via: 'tokens' }
+  if (text.length < 4) return undefined
+
+  // 连续 n 字恰好覆盖 n - 1 个双字位置。不同双字必须来自同一个连续片段。
+  const need = Math.max(config.minSharedChars, Math.ceil(text.length / 2))
+  const minRun = Math.max(3, 1 + Math.ceil(config.bigramRatio * (text.length - 1)))
+  const sharedText = longestSharedRun(text, searchable.raw, Math.min(minRun, need))
+  if (sharedText.length >= minRun && !/^(.)\1+$/u.test(sharedText)) {
+    return { facet, score: (sharedText.length - 1) / (text.length - 1), via: 'text', sharedText }
   }
-  // 3) 长短语的连续子串兜底：共享 ≥4 个连续字（或短语长度的一半）也算命中。
-  if (isCjkText(text) && text.length >= 4) {
-    const need = Math.max(config.minSharedChars, Math.ceil(text.length / 2))
-    const shared = longestSharedRun(text, searchable.raw, need)
-    if (shared >= need) return { facet, score: shared / text.length, via: 'text' }
-  }
+  if (sharedText.length >= need) return { facet, score: sharedText.length / text.length, via: 'text', sharedText }
   return undefined
 }
 
-function httpCodeHit(text: string, code: string): boolean {
-  return new RegExp(`(?:\\bHTTP|\\bstatus|响应码|状态码|\\bcode)[^\\n]{0,12}\\b${code}\\b`, 'iu').test(text)
+/** 对归一化原文定位锚点。HTTP 语境是证据的一部分，摘录和严格门共用同一规则。 */
+export function anchorPattern(kind: FacetKind, text: string): RegExp {
+  if (kind === 'error-code' && /^\d{3}$/u.test(text)) {
+    return new RegExp(`(?:\\bHTTP|\\bstatus|响应码|状态码|\\bcode)[^\\n]{0,12}\\b${text}\\b`, 'giu')
+  }
+  const start = /^\w/u.test(text) ? '(?<![a-z0-9_])' : ''
+  const end = /\w$/u.test(text) ? '(?![a-z0-9_]|[.+-][a-z0-9_])' : ''
+  return new RegExp(`${start}${escapeRegExp(text)}${end}`, 'gu')
 }
 
 /** 版本、ID、引号引用必须整段命中，不能从全文词袋中拼装。CJK 与 ASCII 的交界是词界。 */
@@ -546,13 +540,8 @@ function matchAnchor(facet: RecallFacet, searchable: Searchable): FacetMatch | u
   const text = slash(normalizeText(facet.text))
   if (text.length < 2) return undefined
   const { raw, projection } = searchable
-  if (facet.kind === 'error-code' && /^\d{3}$/u.test(text)) {
-    return httpCodeHit(raw, text) ? { facet, score: 1, via: 'text' } : undefined
-  }
-  if (raw.includes(text)) {
-    const start = /^\w/u.test(text) ? '(?:^|[^a-z0-9_])' : ''
-    const end = /\w$/u.test(text) ? '(?![a-z0-9_]|[.+-][a-z0-9_])' : ''
-    return new RegExp(`${start}${escapeRegExp(text)}${end}`, 'u').test(raw)
+  if (raw.includes(text) || (facet.kind === 'error-code' && /^\d{3}$/u.test(text))) {
+    return anchorPattern(facet.kind, text).test(raw)
       ? { facet, score: 1, via: 'text' } : undefined
   }
   // 摘要以外仍支持单 token 错误码和按原序连续出现的路径；多段 ID/版本拆开会失去语义。
@@ -602,6 +591,24 @@ export function assessAspects(
   return best
 }
 
+/** 仅比较组内切面，不枚举原文位置。完整命中（1 分）优先，其次看覆盖率，同分按切面顺序。
+ * 不同的完整词可共享前缀；部分命中的连续片段与已计票文本相同或相互包含时不再计票。 */
+function independentMatches(hits: readonly (FacetMatch | undefined)[]): Set<FacetMatch> {
+  const ranked = hits.filter(hit => hit !== undefined).sort((a, b) => b.score - a.score)
+  const kept = new Set<FacetMatch>()
+  const used: string[] = []
+  for (const hit of ranked) {
+    const text = hit.sharedText ?? slash(normalizeText(hit.facet.text))
+    const reused = hit.sharedText === undefined
+      ? used.includes(text)
+      : used.some(other => other.includes(text) || text.includes(other))
+    if (reused) continue
+    used.push(text)
+    kept.add(hit)
+  }
+  return kept
+}
+
 function assessGroup(
   facets: readonly RecallFacet[], candidate: CandidateSearchText, searchable: Searchable,
   config: StrictRecallConfig, required: number,
@@ -616,9 +623,12 @@ function assessGroup(
   if (derived && !facets.some(namesCandidate)) {
     return { passed: false, required, matched: [], missing: facets, anchors: 0, contents: 0, reason: 'derived-structure' }
   }
-  for (const facet of facets) {
-    const found = namesCandidate(facet) ? { facet, score: 1, via: 'text' as const } : matchFacet(facet, searchable, config)
-    if (found === undefined) missing.push(facet)
+  const hits = facets.map((facet): FacetMatch | undefined => namesCandidate(facet)
+    ? { facet, score: 1, via: 'text' } : matchFacet(facet, searchable, config))
+  const kept = independentMatches(hits)
+  for (const [index, facet] of facets.entries()) {
+    const found = hits[index]
+    if (found === undefined || !kept.has(found)) missing.push(facet)
     else matched.push(found)
   }
   const anchors = matched.filter(item => item.facet.anchor).length

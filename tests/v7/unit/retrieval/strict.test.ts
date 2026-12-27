@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { searchText } from '../../../../packages/v7/src/domain/text.js'
 import type { StrictRecallConfig } from '../../../../packages/v7/src/retrieval/config.js'
 import { DEFAULT_RETRIEVAL_CONFIG } from '../../../../packages/v7/src/retrieval/config.js'
+import { locateEvidence } from '../../../../packages/v7/src/retrieval/local-evidence.js'
 import {
   assessAspects,
   extractRecallFacets,
@@ -8,6 +10,7 @@ import {
   projectNameAliases,
   requiredFacetHits,
 } from '../../../../packages/v7/src/retrieval/strict.js'
+import { summary } from './fake.js'
 
 const CONFIG: StrictRecallConfig = DEFAULT_RETRIEVAL_CONFIG.strictRecall
 const PROJECT = 'D:/Program/xxx'
@@ -199,6 +202,99 @@ describe('严格召回候选匹配', () => {
     expect(assessment.passed).toBe(false)
     expect(assessment.reason).toBe('no-anchor')
     expect(assessment.contents).toBe(2)
+  })
+
+  it.each([
+    ['连接池', { snippet: '接池……连接' }],
+    ['连接池', { title: '连接', snippet: '接池' }],
+    ['重试重试', { snippet: '重试……试重' }],
+    ['哈哈哈告警', { snippet: '哈哈哈' }],
+    ['哈哈哈告警', { snippet: '哈哈哈——哈告' }],
+    ['连接池', { snippet: '其他', searchText: searchText('连接……接池') }],
+    ['连接池泄漏', { snippet: '连接……接池' }],
+  ] as const)('散落或重复的双字不能把 %s 算作第三个内容切面：%j', (phrase, candidate) => {
+    const { facets } = extract(`${phrase} 灰度 回滚`)
+    const row = { ...candidate, snippet: `${candidate.snippet} 灰度 回滚` }
+    const result = assessAspects(facets, row, CONFIG, requiredFacetHits(facets.length, CONFIG))
+
+    expect(result).toMatchObject({ passed: false, contents: 2, missing: [{ text: phrase }] })
+  })
+
+  it('多个部分切面只有同一段原文时，等分按查询顺序只计一次，完整出现则各自命中', () => {
+    const query = '连接池扩容 连接池超时 连接池泄漏'
+    const { facets } = extract(query)
+    const assess = (snippet: string) => assessAspects(facets, { snippet }, CONFIG, requiredFacetHits(facets.length, CONFIG))
+
+    expect(assess('连接池')).toMatchObject({
+      passed: false, contents: 1, matched: [{ facet: { text: '连接池扩容' }, sharedText: '连接池' }],
+      missing: [{ text: '连接池超时' }, { text: '连接池泄漏' }],
+    })
+    expect(assess(query)).toMatchObject({ passed: true, contents: 3, missing: [] })
+  })
+
+  it.each([
+    ['“连接池” 连接池超时 灰度', '连接池', 1],
+    ['“连接池扩容” 连接池超时 灰度', '连接池扩容', 1],
+    ['连接池超时 连接池扩容 灰度', '连接池扩容', 0],
+  ] as const)('部分切面不能重复利用完整命中内的证据：%s', (query, snippet, anchors) => {
+    const { facets } = extract(query)
+    const result = assessAspects(facets, { snippet }, CONFIG, requiredFacetHits(facets.length, CONFIG))
+
+    expect(result).toMatchObject({
+      passed: false, anchors, matched: [{ facet: { text: snippet }, score: 1 }],
+      missing: [{ text: '连接池超时' }, { text: '灰度' }],
+    })
+  })
+
+  it('同一片段优先保留覆盖较强的切面，其余独立证据按查询顺序返回', () => {
+    const { facets } = extract('连接池扩容 回滚 连接池化 灰度')
+    const result = assessAspects(facets, { snippet: '连接池 灰度 回滚' }, CONFIG, requiredFacetHits(facets.length, CONFIG))
+
+    expect(result).toMatchObject({ passed: true, contents: 3, missing: [{ text: '连接池扩容' }] })
+    expect(result.matched.map(item => item.facet.text)).toEqual(['回滚', '连接池化', '灰度'])
+  })
+
+  it('另一意图独立使用同一片段，仍可凭三个不同的部分命中通过', () => {
+    const group = (query: string) => {
+      const { facets } = extract(query)
+      return { facets, required: requiredFacetHits(facets.length, CONFIG) }
+    }
+    const primary = group('连接池扩容 连接池超时 连接池泄漏')
+    const other = group('连接池校验 缓存层超时 代理层限流')
+    const result = assessAspects(primary.facets, { snippet: '连接池 缓存层 代理层' }, CONFIG, primary.required, [other])
+
+    expect(result).toMatchObject({ passed: true, contents: 3, missing: [] })
+    expect(result.matched.map(item => item.sharedText)).toEqual(['连接池', '缓存层', '代理层'])
+  })
+
+  it('单个窗口内同样要求连续原文，不能用全文词袋补齐', () => {
+    const extraction = extract('连接池 灰度 回滚')
+    const strict = { ...extraction, enabled: true, settings: CONFIG, required: requiredFacetHits(extraction.facets.length, CONFIG) }
+    const row = summary({ id: 'pool', title: '灰度', snippet: '连接池', searchText: searchText('连接池') })
+    const assess = (text: string) => locateEvidence({ ...row, evidenceWindows: [{ offset: 80, text }] }, strict, []).assessment
+
+    expect(assess('接池……连接 回滚')).toMatchObject({ passed: false, contents: 2 })
+    expect(assess('连接池 回滚')).toMatchObject({ passed: true, contents: 3 })
+  })
+
+  it('连续双字按位置计算覆盖，未达比例时仍需满足长短语连续字数门槛', () => {
+    const { facets } = extract('连接池泄漏')
+    const assess = (title: string, bigramRatio: number, minSharedChars = 4) =>
+      assessAspects(facets, { title, snippet: '' }, { ...CONFIG, bigramRatio, minSharedChars }, 1).matched
+
+    expect(assess('连接池', 0.5)).toMatchObject([{ via: 'text', score: 0.5 }])
+    expect(assess('连接池', 0.6)).toEqual([])
+    expect(assess('连接池泄', 1)).toMatchObject([{ via: 'text', score: 0.8 }])
+    expect(assess('连接池泄', 1, 5)).toEqual([])
+  })
+
+  it('词袋仍可证明单个完整双字词、拉丁词和错误码', () => {
+    const { facets } = extract('灰度 timeout ECONNRESET')
+    const row = { snippet: '', searchText: searchText('灰度 timeout ECONNRESET') }
+    const result = assessAspects(facets, row, CONFIG, requiredFacetHits(facets.length, CONFIG))
+
+    expect(result.matched.map(item => item.via)).toEqual(['tokens', 'tokens', 'tokens'])
+    expect(result.passed).toBe(true)
   })
 
   it('给定长中文短语只有部分字连续当判定则按连续公共子串命中', () => {

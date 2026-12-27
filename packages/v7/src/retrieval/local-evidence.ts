@@ -1,7 +1,7 @@
 import { normalizeText, tokenize } from '../domain/text.js'
 import type { EntitySummary, EvidenceWindow } from '../ports/search.js'
 import type { PlanStrict } from './compiler.js'
-import { assessAspects, type AspectAssessment } from './strict.js'
+import { anchorPattern, assessAspects, slash, type AspectAssessment, type FacetKind } from './strict.js'
 
 /** 对含有强制单词锚点的所有意图做同一层候选保留。不能用路径的一部分冒充完整锚点。 */
 export function anchorTerms(strict: PlanStrict, terms: readonly string[]): { anchorTerms?: string[] } {
@@ -24,10 +24,13 @@ interface Located {
   readonly summary: EntitySummary
   readonly assessment?: AspectAssessment
   readonly offset?: number
+  readonly window?: EvidenceWindow
 }
 
 /** 最小覆盖窗：保留原件的连续引文，不从相距很远的段落拼接一句话。 */
-function excerpt(window: EvidenceWindow, needles: readonly string[], anchors: ReadonlySet<string>): { offset: number; snippet: string; gain: number } {
+function excerpt(
+  window: EvidenceWindow, needles: readonly string[], anchors: ReadonlyMap<string, FacetKind>,
+): { offset: number; snippet: string; gain: number } {
   const chars = Array.from(window.text)
   const tokens = [...new Set(needles.map(normalizeText).filter(term => term.length > 1))].slice(0, 48)
   // 兼容字符可能展开成多个 UTF-16 单元，保留从匹配位置到原文码点的映射。
@@ -37,10 +40,22 @@ function excerpt(window: EvidenceWindow, needles: readonly string[], anchors: Re
     for (let k = 0; k < word.length; k++) positions.push(index)
     return word
   }).join('')
+  const raw = anchors.size ? slash(text) : text
   const occurrences: { start: number; end: number; term: string }[] = []
+  const perTerm = 8
   for (const term of tokens) {
     let count = 0
-    for (let i = text.indexOf(term); i >= 0 && count++ < 8; i = text.indexOf(term, i + term.length)) {
+    const kind = anchors.get(term)
+    if (kind) {
+      // 只给严格门认可的位置分配出现名额，路径分隔符归一不改变 UTF-16 位置。
+      for (const hit of raw.matchAll(anchorPattern(kind, slash(term)))) {
+        const i = hit.index
+        occurrences.push({ start: positions[i]!, end: positions[i + hit[0].length - 1]! + 1, term })
+        if (++count >= perTerm) break
+      }
+      continue
+    }
+    for (let i = text.indexOf(term); i >= 0 && count++ < perTerm; i = text.indexOf(term, i + term.length)) {
       occurrences.push({ start: positions[i]!, end: positions[i + term.length - 1]! + 1, term })
     }
   }
@@ -92,13 +107,14 @@ export function locateEvidence(summary: EntitySummary, strict: PlanStrict | unde
       }
       continue
     }
-    const needles = assessment ? assessment.matched.map(item => item.facet.text) : terms
-    const anchors = new Set(assessment?.matched.filter(item => item.facet.anchor).map(item => normalizeText(item.facet.text)))
+    const needles = assessment ? assessment.matched.map(item => item.sharedText ?? item.facet.text) : terms
+    const anchors = new Map(assessment?.matched.filter(item => item.facet.anchor)
+      .map(({ facet }) => [normalizeText(facet.text), facet.kind] as const))
     const focus = excerpt(window, needles, anchors)
     const score = (assessment?.matched.length ?? 0) * 4 + focus.gain
     if (score <= utility) continue
     utility = score
-    best = { summary: { ...metadata, snippet: focus.snippet }, offset: focus.offset, ...(assessment ? { assessment } : {}) }
+    best = { summary: { ...metadata, snippet: focus.snippet }, offset: focus.offset, window, ...(assessment ? { assessment } : {}) }
   }
   return best ?? { summary }
 }
