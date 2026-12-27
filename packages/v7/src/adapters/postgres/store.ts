@@ -907,6 +907,7 @@ export class PostgresStore implements Store {
         history_count: number
         previous_status: EntitySummary['previousStatus'] | null
         child_count: number | null
+        revision: string | number
         windows: EntitySummary['evidenceWindows'] | null
         superseded_by: string | null
         superseded_at: Date | string | null
@@ -918,7 +919,7 @@ export class PostgresStore implements Store {
         `select v.entity_id, v.kind, v.title, v.category, v.status, v.scope, v.project_key,
                 v.snippet, v.search_text, v.archived_at, v.is_current, v.lifecycle, v.updated_at, v.event_time,
                 case when v.kind = 'memory' then jsonb_build_object('taskId', v.attrs->'taskId', 'goalId', v.attrs->'goalId') else v.attrs end as attrs,
-                ${windows} as windows, e.origin, successor.entity_id as superseded_by,
+                ${windows} as windows, e.revision, e.origin, successor.entity_id as superseded_by,
                 e.superseded_at, e.retracted_at, e.valid_from, e.valid_to,
                 case when v.kind = 'chain' then (
                   select count(*)::int from omb.recall_arc a
@@ -951,7 +952,7 @@ export class PostgresStore implements Store {
           scope: row.scope === 'global' ? { kind: 'global' as const } : { kind: 'project' as const, projectKey: row.project_key },
           ...(row.origin.length === 0 ? {} : { origin: row.origin }),
           snippet: row.snippet,
-          ...(row.windows ? { evidenceWindows: row.windows } : {}),
+          ...(row.windows ? { evidenceWindows: row.windows, revision: Number(row.revision) } : {}),
           ...(row.previous_status ? { previousStatus: row.previous_status } : {}),
           ...(row.child_count === null ? {} : { childCount: Number(row.child_count) }),
           // 严格召回需要完整 search_text 做切面覆盖；snippet 只覆盖前 240 字。
@@ -2171,5 +2172,4 @@ export class PostgresStore implements Store {
     return result.rowCount ?? 0
   }
 }
-
 

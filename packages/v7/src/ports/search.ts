@@ -68,6 +68,9 @@ export interface ChannelHit {
   readonly meta?: Record<string, JsonValue>
 }
 
+/** 迁移 029 的 span 上限，派生与展示均以 Unicode 码点计。 */
+export const MAX_EVIDENCE_CODEPOINTS = 320
+
 export interface EvidenceWindow {
   /** 原件 body 的 Unicode 码点偏移，不是字节或模型 token 位置。 */
   readonly offset: number
@@ -75,6 +78,8 @@ export interface EvidenceWindow {
 }
 
 export interface EntitySummary {
+  /** 与证据窗口同一快照的实体修订号。缺失时仅展示摘录。 */
+  readonly revision?: number
   readonly evidenceWindows?: readonly EvidenceWindow[]
   readonly previousStatus?: StateStatus
   readonly childCount?: number

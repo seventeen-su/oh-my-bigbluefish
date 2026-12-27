@@ -131,7 +131,7 @@ Web 宿主的 OMB 插件详情页提供**数据库结构**、**记忆快照**和
 插件在会话中自动注入常驻记忆和事件记忆，并根据任务需要调用工具：
 
 - `omb_remember`：保存记忆、状态或思维链。
-- `omb_recall`：默认给短引文和 ID；需要依据、正文偏移或关联详情时加 `explain=true`。
+- `omb_recall`：默认给短引文和 ID。加 `explain=true` 查看依据、正文偏移和关联详情。若需核对长文上下文，保留原查询、筛选和条数，将解释中 `passage=` 后的定位串作为 `passage` 再查。只返回该段原文（最多 320 个 Unicode 码点），不是整篇正文；修订或可见性变化时请重新查询。
 - `omb_update`：带 `expectedRevision` 修改记忆、推进状态，或用 `appendGroup` 追加链成员。`group` 仍是整体替换。
 - `omb_link`：建立实体之间的链接。
 - `omb_history`：查看状态历史；`limit=0` 只查当前修订及结构，适用于三种实体。

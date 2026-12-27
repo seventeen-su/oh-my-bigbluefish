@@ -1,4 +1,5 @@
 import { tokenize } from '../../domain/text.js'
+import { MAX_EVIDENCE_CODEPOINTS } from '../../ports/search.js'
 import type { PostgresDb } from './db.js'
 
 interface Fragment { start_at: number; span: number; terms: string }
@@ -9,7 +10,7 @@ export function splitEvidence(body: string): Fragment[] {
   if (chars.length <= 180) return []
   const rows: Fragment[] = []
   for (let start = 0; start < chars.length;) {
-    let end = Math.min(start + 320, chars.length)
+    let end = Math.min(start + MAX_EVIDENCE_CODEPOINTS, chars.length)
     if (end < chars.length) {
       let sentence = 0
       for (let i = end - 1; i >= start + 191; i--) {

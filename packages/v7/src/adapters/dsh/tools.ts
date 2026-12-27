@@ -76,6 +76,7 @@ const recallSchema = z.object({
   timeFrom: z.string().max(MAX_TIME_CHARS).optional(),
   timeTo: z.string().max(MAX_TIME_CHARS).optional(),
   explain: z.boolean().optional().describe('显示通道、分数和依据'),
+  passage: z.string().min(1).max(80).optional().describe('沿用原查询和筛选，传 explain 返回的定位串，仅读该原窗'),
 })
 
 const updateSchema = z.strictObject({

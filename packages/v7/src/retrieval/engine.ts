@@ -3,7 +3,7 @@ import { newId } from '../domain/ids.js'
 import type { Clock } from '../ports/clock.js'
 import type { Embedder } from '../ports/embedding.js'
 import type { GraphScope, Store } from '../ports/store.js'
-import type { EntityPriorFeatures, EntitySummary } from '../ports/search.js'
+import type { EntityPriorFeatures, EntitySummary, EvidenceWindow } from '../ports/search.js'
 import type { RecallChannelErrorInput, RecallEventInput } from '../ports/observability.js'
 import { runStageOnePlan, type StageOneOutcome } from './channels.js'
 import {
@@ -68,11 +68,16 @@ export interface RecallPlanAudit {
   readonly injected?: boolean
 }
 
+type Passage = EvidenceWindow & { readonly revision: number }
+
 /** 实时 T2 工具投递：格式/安全不写进可重放的检索计划。候选已过门控，按分数惰性构造。 */
 export interface ManualRecallDelivery {
   readonly includeSiblingTitles: boolean
+  readonly includePassages?: boolean
   select(window: {
     readonly candidates: Iterable<RecallHit>
+    /** 仅供实时选择器核对，原窗不进入 RecallHit、重放计划和审计。 */
+    readonly passages?: ReadonlyMap<string, Passage>
     readonly candidateCount: number
     readonly chains: ReadonlyMap<string, ChainInfo>
     readonly limit: number
@@ -494,6 +499,7 @@ export class RecallEngine {
 
     const summaryMap = new Map<string, EntitySummary>()
     const offsets = new Map<string, number>()
+    const passages = input.delivery?.includePassages ? new Map<string, Passage>() : undefined
     const evidenceTerms = plan.terms.map(item => item.term)
     let summariesFailed = false
     const summaryIds = gate.passed.map(candidate => candidate.entityId)
@@ -600,6 +606,11 @@ export class RecallEngine {
       if (deadline.remainingMs() <= 0) return deadlineEmpty('严格切面判定')
       const located = locateEvidence(summary, strict, evidenceTerms)
       if (located.offset !== undefined) offsets.set(summary.id, located.offset)
+      if (passages && located.window && strongIds?.has(summary.id) && summary.kind === 'memory'
+        && summary.lifecycle === 'active' && summary.isCurrent && !summary.archived
+        && summary.revision !== undefined && Number.isSafeInteger(summary.revision) && summary.revision > 0) {
+        passages.set(summary.id, { ...located.window, revision: summary.revision })
+      }
       const assessment = located.assessment
       if (assessment) {
         if (!assessment.passed) {
@@ -826,6 +837,7 @@ export class RecallEngine {
     }
     const hits = delivery === undefined ? selected.map(toHit) : delivery.select({
       candidates: (function* () { for (const item of selected) yield toHit(item) })(),
+      ...(passages === undefined ? {} : { passages }),
       candidateCount: selected.length,
       chains: displayChains,
       limit: plan.limit,

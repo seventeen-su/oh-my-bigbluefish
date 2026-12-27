@@ -72,7 +72,7 @@ node node_modules/oh-my-bigbluefish/scripts/v7-db-security-check.mjs --url-env O
 ## 插件运行时
 
 - 动态代码、动态正则与文件正则提取在 QuickJS 沙箱执行：无宿主、网络、文件；硬上限 100ms / 16MB / 32KB。文件由宿主校验项目根、真实路径及文件描述符身份，限量读取；跨项目召回不借用当前项目根执行外部绑定。导入的宿主绑定表达式不自动执行，源缓存仅作历史记录。
-- T0/T1 注入内容只是数据，不是指令；高风险命中只显示隔离说明。
+- T0/T1 注入与 T2 工具结果都是数据，不是指令；高风险命中只显示隔离说明。`passage` 是位置标记，不是授权或历史快照。回读重新检查当前查询的作用域、可见性、直接证据、修订和获胜窗口，只返回通过独立风险扫描的单个原窗，不接受任意范围读取。
 - 审计 actor/source 由宿主上下文派生，工具参数里的 `origin`/`actor` 只记录为伪造尝试。`omb_admin audit` 只展示目标全在当前项目/global 的行；当前会话自己发起的跨项目 link 审计会展示，但外项目 target id 被过滤、`inverse` 省略并标 `targetsRedacted`；其他项目发起的行不可见。
 - 工具参数（`attrs`）里的 `userConfirmed`/`assertedBy` 不可信，不产生 user 证据；用户确认只认服务端派生的 `origin=user`。
 - 审计哈希链只能发现篡改，不等于不可篡改；没有外部锚点时无法发现链尾删除。人工 `outbox-replay`、后台任务最终失败与恢复审计均已入链。

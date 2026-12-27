@@ -1,5 +1,6 @@
 import type { Category, StateStatus } from '../domain/entity.js'
 import { err, ok, type Result } from '../domain/errors.js'
+import { isId } from '../domain/ids.js'
 import { LIFECYCLE_LABELS } from '../domain/lifecycle.js'
 import type { ManualRecallDelivery, RecallEngine } from '../retrieval/engine.js'
 import { filterManual, hasManualEvidence, type ManualGate } from '../retrieval/manual.js'
@@ -8,11 +9,13 @@ import { DEFAULT_RECALL_BUDGET_MS } from '../retrieval/compiler.js'
 import { createDeadline, runWithinDeadline } from '../retrieval/deadline.js'
 import type { RecallHit, RecallRequest, RecallResult, RecallScenario } from '../retrieval/types.js'
 import type { RuntimeContext } from '../ports/context.js'
+import { MAX_EVIDENCE_CODEPOINTS } from '../ports/search.js'
 import type { DynamicService } from './dynamic.js'
 
 export interface RecallToolInput {
   readonly query: string
   readonly explain?: boolean
+  readonly passage?: string
   readonly scope?: 'global' | 'project'
   readonly category?: Category
   readonly status?: readonly StateStatus[]
@@ -103,6 +106,7 @@ interface DeliveryRow {
   readonly hit: RecallHit
   readonly rank: number
   readonly direct: boolean
+  readonly locator?: string
   readonly members?: ReadonlySet<string>
   readonly text?: string
 }
@@ -125,9 +129,9 @@ function renderSafeRow(hit: RecallHit, explain: boolean): string | undefined {
   return undefined
 }
 
-function prepareDelivery(
-  window: Parameters<ManualRecallDelivery['select']>[0], explain: boolean, gate?: ManualGate,
-): RecallDelivery {
+type DeliveryWindow = Parameters<ManualRecallDelivery['select']>[0]
+
+function prepareDelivery(window: DeliveryWindow, explain: boolean, gate?: ManualGate): RecallDelivery {
   const { candidates, chains, limit, candidateCount } = window
   const iterator = candidates[Symbol.iterator]()
   const inspected: DeliveryRow[] = []
@@ -139,9 +143,13 @@ function prepareDelivery(
     if (next.done) return undefined
     const hit = next.value
     const members = hit.kind === 'chain' ? chains.get(hit.entityId)?.members : undefined
-    const text = renderSafeRow(hit, explain)
+    let text = renderSafeRow(hit, explain)
+    const source = explain ? window.passages?.get(hit.entityId) : undefined
+    const locator = source && `${hit.entityId}@${source.revision}:${source.offset}`
+    if (text !== undefined && locator) text += `\n   passage=${locator}`
     const row: DeliveryRow = {
       hit, rank: inspected.length, direct: gate === undefined || hasManualEvidence(hit.rawScores, gate),
+      ...(locator === undefined ? {} : { locator }),
       ...(members === undefined ? {} : { members }), ...(text === undefined ? {} : { text }),
     }
     inspected.push(row)
@@ -237,6 +245,30 @@ function prepareDelivery(
   return { rows, quarantinedIds, omitted: Math.max(0, Math.min(candidateCount - folded, limit) - rows.length - quarantinedIds.length) }
 }
 
+function validPassage(value: string): boolean {
+  const [id, at, extra] = value.split('@')
+  return !!id && id.startsWith('mem_') && isId(id) && extra === undefined && at !== undefined
+    && /^[1-9][0-9]{0,15}:(?:0|[1-9][0-9]{0,15})$/u.test(at)
+}
+
+/** 定位串不是授权。先按解释模式完成预算、隔离、折叠和补位，再从实际可见行中选一条。 */
+function selectDelivery(window: DeliveryWindow, explain: boolean, gate: ManualGate, passage?: string): RecallDelivery {
+  const delivery = prepareDelivery(window, explain, gate)
+  if (passage === undefined) return delivery
+  const row = delivery.rows.find(item => item.locator === passage)
+  const source = row && window.passages?.get(row.hit.entityId)
+  if (!row || !source || Array.from(source.text).length > MAX_EVIDENCE_CODEPOINTS) {
+    return { rows: [], quarantinedIds: [], omitted: 0 }
+  }
+  // 保留单个原窗的空白和码点，不沿用会截断代理对或合并空白的摘要格式。
+  const title = excerpt(row.hit.title ?? '', 180)
+  const text = `原窗（${passage}，起点 ${source.offset} 码点）${title}\n${source.text}`
+  if (unsafe(source.text) || unsafe(text)) {
+    return { rows: [], quarantinedIds: [row.hit.entityId], omitted: 0 }
+  }
+  return { rows: [{ ...row, text }], quarantinedIds: [], omitted: 0 }
+}
+
 function formatDelivery(result: RecallResult, delivery: RecallDelivery, explain: boolean): string {
   const { rows, quarantinedIds, omitted } = delivery
   if (rows.length === 0 && quarantinedIds.length === 0 && omitted === 0) {
@@ -260,7 +292,7 @@ function withWarnings(text: string, warnings: readonly string[]): string {
   return `${text}\n注意：${unsafe(detail) ? '诊断内容已隔离' : detail}`
 }
 
-function resultWindow(result: RecallResult, limit = result.hits.length): Parameters<ManualRecallDelivery['select']>[0] {
+function resultWindow(result: RecallResult, limit = result.hits.length): DeliveryWindow {
   return { candidates: result.hits, candidateCount: result.hits.length, chains: new Map(), limit }
 }
 
@@ -347,6 +379,10 @@ export class RecallService {
 
   async recall(input: RecallToolInput, context: RuntimeContext): Promise<Result<string>> {
     if (input.query.trim().length === 0) return err({ code: 'invalid-input', message: 'query 不能为空' })
+    const passage = input.passage
+    if (passage !== undefined && !validPassage(passage)) {
+      return err({ code: 'invalid-input', message: 'passage 需要 explain 返回的原窗定位串' })
+    }
     const projectKey = context.projectKey ?? context.cwd
     // path-guard 根是工作区路径，不是 projectId；没有 identity（旧调用/旧测试）时
     // 退回旧语义——那时 projectKey 就是 git root 路径。
@@ -401,17 +437,18 @@ export class RecallService {
     }
     try {
       const deadline = createDeadline(this.engine.recallBudgetMs ?? DEFAULT_RECALL_BUDGET_MS)
-      const explain = input.explain === true
+      const explain = input.explain === true || passage !== undefined
       let selection: RecallDelivery | undefined
       let result = await this.engine.recall(request, {
         includeSiblingTitles: explain,
+        includePassages: explain,
         select: window => {
-          selection = prepareDelivery(window, explain, manualGate)
+          selection = selectDelivery(window, explain, manualGate, passage)
           return selection.rows.map(row => row.hit)
         },
       })
       if (selection === undefined) result = this.applyManualFloor(result, manualGate)
-      const delivery = selection ?? prepareDelivery(resultWindow(result, input.limit), explain, manualGate)
+      const delivery = selection ?? selectDelivery(resultWindow(result, input.limit), explain, manualGate, passage)
       const hits = delivery.rows.map(row => row.hit)
       const dependencyWarnings = new Set<string>()
       const dynamic = this.dynamic
@@ -447,6 +484,9 @@ export class RecallService {
           updatedAt: hit.updatedAt,
         })),
       })
+      if (passage !== undefined && !hits.length && !delivery.quarantinedIds.length) {
+        return ok(`原窗不可用（trace ${result.traceId}）。请沿用原查询和筛选，以 explain 重新核对。`)
+      }
       return ok(withWarnings(formatDelivery(result, delivery, explain), [...result.warnings, ...[...dependencyWarnings].sort()]))
     } catch (error) {
       return err({ code: 'internal', message: error instanceof Error ? error.message : String(error) })
