@@ -2,7 +2,7 @@ import { toOmbError } from '../domain/errors.js'
 import { newId } from '../domain/ids.js'
 import type { Clock } from '../ports/clock.js'
 import type { Embedder } from '../ports/embedding.js'
-import type { Store } from '../ports/store.js'
+import type { GraphScope, Store } from '../ports/store.js'
 import type { EntityPriorFeatures, EntitySummary } from '../ports/search.js'
 import type { RecallChannelErrorInput, RecallEventInput } from '../ports/observability.js'
 import { runStageOnePlan, type StageOneOutcome } from './channels.js'
@@ -176,7 +176,15 @@ function compareScored(left: ScoredCandidate, right: ScoredCandidate): number {
   return left.candidate.entityId < right.candidate.entityId ? -1 : left.candidate.entityId > right.candidate.entityId ? 1 : 0
 }
 
-/** 仅补缺失摘要；每组扫一次，不按候选重复展开相同成员。 */
+function visibleSibling(summary: EntitySummary, legacyScope?: GraphScope): boolean {
+  if (!summary.isCurrent || summary.archived || summary.lifecycle !== 'active') return false
+  // 旧适配器可能忽略作用域；新适配器由数据库同时校验稳定项目键和旧键。
+  if (legacyScope?.scope === 'global') return summary.scope.kind === 'global'
+  if (legacyScope?.scope !== 'project') return true
+  return summary.scope.kind === 'project' && !!legacyScope.projectKey && summary.scope.projectKey === legacyScope.projectKey
+}
+
+/** 仅补缺失标题；每组扫一次，不按候选重复展开相同成员。 */
 function missingSiblingIdsOf(
   hitIds: ReadonlySet<string>, chains: ReadonlyMap<string, ChainInfo>, summaries: ReadonlyMap<string, EntitySummary>,
 ): string[] {
@@ -722,6 +730,7 @@ export class RecallEngine {
     const titles = new Map<string, string>()
     if (delivery?.includeSiblingTitles !== false) {
       for (const summary of summaryMap.values()) {
+        if (!visibleSibling(summary, this.store.siblingTitles === undefined ? filters : undefined)) continue
         if (strict !== undefined && !aspectEvidence.has(summary.id)) continue
         if (summary.title !== undefined) titles.set(summary.id, summary.title)
       }
@@ -737,15 +746,16 @@ export class RecallEngine {
           const step = await runWithinDeadline(
             deadline,
             '思维链同组标题读取',
-            timeoutMs => this.store.summaries(missingSiblingIds, timeoutMs, plan.filters),
+            async timeoutMs => {
+              if (this.store.siblingTitles !== undefined) return this.store.siblingTitles(missingSiblingIds, timeoutMs, filters)
+              const rows = await this.store.summaries(missingSiblingIds, timeoutMs, filters)
+              return rows.filter(row => visibleSibling(row, filters))
+            },
           )
           if (step.status === 'deadline') {
             warnings.push(`${step.message}（同组标题为空，不影响命中）`)
           } else {
-            for (const summary of step.value) {
-              summaryMap.set(summary.id, summary)
-              if (summary.title !== undefined) titles.set(summary.id, summary.title)
-            }
+            for (const { id, title } of step.value) if (title !== undefined) titles.set(id, title)
           }
         } catch (error) {
           warnings.push(`读取思维链同组标题失败：${toOmbError(error).message}`)

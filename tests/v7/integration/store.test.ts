@@ -39,12 +39,31 @@ describe('PostgresStore', () => {
       expect(await db.expand([seed], 2, options)).toEqual([])
       expect(await db.chainIdsFor([seed], undefined, options)).toEqual([])
       expect((await db.summaries([old, other, chain], undefined, options)).map(item => item.id)).toEqual([old])
+      expect(await db.siblingTitles([old, other, chain], 1000, options)).toEqual([{ id: old, title: '旧项目键' }])
+      expect(await db.siblingTitles([old, chain], 1000, { scope: 'global' })).toEqual([{ id: chain, title: '全局链' }])
+      expect(await db.siblingTitles([old, seed], 1000, { scope: 'project' })).toEqual([])
       expect((await db.expand([seed], 2)).map(item => item.entityId)).toEqual(expect.arrayContaining([other, old]))
       expect(await db.chainIdsFor([seed])).toContain(chain)
       expect((await db.expand([seed], 2, { mode: 'links' })).find(item => item.entityId === old))
         .toMatchObject({ hop: 2, fromId: other, relation: 'related_to' })
       expect((await db.expand([seed], 2, { mode: 'chain' })).find(item => item.entityId === other))
         .toMatchObject({ chainId: chain, relation: 'chain' })
+    } finally { await db.close() }
+  })
+
+  it('同组标题受服务端超时约束，解除阻塞后能读到标题且排除已归档项', async () => {
+    const db = store()
+    try {
+      const input: WriteEntityInput = { kind: 'memory', category: 'fact', scope: { kind: 'global' },
+        attrs: { title: '标题投影', body: '不应当返回的正文' } }
+      const { entity: { id } } = await db.write(normalized(input), derived(input))
+      await db.db.transaction(async client => {
+        await client.query('lock table omb.entity_view in access exclusive mode')
+        await expect(db.siblingTitles([id], 50, {})).rejects.toMatchObject({ code: '57014' })
+      })
+      expect(await db.siblingTitles([id], 1000, {})).toEqual([{ id, title: '标题投影' }])
+      await db.archive(id, 'test', 'test')
+      expect(await db.siblingTitles([id], 1000, {})).toEqual([])
     } finally { await db.close() }
   })
 

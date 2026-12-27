@@ -8,7 +8,7 @@ user-invocable: false
 
 - **有 id**：`omb_history(id, limit=0)` 读当前 `revision`、生命周期、状态或直接成员 `group`。要看状态快照省略 `limit`。成员不可完整核对时不要整体替换；追加用 `omb_update` 的 `appendGroup`。
 - **只有线索**：`omb_recall(query="部署回滚 ECONNRESET")`。用具体对象、路径或错误码，不只写项目名。“根据现有记忆”是触发语，实际主题才是相关性证据；并列意图分别核对。常识或当前消息已给足信息时不必查。
-- **查进度**：给 `status=["blocked","waiting"]`；已完成/丢弃的任务通常需 `includeArchived=true`。查普通记忆用 `category`。省略 scope 可跨项目读；`scope="project"` 限当前项目，`global` 只取全局。指定范围也约束链接和同组标题。
+- **查进度**：给 `status=["blocked","waiting"]`；已完成/丢弃的任务通常需 `includeArchived=true`。查普通记忆用 `category`。省略 scope 可跨项目读；`scope="project"` 限当前项目，`global` 只取全局。指定范围也约束链接和同组标题。同组预览只列当前有效、未归档的标题，不计为命中。
 - **查过去**：默认只查当前有效记录。`timeFrom`/`timeTo` 默认放开旧事实，也可显式 `includeSuperseded=true`。取代、证伪和历史快照不代表当前有效。需要状态历史可用 `includeHistory=true`。
 
 ## 看结果

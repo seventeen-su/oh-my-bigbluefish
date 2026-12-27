@@ -872,6 +872,19 @@ export class PostgresStore implements Store {
     return rows.rows.map(row => row.chain_id)
   }
 
+  async siblingTitles(ids: readonly string[], timeoutMs: number, options: GraphScope): Promise<{ id: string; title: string }[]> {
+    if (ids.length === 0) return []
+    const scope = this.graphScope(options, 2)
+    const result = await this.queryWithinOptional<{ id: string; title: string }>(
+      timeoutMs,
+      `select v.entity_id as id, v.title from omb.available_entity_view v
+       where v.entity_id = any($1::text[]) and v.is_current and v.lifecycle = 'active'
+         and v.archived_at is null and v.title is not null ${scope.sql}`,
+      [ids, ...scope.params],
+    )
+    return result.rows
+  }
+
   async summaries(ids: readonly string[], timeoutMs?: number, options: GraphScope = {}): Promise<EntitySummary[]> {
     const scope = this.graphScope(options, 2)
     if (ids.length === 0) return []

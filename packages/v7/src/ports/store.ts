@@ -282,6 +282,8 @@ export interface Store {
    * （PostgreSQL 事务级 statement_timeout）；忽略它的旧实现仍可用，但做不到真取消。
    */
   summaries(ids: readonly string[], timeoutMs?: number, scope?: GraphScope): Promise<EntitySummary[]>
+  /** 同组预览只投影作用域内当前有效、未归档的标题。旧适配器可回退到批量摘要。 */
+  siblingTitles?(ids: readonly string[], timeoutMs: number, scope: GraphScope): Promise<readonly { id: string; title: string }[]>
   /**
    * 精排富化：**一次批量查询**拿实体级先验字段（confidence/pinned/origin/采用率/标签）。
    * 返回顺序与入参无关，缺失的 id 不返回；调用方按缺失走中性策略。

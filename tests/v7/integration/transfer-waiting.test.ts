@@ -120,6 +120,7 @@ describe('迁移等待区（真实 PostgreSQL）', () => {
     await expect(importPortableSnapshot(db.db, snapshot, options)).resolves.toMatchObject({ counts: { links: 2, chainMembers: 2, queuedEntities: 3 } })
     await expect(db.get(pending.id, { includeArchived: true })).resolves.toBeUndefined()
     await expect(db.summaries([pending.id, chain.id, state.id])).resolves.toEqual([])
+    await expect(db.siblingTitles([pending.id, chain.id, state.id], 1000, {})).resolves.toEqual([])
     await expect(db.residentPreferences(10)).resolves.toEqual([])
     await expect(db.expand([visible.id], 2, { includeArchived: true })).resolves.toEqual([])
     await expect(new PostgresMaintenance(db.db).recent(20)).resolves.not.toEqual(expect.arrayContaining([expect.objectContaining({ id: pending.id })]))

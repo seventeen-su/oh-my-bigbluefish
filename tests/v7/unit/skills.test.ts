@@ -366,6 +366,7 @@ it('技能明确召回、动态缓存、后台投递和冲突保护的协议边�
   expect(recall).toContain('同一实体在同一通道只计一票')
   expect(recall).toContain('实际来源种子')
   expect(recall).toContain('同组不能替代链接来源')
+  expect(recall).toContain('同组预览只列当前有效、未归档的标题')
   expect(recall).toContain('实际主题才是相关性证据')
   expect(recall).toContain('并列意图分别核对')
   expect(recall).toContain('等待分配的条目不参与常规召回')
