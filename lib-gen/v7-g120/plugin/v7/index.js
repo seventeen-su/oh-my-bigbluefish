@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.11.0 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.11.1 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -51078,7 +51078,7 @@ async function queueLegacySelection(db, source, review, current) {
 }
 
 // packages/v7/src/version.ts
-var OMB_VERSION = "7.11.0";
+var OMB_VERSION = "7.11.1";
 
 // plugin/v7/transfer-events.ts
 var FRAMES = {
@@ -51663,16 +51663,28 @@ import { isAbsolute as isAbsolute2 } from "node:path";
 // plugin/v7/dsh-compat.ts
 function readDshWorkspaceInventory(ctx) {
   try {
-    const entries = methodOf(readService(ctx, "workspaceRegistry"), "list")?.();
+    const registry2 = asRecord(readService(ctx, "workspaceRegistry"));
+    const entries = methodOf(registry2, "list")?.();
     if (!Array.isArray(entries)) return void 0;
+    const environments = registry2?.["environments"];
+    const mainDirectory = methodOf(environments, "mainDirectory");
     const workspaces = [];
     const ids = /* @__PURE__ */ new Set();
     for (const entry of entries) {
       const record2 = asRecord(entry);
-      const id = record2?.["id"];
-      const path2 = record2?.["path"];
-      const title = record2?.["title"];
-      if (typeof id !== "string" || id.trim().length === 0 || ids.has(id) || typeof path2 !== "string" || path2.trim().length === 0 || typeof title !== "string") return void 0;
+      if (record2 === void 0) return void 0;
+      const id = record2["id"];
+      const title = record2["title"];
+      if (typeof id !== "string" || id.trim().length === 0 || ids.has(id) || typeof title !== "string") return void 0;
+      let path2;
+      if (environments !== void 0 || "defaultEnvironmentId" in record2) {
+        const environmentId = record2["defaultEnvironmentId"];
+        if (typeof environmentId !== "string" || environmentId.trim().length === 0) return void 0;
+        path2 = mainDirectory?.(environmentId);
+      } else {
+        path2 = record2["path"];
+      }
+      if (typeof path2 !== "string" || path2.trim().length === 0) return void 0;
       ids.add(id);
       workspaces.push({ id, path: path2, title });
     }
@@ -51714,7 +51726,7 @@ function watchDshMigrationEvents(ctx, options) {
   };
   observe("domain/changed", (payload) => {
     const change = asRecord(payload);
-    if (change?.["domain"] === "workspace" && (change["table"] === "" || change["table"] === "workspaces") && (change["operation"] === "put" || change["operation"] === "deleted")) options.workspaceChanged();
+    if (change?.["domain"] === "workspace" && (change["table"] === "" || change["table"] === "workspaces" || change["table"] === "environments") && (change["operation"] === "put" || change["operation"] === "deleted")) options.workspaceChanged();
   });
   if (options.agentChanged !== void 0) {
     observe("agent/status", options.agentChanged);

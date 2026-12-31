@@ -1,11 +1,11 @@
 {
   "name": "oh-my-bigbluefish",
-  "version": "7.11.0",
+  "version": "7.11.1",
   "private": true,
   "author": "苏拾柒",
   "license": "GPL-3.0-only",
   "engines": {
-    "dsh": ">=0.2.2-rc.2 <=0.3.1"
+    "dsh": ">=0.2.2-rc.2 <0.5.0"
   },
   "type": "module",
   "icon": "./icon.svg",
@@ -22,14 +22,14 @@
     }
   },
   "exports": {
-    ".": "./lib-gen/v7-g119/plugin/v7/index.js",
+    ".": "./lib-gen/v7-g120/plugin/v7/index.js",
     "./package.json": "./package.json",
     "./icon.svg": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
-    "./v7": "./lib-gen/v7-g119/plugin/v7/index.js",
+    "./v7": "./lib-gen/v7-g120/plugin/v7/index.js",
     "./v7/icon": "./icon.svg",
     "./v7/locale/*.json": "./locale/v7/*.json",
-    "./client": "./lib-gen/v7-g119/client.js"
+    "./client": "./lib-gen/v7-g120/client.js"
   },
   "scripts": {
     "test": "vitest run --config vitest.v7.config.ts",
@@ -96,5 +96,5 @@
     "models",
     "version-manifest.json"
   ],
-  "main": "./lib-gen/v7-g119/plugin/v7/index.js"
+  "main": "./lib-gen/v7-g120/plugin/v7/index.js"
 }

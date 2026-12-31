@@ -12,6 +12,10 @@ export function dshFixture(location: string) {
   }
   const bundle = createRequire(cli.resolve(base))
   const entry = (name: string): string => {
+    // 工作区由 Web 应用提供，非扁平安装时 CLI 和基础包都不能直接解析它。
+    if (name === '@deepseek-ai/dsh-workspace') {
+      return createRequire(cli.resolve('@deepseek-ai/dsh-web-app')).resolve(name)
+    }
     try { return bundle.resolve(name) } catch { return cli.resolve(name) }
   }
   const load = (name: string): Promise<unknown> => import(pathToFileURL(entry(name)).href)

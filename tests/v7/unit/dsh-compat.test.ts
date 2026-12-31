@@ -24,6 +24,33 @@ describe('DSH 工作区与空闲信号', () => {
     expect(first).toHaveLength(2)
   })
 
+  it('用默认环境的主目录生成快照，切换目录后只更新新快照', () => {
+    const workspace = { id: 'ws', title: 'Project', defaultEnvironmentId: 'env', path: '/stale' }
+    const environments = {
+      paths: new Map([['env', '/fixture/a']]),
+      mainDirectory(id: string) { return this.paths.get(id) },
+    }
+    const ctx = host({ workspaceRegistry: { list: () => [workspace], environments } })
+    const first = readDshWorkspaceInventory(ctx)
+    environments.paths.set('env', '/fixture/b')
+    expect(first).toEqual([{ id: 'ws', title: 'Project', path: '/fixture/a' }])
+    expect(readDshWorkspaceInventory(ctx)).toEqual([{ id: 'ws', title: 'Project', path: '/fixture/b' }])
+  })
+
+  it('默认环境无法核验时拒绝整份清单，避免旧路径或不完整清单导致误分配', () => {
+    const list = () => [
+      { id: 'a', title: 'A', defaultEnvironmentId: 'env-a', path: '/old' },
+      { id: 'b', title: 'B', defaultEnvironmentId: 'env-b', path: '/stale' },
+    ]
+    for (const environments of [undefined, {}, {
+      mainDirectory: (id: string) => id === 'env-a' ? '/fixture/a' : ' ',
+    }, {
+      mainDirectory() { throw new Error('unknown environment') },
+    }]) {
+      expect(readDshWorkspaceInventory(host({ workspaceRegistry: { list, environments } }))).toBeUndefined()
+    }
+  })
+
   it('只有成功读取空清单才得到 []，缺失、报错或无效清单均不可用', () => {
     expect(readDshWorkspaceInventory(undefined)).toBeUndefined()
     expect(readDshWorkspaceInventory(host({ workspaceRegistry: { list: () => [] } }))).toEqual([])
@@ -65,11 +92,13 @@ describe('DSH 工作区与空闲信号', () => {
     expect(workspaceChanged).not.toHaveBeenCalled()
     emit('domain/changed', { domain: 'workspace', table: '', operation: 'put' })
     emit('domain/changed', { domain: 'workspace', table: 'workspaces', operation: 'deleted' })
+    emit('domain/changed', { domain: 'workspace', table: 'environments', operation: 'put' })
+    emit('domain/changed', { domain: 'workspace', table: 'environments', operation: 'deleted' })
     emit('agent/status', { status: 'running' })
     emit('agent/status', { status: 'idle' })
     emit('agent/created', {})
     emit('agent/disposed', {})
-    expect(workspaceChanged).toHaveBeenCalledTimes(2)
+    expect(workspaceChanged).toHaveBeenCalledTimes(4)
     expect(agentChanged).toHaveBeenCalledTimes(4)
     const stale = listeners.get('agent/status')
     dispose()
