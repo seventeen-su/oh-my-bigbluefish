@@ -118,11 +118,11 @@ function excerpt(
 export function locateEvidence(
   summary: EntitySummary, strict: PlanStrict | undefined, terms: readonly string[], manual?: ReadonlyMap<string, RegExp>,
 ): Located {
-  const evaluate = (row: EntitySummary): AspectAssessment | undefined => strict === undefined ? undefined
-    : assessAspects(strict.facets, row, strict.settings, strict.required, strict.alternatives)
+  const evaluate = strict && ((row: EntitySummary) =>
+    assessAspects(strict.facets, row, strict.settings, strict.required, strict.alternatives))
   const windows = summary.evidenceWindows
   if (!windows?.length) {
-    const assessment = evaluate(summary)
+    const assessment = evaluate?.(summary)
     return { summary, ...(assessment ? { assessment } : {}) }
   }
   let best: Located | undefined
@@ -130,7 +130,7 @@ export function locateEvidence(
   let complete = false
   const { searchText: _whole, evidenceWindows: _windows, ...metadata } = summary
   for (const window of windows) {
-    const assessment = evaluate({ ...metadata, snippet: window.text })
+    const assessment = evaluate?.({ ...metadata, snippet: window.text })
     // 没有通过严格门的窗口只需提供最接近的失败原因，不需要算引文。
     if (assessment && !assessment.passed) {
       if (utility < 0 && (!best || assessment.matched.length > (best.assessment?.matched.length ?? 0))) {

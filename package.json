@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bigbluefish",
-  "version": "7.11.1",
+  "version": "7.11.2",
   "private": true,
   "author": "苏拾柒",
   "license": "GPL-3.0-only",
@@ -22,14 +22,14 @@
     }
   },
   "exports": {
-    ".": "./lib-gen/v7-g120/plugin/v7/index.js",
+    ".": "./lib-gen/v7-g121/plugin/v7/index.js",
     "./package.json": "./package.json",
     "./icon.svg": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
-    "./v7": "./lib-gen/v7-g120/plugin/v7/index.js",
+    "./v7": "./lib-gen/v7-g121/plugin/v7/index.js",
     "./v7/icon": "./icon.svg",
     "./v7/locale/*.json": "./locale/v7/*.json",
-    "./client": "./lib-gen/v7-g120/client.js"
+    "./client": "./lib-gen/v7-g121/client.js"
   },
   "scripts": {
     "test": "vitest run --config vitest.v7.config.ts",
@@ -62,8 +62,7 @@
     "@opentelemetry/api": "1.9.0",
     "pg": "8.23.1",
     "pg-boss": "12.39.0",
-    "quickjs-emscripten": "0.32.0",
-    "zod": "^4.6.7"
+    "quickjs-emscripten": "0.32.0"
   },
   "optionalDependencies": {
     "onnxruntime-node": "1.29.0"
@@ -76,7 +75,8 @@
     "tsx": "^4.23.12",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.74.0",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "zod": "^4.6.7"
   },
   "files": [
     "README.md",
@@ -96,5 +96,5 @@
     "models",
     "version-manifest.json"
   ],
-  "main": "./lib-gen/v7-g120/plugin/v7/index.js"
+  "main": "./lib-gen/v7-g121/plugin/v7/index.js"
 }

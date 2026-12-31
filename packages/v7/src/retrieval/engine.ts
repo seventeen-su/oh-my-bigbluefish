@@ -70,13 +70,16 @@ export interface RecallPlanAudit {
 
 type Passage = EvidenceWindow & { readonly revision: number }
 
+/** 中断同步投递选择，避免把预算耗尽当成候选已取完，提交部分结果。 */
+class ExcerptDeadlineError extends Error {}
+
 /** 实时 T2 工具投递：格式/安全不写进可重放的检索计划。候选已过门控，按分数惰性构造。 */
 export interface ManualRecallDelivery {
   readonly includeSiblingTitles: boolean
   readonly includePassages?: boolean
   select(window: {
     readonly candidates: Iterable<RecallHit>
-    /** 仅供实时选择器核对，原窗不进入 RecallHit、重放计划和审计。 */
+    /** 迭代到该候选时即可核对原窗。原窗不进入 RecallHit、重放计划和审计。 */
     readonly passages?: ReadonlyMap<string, Passage>
     readonly candidateCount: number
     readonly chains: ReadonlyMap<string, ChainInfo>
@@ -501,7 +504,20 @@ export class RecallEngine {
     const offsets = new Map<string, number>()
     const passages = input.delivery?.includePassages ? new Map<string, Passage>() : undefined
     const evidenceTerms = plan.terms.map(item => item.term)
+    // 严格门须在排序前逐窗判定。普通 T2 的引文不参与打分，等投递或重放实际取用时再定位。
+    const deferExcerpt = manual !== undefined && strict === undefined
     let patterns: ReadonlyMap<string, RegExp> | undefined
+    const locate = (summary: EntitySummary) => {
+      if (deferExcerpt) patterns ??= manualPatterns(plan.query, plan.strict.settings)
+      const located = locateEvidence(summary, strict, evidenceTerms, patterns)
+      if (located.offset !== undefined) offsets.set(summary.id, located.offset)
+      if (passages && located.window && strongIds?.has(summary.id) && summary.kind === 'memory'
+        && summary.lifecycle === 'active' && summary.isCurrent && !summary.archived
+        && summary.revision !== undefined && Number.isSafeInteger(summary.revision) && summary.revision > 0) {
+        passages.set(summary.id, { ...located.window, revision: summary.revision })
+      }
+      return located
+    }
     let summariesFailed = false
     const summaryIds = gate.passed.map(candidate => candidate.entityId)
     if (deadline.remainingMs() < MIN_POST_READ_MS) return deadlineEmpty('实体摘要读取')
@@ -605,14 +621,11 @@ export class RecallEngine {
         continue
       }
       if (deadline.remainingMs() <= 0) return deadlineEmpty('严格切面判定')
-      if (manual && !strict && summary.evidenceWindows?.length) patterns ??= manualPatterns(plan.query, plan.strict.settings)
-      const located = locateEvidence(summary, strict, evidenceTerms, patterns)
-      if (located.offset !== undefined) offsets.set(summary.id, located.offset)
-      if (passages && located.window && strongIds?.has(summary.id) && summary.kind === 'memory'
-        && summary.lifecycle === 'active' && summary.isCurrent && !summary.archived
-        && summary.revision !== undefined && Number.isSafeInteger(summary.revision) && summary.revision > 0) {
-        passages.set(summary.id, { ...located.window, revision: summary.revision })
+      if (deferExcerpt) {
+        filtered.push({ candidate, summary })
+        continue
       }
+      const located = locate(summary)
       const assessment = located.assessment
       if (assessment) {
         if (!assessment.passed) {
@@ -780,6 +793,12 @@ export class RecallEngine {
       ? new Map([...displayChains].map(([id, chain]) => [id, [...chain.members].sort()]))
       : undefined
     const toHit = (item: ScoredCandidate): RecallHit => {
+      let snippet = item.summary.snippet
+      if (deferExcerpt && item.summary.evidenceWindows?.length) {
+        if (deadline.remainingMs() <= 0) throw new ExcerptDeadlineError()
+        snippet = locate(item.summary).summary.snippet
+        if (deadline.remainingMs() <= 0) throw new ExcerptDeadlineError()
+      }
       const candidate = item.candidate
       const channels = sortChannels(candidate.rawByChannel.keys())
       const rawScores: Partial<Record<RecallChannel, number>> = {}
@@ -799,7 +818,7 @@ export class RecallEngine {
         entityId: candidate.entityId,
         kind: item.summary.kind,
         ...(item.summary.title === undefined ? {} : { title: item.summary.title }),
-        snippet: item.summary.snippet,
+        snippet,
         ...(offset === undefined ? {} : { passageOffset: offset }),
         ...(item.summary.previousStatus ? { previousStatus: item.summary.previousStatus } : {}),
         ...(item.summary.childCount === undefined ? {} : { childCount: item.summary.childCount }),
@@ -837,13 +856,19 @@ export class RecallEngine {
             }),
       }
     }
-    const hits = delivery === undefined ? selected.map(toHit) : delivery.select({
-      candidates: (function* () { for (const item of selected) yield toHit(item) })(),
-      ...(passages === undefined ? {} : { passages }),
-      candidateCount: selected.length,
-      chains: displayChains,
-      limit: plan.limit,
-    })
+    let hits: readonly RecallHit[]
+    try {
+      hits = delivery === undefined ? selected.map(toHit) : delivery.select({
+        candidates: (function* () { for (const item of selected) yield toHit(item) })(),
+        ...(passages === undefined ? {} : { passages }),
+        candidateCount: selected.length,
+        chains: displayChains,
+        limit: plan.limit,
+      })
+    } catch (error) {
+      if (error instanceof ExcerptDeadlineError) return deadlineEmpty('手动引文定位')
+      throw error
+    }
 
     await this.recordRecall(input, hits, warnings, deadline)
     // 访问计数只记当前有效条目：历史条目的访问不该反过来影响当前重排/遗忘。

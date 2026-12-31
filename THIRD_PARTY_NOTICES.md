@@ -9,6 +9,7 @@ The third-party licenses used here are compatible with GPL-3.0-only. MIT and Pos
 | Component | Version | License | Source |
 |---|---:|---|---|
 | BGE-small-zh-v1.5 | 1.5 | MIT | https://huggingface.co/BAAI/bge-small-zh-v1.5 |
+| zod (bundled tool validation) | 4.6.7 | MIT | https://github.com/colinhacks/zod |
 
 The ONNX model files and vocabulary in `models/bge-small-zh-v1.5/` come from BAAI BGE-small-zh-v1.5. The model card and license are published at the source above. The model is redistributed without modification.
 
@@ -21,7 +22,6 @@ These packages are installed by the DSH profile and are not bundled into the plu
 | pg | 8.23.1 | PostgreSQL License |
 | pg-boss | 12.39.0 | MIT |
 | quickjs-emscripten | 0.32.0 | MIT |
-| zod | 4.6.7 | MIT |
 | @opentelemetry/api | 1.9.0 | Apache-2.0 |
 | onnxruntime-node | 1.29.0 | MIT |
 
@@ -73,7 +73,7 @@ The MIT License text for BGE-small-zh-v1.5 is included at `models/bge-small-zh-v
 | `pg-boss` | MIT | PostgreSQL 任务队列/调度 |
 | `quickjs-emscripten` | MIT | 动态属性 JS 沙箱（WASM） |
 | `@opentelemetry/api` | Apache-2.0 | pg-boss 的 peer 遥测接口 |
-| `zod` | MIT | 工具输入 schema |
+| `zod` | MIT | 工具参数校验与 JSON Schema 生成，所需代码随服务端产物分发 |
 | `onnxruntime-node` | MIT | BGE 本地推理（optionalDependency） |
 | PostgreSQL `vector` (pgvector) | PostgreSQL License | 向量列与 HNSW 索引（数据库扩展，不随本包分发） |
 | `pg_trgm` | PostgreSQL License | ASCII 短模式/相似度（数据库扩展） |

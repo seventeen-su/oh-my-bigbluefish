@@ -1,4 +1,4 @@
-/*! oh-my-bigbluefish v7.11.1 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
+/*! oh-my-bigbluefish v7.11.2 — OMB v7 服务端产物（scripts/build-v7.mjs 生成，勿手改）。入口 plugin/v7/index.ts */
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -77,8 +77,8 @@ function isMigratedDynamicSpec(value) {
 function ok(value) {
   return { ok: true, value };
 }
-function err(error62) {
-  return { ok: false, error: error62 };
+function err(error2) {
+  return { ok: false, error: error2 };
 }
 function invalid(message, details) {
   return { code: "invalid-input", message, details };
@@ -97,14 +97,14 @@ function internal(message, details) {
 }
 var OmbFailure = class extends Error {
   error;
-  constructor(error62) {
-    super(error62.message);
+  constructor(error2) {
+    super(error2.message);
     this.name = "OmbFailure";
-    this.error = error62;
+    this.error = error2;
   }
 };
-function fail(error62) {
-  throw new OmbFailure(error62);
+function fail(error2) {
+  throw new OmbFailure(error2);
 }
 function toOmbError(value, fallback = "internal") {
   if (value instanceof OmbFailure) return value.error;
@@ -346,8 +346,8 @@ var WordPieceTokenizer = class _WordPieceTokenizer {
     return new _WordPieceTokenizer(vocab, maxLength);
   }
   /** 从 `vocab.txt` 装载（CRLF 容错）。 */
-  static fromFile(file2, maxLength = BERT_MAX_LENGTH) {
-    return _WordPieceTokenizer.fromVocab(readFileSync(file2, "utf8").split("\n"), maxLength);
+  static fromFile(file, maxLength = BERT_MAX_LENGTH) {
+    return _WordPieceTokenizer.fromVocab(readFileSync(file, "utf8").split("\n"), maxLength);
   }
   get vocabSize() {
     return this.#vocab.size;
@@ -427,8 +427,8 @@ var VOCAB_FILE = "vocab.txt";
 var MODEL_DIR_ENV = "OMB_EMBEDDING_MODEL";
 var MODEL_GRAPHS = ["model_quantized.onnx", "model.onnx"];
 var CLOSED_REASON = "嵌入器已关闭（close() 之后不再装载模型）";
-function messageOf(error62) {
-  return error62 instanceof Error ? error62.message : String(error62);
+function messageOf(error2) {
+  return error2 instanceof Error ? error2.message : String(error2);
 }
 function positiveInt(value, fallback, name) {
   if (value === void 0) return fallback;
@@ -547,10 +547,10 @@ var OnnxEmbedder = class {
     }
     try {
       return await embedBatched(texts, this.#batchSize, (batch) => this.#forward(outcome.handle, batch));
-    } catch (error62) {
+    } catch (error2) {
       fail({
         code: "internal",
-        message: `嵌入推理失败（${this.model}）：${messageOf(error62)}`,
+        message: `嵌入推理失败（${this.model}）：${messageOf(error2)}`,
         details: { model: this.model, dims: this.dims },
         retryable: true
       });
@@ -576,7 +576,7 @@ var OnnxEmbedder = class {
     if (this.#closed) return { ok: false, reason: CLOSED_REASON };
     if (this.#outcome !== void 0) return this.#outcome;
     if (this.#load === void 0) {
-      this.#load = this.#loadModel().catch((error62) => ({ ok: false, reason: `模型装载异常：${messageOf(error62)}` })).then(async (outcome) => {
+      this.#load = this.#loadModel().catch((error2) => ({ ok: false, reason: `模型装载异常：${messageOf(error2)}` })).then(async (outcome) => {
         if (this.#closed) {
           if (outcome.ok) await releaseQuietly(outcome.handle.session);
           const closed = { ok: false, reason: CLOSED_REASON };
@@ -596,17 +596,17 @@ var OnnxEmbedder = class {
     let tokenizer;
     try {
       tokenizer = WordPieceTokenizer.fromFile(vocabPath, this.#maxLength);
-    } catch (error62) {
-      return { ok: false, reason: `词表装载失败（${vocabPath}）：${messageOf(error62)}` };
+    } catch (error2) {
+      return { ok: false, reason: `词表装载失败（${vocabPath}）：${messageOf(error2)}` };
     }
     const loadRuntime = this.#options.loadRuntime ?? defaultLoadRuntime;
     let runtime;
     try {
       runtime = await loadRuntime();
-    } catch (error62) {
+    } catch (error2) {
       return {
         ok: false,
-        reason: `onnxruntime-node 不可加载（optionalDependency 未安装或原生二进制不兼容）：${messageOf(error62)}`
+        reason: `onnxruntime-node 不可加载（optionalDependency 未安装或原生二进制不兼容）：${messageOf(error2)}`
       };
     }
     let session;
@@ -616,8 +616,8 @@ var OnnxEmbedder = class {
         interOpNumThreads: 1,
         graphOptimizationLevel: "all"
       });
-    } catch (error62) {
-      return { ok: false, reason: `ONNX 会话创建失败（${resolved.graphPath}）：${messageOf(error62)}` };
+    } catch (error2) {
+      return { ok: false, reason: `ONNX 会话创建失败（${resolved.graphPath}）：${messageOf(error2)}` };
     }
     const handle = { session, runtime, tokenizer };
     try {
@@ -628,9 +628,9 @@ var OnnxEmbedder = class {
       }
       const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0));
       if (!Number.isFinite(norm) || norm === 0) throw new Error("自检向量为零向量或含非有限值");
-    } catch (error62) {
+    } catch (error2) {
       await releaseQuietly(session);
-      return { ok: false, reason: `模型自检失败（${resolved.graphPath}）：${messageOf(error62)}` };
+      return { ok: false, reason: `模型自检失败（${resolved.graphPath}）：${messageOf(error2)}` };
     }
     return { ok: true, handle };
   }
@@ -670,11 +670,11 @@ var OnnxEmbedder = class {
     if (!handle.session.inputNames.includes("input_ids")) {
       throw new Error(`模型缺少 input_ids 输入（实际：${handle.session.inputNames.join(", ") || "无"}）`);
     }
-    const output2 = await handle.session.run(feeds);
-    const hidden = output2["last_hidden_state"];
+    const output = await handle.session.run(feeds);
+    const hidden = output["last_hidden_state"];
     if (hidden === void 0) {
       throw new Error(
-        `ONNX 输出缺少 last_hidden_state（实际：${Object.keys(output2).join(", ") || "无"}）；mean pooling 需要逐 token 隐状态，不能用 sentence_embedding 顶替`
+        `ONNX 输出缺少 last_hidden_state（实际：${Object.keys(output).join(", ") || "无"}）；mean pooling 需要逐 token 隐状态，不能用 sentence_embedding 顶替`
       );
     }
     const dims = hidden.dims;
@@ -759,9 +759,9 @@ function unsupportedSyntax(source) {
 }
 var sharedModule;
 function acquireModule() {
-  return sharedModule ??= newQuickJSWASMModule().catch((error62) => {
+  return sharedModule ??= newQuickJSWASMModule().catch((error2) => {
     sharedModule = void 0;
-    throw error62;
+    throw error2;
   });
 }
 function invalidateModule() {
@@ -774,9 +774,9 @@ function clampOption(value, fallback, min, max) {
 function utf8ByteLength(text2) {
   return new TextEncoder().encode(text2).length;
 }
-function describeHostError(error62) {
-  if (error62 instanceof Error) return { name: error62.name, message: error62.message };
-  return { name: "Error", message: String(error62) };
+function describeHostError(error2) {
+  if (error2 instanceof Error) return { name: error2.name, message: error2.message };
+  return { name: "Error", message: String(error2) };
 }
 function describeThrownValue(context, handle) {
   try {
@@ -816,10 +816,10 @@ function decodeEnvelope(text2, memoryMb) {
   let parsed;
   try {
     parsed = JSON.parse(text2);
-  } catch (error62) {
+  } catch (error2) {
     throw fail({
       code: "sandbox-error",
-      message: `沙箱返回结果不是合法 JSON：${describeHostError(error62).message}`,
+      message: `沙箱返回结果不是合法 JSON：${describeHostError(error2).message}`,
       retryable: false
     });
   }
@@ -837,10 +837,10 @@ function decodeEnvelope(text2, memoryMb) {
     let value;
     try {
       value = JSON.parse(valueText);
-    } catch (error62) {
+    } catch (error2) {
       throw fail({
         code: "sandbox-error",
-        message: `动态代码输出不是合法 JSON：${describeHostError(error62).message}`,
+        message: `动态代码输出不是合法 JSON：${describeHostError(error2).message}`,
         retryable: false
       });
     }
@@ -872,10 +872,10 @@ function decodeEnvelope(text2, memoryMb) {
   }
   throw fail({ code: "sandbox-error", message: `沙箱返回了无法识别的结果：${reason}`, retryable: false });
 }
-function normalizeInput(input2) {
-  if (!isPlainObject(input2)) fail({ code: "invalid-input", message: "沙箱输入必须是 JSON 对象" });
+function normalizeInput(input) {
+  if (!isPlainObject(input)) fail({ code: "invalid-input", message: "沙箱输入必须是 JSON 对象" });
   const refs = /* @__PURE__ */ Object.create(null);
-  const rawRefs = input2["refs"];
+  const rawRefs = input["refs"];
   if (rawRefs !== void 0) {
     if (!isPlainObject(rawRefs)) fail({ code: "invalid-input", message: "沙箱输入 refs 必须是对象" });
     for (const [entityId, perEntity] of Object.entries(rawRefs)) {
@@ -888,10 +888,10 @@ function normalizeInput(input2) {
       refs[entityId] = attrs2;
     }
   }
-  const rawAttrs = input2["attrs"];
+  const rawAttrs = input["attrs"];
   const attrs = rawAttrs === void 0 ? {} : rawAttrs;
   if (!isJsonValue(attrs)) fail({ code: "invalid-input", message: "沙箱输入 attrs 必须是 JSON" });
-  const now = typeof input2["now"] === "string" ? input2["now"] : "";
+  const now = typeof input["now"] === "string" ? input["now"] : "";
   return { refs, attrs, now };
 }
 function bootstrapProgram(payloadJson) {
@@ -1005,7 +1005,7 @@ ${inner}
 })()`;
 }
 var QuickJsSandbox = class {
-  async run(source, input2, options = {}) {
+  async run(source, input, options = {}) {
     if (typeof source !== "string") fail({ code: "invalid-input", message: "动态代码必须是字符串" });
     if (source.trim().length === 0) fail({ code: "invalid-input", message: "动态代码不能为空" });
     if (utf8ByteLength(source) > SANDBOX_MAX_SOURCE_BYTES) {
@@ -1016,8 +1016,8 @@ var QuickJsSandbox = class {
     if (unsupported === "import") {
       fail({ code: "sandbox-error", message: "动态代码禁止使用 import()：沙箱没有模块加载器", retryable: false });
     }
-    if (!isJsonValue(input2)) fail({ code: "invalid-input", message: "沙箱输入必须是 JSON" });
-    const payload = normalizeInput(input2);
+    if (!isJsonValue(input)) fail({ code: "invalid-input", message: "沙箱输入必须是 JSON" });
+    const payload = normalizeInput(input);
     const payloadJson = JSON.stringify({ refs: payload.refs, attrs: payload.attrs, now: payload.now });
     if (utf8ByteLength(payloadJson) > SANDBOX_MAX_INPUT_BYTES) {
       fail({ code: "sandbox-error", message: `沙箱输入超过 ${SANDBOX_MAX_INPUT_BYTES} 字节`, retryable: false });
@@ -1027,16 +1027,16 @@ var QuickJsSandbox = class {
     let module;
     try {
       module = await acquireModule();
-    } catch (error62) {
-      throw fail(internal(`QuickJS 沙箱模块加载失败：${describeHostError(error62).message}`));
+    } catch (error2) {
+      throw fail(internal(`QuickJS 沙箱模块加载失败：${describeHostError(error2).message}`));
     }
     let contaminated = false;
     let runtime;
     try {
       runtime = module.newRuntime();
-    } catch (error62) {
+    } catch (error2) {
       invalidateModule();
-      throw fail(internal(`QuickJS runtime 创建失败：${describeHostError(error62).message}`));
+      throw fail(internal(`QuickJS runtime 创建失败：${describeHostError(error2).message}`));
     }
     try {
       runtime.setMemoryLimit(memoryMb * 1024 * 1024);
@@ -1079,8 +1079,8 @@ var QuickJsSandbox = class {
         return { ok: false, failure: { name: "TypeError", message: `沙箱返回了非字符串结果（${typeof dumped}）` } };
       }
       return { ok: true, text: dumped };
-    } catch (error62) {
-      return { ok: false, failure: describeHostError(error62) };
+    } catch (error2) {
+      return { ok: false, failure: describeHostError(error2) };
     } finally {
       result.value.dispose();
     }
@@ -1285,15 +1285,15 @@ import { request as httpsRequest } from "node:https";
 import net from "node:net";
 
 // packages/v7/src/security/egress-address.ts
-function normalizeHostname(hostname3) {
-  let host = hostname3.trim().toLowerCase();
+function normalizeHostname(hostname) {
+  let host = hostname.trim().toLowerCase();
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   host = host.replace(/\.+$/u, "");
   if (host.includes("%") || host.includes("/") || host.includes("\\") || host.includes("\0")) return "";
   return host;
 }
-function isBlockedHostname(hostname3) {
-  const host = normalizeHostname(hostname3);
+function isBlockedHostname(hostname) {
+  const host = normalizeHostname(hostname);
   if (host.length === 0) return true;
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
@@ -1467,13 +1467,13 @@ function parseIpv4Loose(value) {
   }
   return numbers;
 }
-function matchesAllowlist(url2, patterns) {
+function matchesAllowlist(url, patterns) {
   for (const raw of patterns) {
-    if (matchesPattern(url2, raw)) return true;
+    if (matchesPattern(url, raw)) return true;
   }
   return false;
 }
-function matchesPattern(url2, rawPattern) {
+function matchesPattern(url, rawPattern) {
   const pattern = rawPattern.trim();
   if (pattern.length === 0) return false;
   if (pattern.includes("://")) {
@@ -1483,26 +1483,26 @@ function matchesPattern(url2, rawPattern) {
     } catch {
       return false;
     }
-    if (base.protocol !== url2.protocol) return false;
-    if (normalizeAuthority(base.host) !== normalizeAuthority(url2.host)) return false;
+    if (base.protocol !== url.protocol) return false;
+    if (normalizeAuthority(base.host) !== normalizeAuthority(url.host)) return false;
     const basePath = decodedPath(base.pathname);
     if (basePath === void 0) return false;
     if (basePath === "/") return true;
-    const requestPath = decodedPath(url2.pathname);
+    const requestPath = decodedPath(url.pathname);
     if (requestPath === void 0) return false;
     return requestPath === basePath || requestPath.startsWith(`${basePath}/`);
   }
   if (pattern.startsWith("*.")) {
     const suffix = normalizeHostname(pattern.slice(2));
     if (suffix.length === 0) return false;
-    const host = normalizeHostname(url2.hostname);
+    const host = normalizeHostname(url.hostname);
     return host.length > suffix.length && host.endsWith(`.${suffix}`);
   }
   if (pattern.startsWith("*")) return false;
   const expected = normalizeAuthority(pattern);
   if (expected.length === 0) return false;
-  if (/^(?:\[[^\]]+\]|[^:]+):\d+$/u.test(pattern)) return normalizeAuthority(url2.host) === expected;
-  return normalizeHostname(url2.hostname) === expected;
+  if (/^(?:\[[^\]]+\]|[^:]+):\d+$/u.test(pattern)) return normalizeAuthority(url.host) === expected;
+  return normalizeHostname(url.hostname) === expected;
 }
 function normalizeAuthority(value) {
   return value.trim().toLowerCase().replace(/\[/gu, "").replace(/\]/gu, "").replace(/\.+$/u, "");
@@ -1560,15 +1560,15 @@ var EgressBroker = class {
   /**
    * 取回 URL 文本正文。失败一律抛 OmbFailure；成功返回不超过 maxBytes 的字符串。
    */
-  async fetchText(url2, signal) {
-    assertRequestUrl(url2);
-    const host = normalizeHostname(url2.hostname);
-    if (host.length === 0) throw fail(invalid(`url 主机名非法：${url2.origin}`));
+  async fetchText(url, signal) {
+    assertRequestUrl(url);
+    const host = normalizeHostname(url.hostname);
+    if (host.length === 0) throw fail(invalid(`url 主机名非法：${url.origin}`));
     if (this.allowlist.length === 0) {
       throw fail(invalid("url 动态值需要宿主配置 allowlist 才能读取"));
     }
-    if (!matchesAllowlist(url2, this.allowlist)) {
-      throw fail(invalid(`url 不在宿主 allowlist 内：${url2.origin}${url2.pathname}`));
+    if (!matchesAllowlist(url, this.allowlist)) {
+      throw fail(invalid(`url 不在宿主 allowlist 内：${url.origin}${url.pathname}`));
     }
     if (this.allowPrivateAddresses !== true && isBlockedHostname(host)) {
       throw fail(invalid(`url 指向环回/私网地址，已拒绝：${host}`));
@@ -1576,7 +1576,7 @@ var EgressBroker = class {
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
     if (signal !== void 0) {
-      if (signal.aborted) throw fail(invalid(`url 请求超时或被取消：${url2.origin}`));
+      if (signal.aborted) throw fail(invalid(`url 请求超时或被取消：${url.origin}`));
       signal.addEventListener("abort", onExternalAbort, { once: true });
     }
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -1586,7 +1586,7 @@ var EgressBroker = class {
       const pinned = await this.pinAddress(host, controller.signal);
       const response = await raceAbort(
         this.transport.send({
-          url: url2,
+          url,
           address: pinned.address,
           family: pinned.family,
           signal: controller.signal,
@@ -1595,18 +1595,18 @@ var EgressBroker = class {
         }),
         controller.signal
       );
-      assertNoRedirect(url2, response);
-      assertSuccessStatus(url2, response.status);
-      assertDeclaredLength(url2, response.headers, this.maxBytes);
-      const text2 = await readBoundedText(url2, response, this.maxBytes, controller);
+      assertNoRedirect(url, response);
+      assertSuccessStatus(url, response.status);
+      assertDeclaredLength(url, response.headers, this.maxBytes);
+      const text2 = await readBoundedText(url, response, this.maxBytes, controller);
       completed = true;
       return text2;
-    } catch (error62) {
-      if (error62 instanceof OmbFailure) throw error62;
-      if (error62 instanceof EgressAbortError || controller.signal.aborted) {
-        throw fail(internal(`url 请求超时或被取消：${url2.origin}`));
+    } catch (error2) {
+      if (error2 instanceof OmbFailure) throw error2;
+      if (error2 instanceof EgressAbortError || controller.signal.aborted) {
+        throw fail(internal(`url 请求超时或被取消：${url.origin}`));
       }
-      throw fail(internal(`url 请求失败：${messageOf2(error62)}`));
+      throw fail(internal(`url 请求失败：${messageOf2(error2)}`));
     } finally {
       clearTimeout(timer);
       if (!completed) controller.abort();
@@ -1650,23 +1650,23 @@ function positiveOr(value, fallback) {
   if (value === void 0 || !Number.isFinite(value) || value <= 0) return fallback;
   return value;
 }
-function messageOf2(error62) {
-  return error62 instanceof Error ? error62.message : String(error62);
+function messageOf2(error2) {
+  return error2 instanceof Error ? error2.message : String(error2);
 }
-function assertRequestUrl(url2) {
-  if (url2.protocol !== "http:" && url2.protocol !== "https:") {
-    throw fail(invalid(`url 只允许 http(s)：${url2.origin}`));
+function assertRequestUrl(url) {
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw fail(invalid(`url 只允许 http(s)：${url.origin}`));
   }
-  if (url2.username !== "" || url2.password !== "") {
+  if (url.username !== "" || url.password !== "") {
     throw fail(invalid("url 不能携带账号或密码（凭据不应写入属性）"));
   }
 }
-function assertNoRedirect(url2, response) {
+function assertNoRedirect(url, response) {
   if (response.status >= 300 && response.status < 400) {
-    throw fail(invalid(`url 返回重定向 ${response.status}，已拒绝跟随：${url2.origin}`));
+    throw fail(invalid(`url 返回重定向 ${response.status}，已拒绝跟随：${url.origin}`));
   }
   if (response.redirected === true) {
-    throw fail(invalid(`url 发生了重定向，已拒绝跟随：${url2.origin}`));
+    throw fail(invalid(`url 发生了重定向，已拒绝跟随：${url.origin}`));
   }
   if (response.url !== void 0) {
     let finalUrl;
@@ -1675,34 +1675,34 @@ function assertNoRedirect(url2, response) {
     } catch {
       throw fail(invalid(`url 最终地址非法，已拒绝`));
     }
-    if (finalUrl.href !== url2.href) {
+    if (finalUrl.href !== url.href) {
       throw fail(invalid(`url 最终地址与请求不一致（可能被重定向），已拒绝`));
     }
   }
 }
-function assertSuccessStatus(url2, status) {
+function assertSuccessStatus(url, status) {
   if (status >= 200 && status < 300) return;
   if (status === 404 || status === 410) {
-    throw fail(notFound(`url 返回 ${status}：${url2.origin}`));
+    throw fail(notFound(`url 返回 ${status}：${url.origin}`));
   }
-  throw fail(internal(`url 返回 ${status}：${url2.origin}`));
+  throw fail(internal(`url 返回 ${status}：${url.origin}`));
 }
-function assertDeclaredLength(url2, headers, maxBytes) {
+function assertDeclaredLength(url, headers, maxBytes) {
   const declared = headers?.["content-length"];
   if (declared === void 0) return;
   const size = Number(declared);
   if (!Number.isFinite(size) || size < 0) return;
   if (size > maxBytes) {
-    throw fail(invalid(`url 响应声明 ${size} 字节，超过 ${maxBytes} 字节上限：${url2.origin}`));
+    throw fail(invalid(`url 响应声明 ${size} 字节，超过 ${maxBytes} 字节上限：${url.origin}`));
   }
 }
-async function readBoundedText(url2, response, maxBytes, controller) {
+async function readBoundedText(url, response, maxBytes, controller) {
   if (response.body === void 0) {
-    if (response.text === void 0) throw fail(internal(`url 响应没有可读正文：${url2.origin}`));
+    if (response.text === void 0) throw fail(internal(`url 响应没有可读正文：${url.origin}`));
     const text2 = await raceAbort(response.text(), controller.signal);
     if (Buffer.byteLength(text2, "utf8") > maxBytes) {
       controller.abort();
-      throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url2.origin}`));
+      throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url.origin}`));
     }
     return text2;
   }
@@ -1719,7 +1719,7 @@ async function readBoundedText(url2, response, maxBytes, controller) {
       if (total > maxBytes) {
         controller.abort();
         closeQuietly(iterator);
-        throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url2.origin}`));
+        throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url.origin}`));
       }
       parts.push(chunk);
       continue;
@@ -1728,7 +1728,7 @@ async function readBoundedText(url2, response, maxBytes, controller) {
     if (total > maxBytes) {
       controller.abort();
       closeQuietly(iterator);
-      throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url2.origin}`));
+      throw fail(invalid(`url 响应超过 ${maxBytes} 字节上限：${url.origin}`));
     }
     parts.push(decoder.decode(chunk, { stream: true }));
   }
@@ -1741,25 +1741,25 @@ function closeQuietly(iterator) {
   } catch {
   }
 }
-function raceAbort(promise2, signal) {
+function raceAbort(promise, signal) {
   if (signal.aborted) return Promise.reject(new EgressAbortError());
   return new Promise((resolve4, reject) => {
     const onAbort = () => reject(new EgressAbortError());
     signal.addEventListener("abort", onAbort, { once: true });
-    promise2.then(
+    promise.then(
       (value) => {
         signal.removeEventListener("abort", onAbort);
         resolve4(value);
       },
-      (error62) => {
+      (error2) => {
         signal.removeEventListener("abort", onAbort);
-        reject(error62 instanceof Error ? error62 : new Error(String(error62)));
+        reject(error2 instanceof Error ? error2 : new Error(String(error2)));
       }
     );
   });
 }
-async function defaultResolve(hostname3) {
-  const records = await dnsLookup(hostname3, { all: true, verbatim: true });
+async function defaultResolve(hostname) {
+  const records = await dnsLookup(hostname, { all: true, verbatim: true });
   return records.map((record2) => ({ address: record2.address, family: record2.family === 6 ? 6 : 4 }));
 }
 function createNodeEgressTransport() {
@@ -1769,7 +1769,7 @@ function createNodeEgressTransport() {
 }
 function sendWithNode(request) {
   const isHttps = request.url.protocol === "https:";
-  const hostname3 = normalizeHostname(request.url.hostname);
+  const hostname = normalizeHostname(request.url.hostname);
   const port = request.url.port === "" ? void 0 : Number(request.url.port);
   const headers = {
     host: request.url.host,
@@ -1778,7 +1778,7 @@ function sendWithNode(request) {
   };
   const options = {
     protocol: request.url.protocol,
-    hostname: hostname3,
+    hostname,
     ...port !== void 0 ? { port } : {},
     path: `${request.url.pathname}${request.url.search}`,
     method: "GET",
@@ -1791,8 +1791,8 @@ function sendWithNode(request) {
       callback(null, request.address, request.family);
     }
   };
-  if (isHttps && net.isIP(hostname3) === 0) {
-    options.servername = hostname3;
+  if (isHttps && net.isIP(hostname) === 0) {
+    options.servername = hostname;
   }
   return new Promise((resolve4, reject) => {
     const send = isHttps ? httpsRequest : httpRequest;
@@ -1825,30 +1825,30 @@ function assertUrlAllowed(spec, policy) {
   if (policy.allowlist.length === 0) {
     throw fail({ code: "unsupported", message: "url 动态值需要宿主配置 allowlist 才能读取" });
   }
-  let url2;
+  let url;
   try {
-    url2 = new URL(spec.url);
+    url = new URL(spec.url);
   } catch {
     throw fail(invalid(`url 不是合法 URL`));
   }
-  if (url2.protocol !== "http:" && url2.protocol !== "https:") {
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw fail(invalid(`url 只允许 http(s)`));
   }
-  if (url2.username !== "" || url2.password !== "") {
+  if (url.username !== "" || url.password !== "") {
     throw fail(invalid("url 不能携带账号或密码（凭据不应写入属性）"));
   }
-  if (!matchesAllowlist(url2, policy.allowlist)) {
-    throw fail(invalid(`url 不在宿主 allowlist 内：${url2.origin}${url2.pathname}`));
+  if (!matchesAllowlist(url, policy.allowlist)) {
+    throw fail(invalid(`url 不在宿主 allowlist 内：${url.origin}${url.pathname}`));
   }
-  if (spec.allowlist !== void 0 && spec.allowlist.length > 0 && !matchesAllowlist(url2, spec.allowlist)) {
-    throw fail(invalid(`url 不在属性 allowlist 内：${url2.origin}${url2.pathname}`));
+  if (spec.allowlist !== void 0 && spec.allowlist.length > 0 && !matchesAllowlist(url, spec.allowlist)) {
+    throw fail(invalid(`url 不在属性 allowlist 内：${url.origin}${url.pathname}`));
   }
-  if (policy.allowPrivateAddresses !== true && isBlockedHostname(url2.hostname)) {
-    throw fail(invalid(`url 指向环回/私网地址，已拒绝：${url2.hostname}`));
+  if (policy.allowPrivateAddresses !== true && isBlockedHostname(url.hostname)) {
+    throw fail(invalid(`url 指向环回/私网地址，已拒绝：${url.hostname}`));
   }
-  return url2;
+  return url;
 }
-async function fetchUrlText(url2, policy, signal) {
+async function fetchUrlText(url, policy, signal) {
   const broker = new EgressBroker({
     allowlist: policy.allowlist,
     allowPrivateAddresses: policy.allowPrivateAddresses === true,
@@ -1858,10 +1858,10 @@ async function fetchUrlText(url2, policy, signal) {
     transport: policy.transport
   });
   try {
-    return await broker.fetchText(url2, signal);
-  } catch (error62) {
-    if (error62 instanceof OmbFailure) throw error62;
-    throw fail({ code: "internal", message: `url 请求失败：${error62 instanceof Error ? error62.message : String(error62)}` });
+    return await broker.fetchText(url, signal);
+  } catch (error2) {
+    if (error2 instanceof OmbFailure) throw error2;
+    throw fail({ code: "internal", message: `url 请求失败：${error2 instanceof Error ? error2.message : String(error2)}` });
   }
 }
 
@@ -1970,22 +1970,22 @@ var DefaultDynamicResolver = class {
     return renderTemplate(spec.template, values);
   }
   async resolveRegex(spec, context, depth, trail, portable) {
-    let input2;
+    let input;
     if (spec.input.kind === "literal") {
-      input2 = spec.input.value;
+      input = spec.input.value;
     } else {
       const value = await this.readRef(context, spec.input.entityId, spec.input.attr, depth + 1, trail, portable);
       if (value === void 0) return void 0;
-      input2 = typeof value === "string" ? value : JSON.stringify(value);
+      input = typeof value === "string" ? value : JSON.stringify(value);
     }
-    return this.matchPattern(spec, input2, context.now);
+    return this.matchPattern(spec, input, context.now);
   }
-  async matchPattern(spec, input2, now) {
+  async matchPattern(spec, input, now) {
     const { value } = await this.sandbox.run(
       `let pattern
        try { pattern = new RegExp(attrs.source, attrs.flags) } catch { return false }
        return text.match(attrs.input, pattern, attrs.group)`,
-      { attrs: { input: input2, source: spec.source, flags: spec.flags ?? "", group: spec.group ?? 0 }, now },
+      { attrs: { input, source: spec.source, flags: spec.flags ?? "", group: spec.group ?? 0 }, now },
       { timeoutMs: REGEX_TIMEOUT_MS }
     );
     if (value === false) throw fail(invalid("动态正则非法"));
@@ -1998,18 +1998,18 @@ var DefaultDynamicResolver = class {
     }
     const resolved = resolveFilePath(root, spec.path);
     const [realRoot, realFile] = await Promise.all([
-      this.realpath(root).catch((error62) => {
-        throw fail(notFound(`项目根不可读：${root}（${messageOf3(error62)}）`));
+      this.realpath(root).catch((error2) => {
+        throw fail(notFound(`项目根不可读：${root}（${messageOf3(error2)}）`));
       }),
-      this.realpath(resolved).catch((error62) => {
-        throw fail(notFound(`文件不存在：${spec.path}（${messageOf3(error62)}）`));
+      this.realpath(resolved).catch((error2) => {
+        throw fail(notFound(`文件不存在：${spec.path}（${messageOf3(error2)}）`));
       })
     ]);
     if (!isInsideRoot(realRoot, realFile)) {
       throw fail(invalid(`文件符号链接越过项目根：${spec.path}`));
     }
-    const info = await this.statFile(realFile).catch((error62) => {
-      throw fail(statError(error62, spec.path));
+    const info = await this.statFile(realFile).catch((error2) => {
+      throw fail(statError(error2, spec.path));
     });
     assertRegularFile(spec.path, info, this.maxFileBytes);
     const text2 = await this.readTextFile(context, realFile, spec.path, realRoot);
@@ -2032,19 +2032,19 @@ var DefaultDynamicResolver = class {
       perEntity[ref.attr ?? ""] = value === void 0 ? null : value;
       refs[ref.entityId] = perEntity;
     }
-    const input2 = { refs, attrs: context.attrs ?? {}, now: context.now };
+    const input = { refs, attrs: context.attrs ?? {}, now: context.now };
     const options = {};
     if (spec.timeoutMs !== void 0) options.timeoutMs = spec.timeoutMs;
     if (spec.memoryMb !== void 0) options.memoryMb = spec.memoryMb;
-    const result = await this.sandbox.run(spec.source, input2, options);
+    const result = await this.sandbox.run(spec.source, input, options);
     return result.value;
   }
   async resolveTask(spec, context) {
     let value;
     try {
       value = await context.readTask(spec.source, spec.id, spec.field);
-    } catch (error62) {
-      throw fail(contextError(error62, `读取任务 ${spec.source}/${spec.id} 失败`));
+    } catch (error2) {
+      throw fail(contextError(error2, `读取任务 ${spec.source}/${spec.id} 失败`));
     }
     if (value === void 0) {
       throw fail(notFound(`任务不存在或没有该字段：${spec.source}/${spec.id}${spec.field === void 0 ? "" : `.${spec.field}`}`));
@@ -2053,24 +2053,24 @@ var DefaultDynamicResolver = class {
     return value;
   }
   async resolveUrl(spec, context) {
-    const url2 = assertUrlAllowed(spec, this.url);
+    const url = assertUrlAllowed(spec, this.url);
     const policy = this.url;
     if (policy === void 0) throw fail({ code: "unsupported", message: "url 动态值默认关闭：需要宿主显式启用并配置 allowlist" });
-    const text2 = await fetchUrlText(url2, policy, context.signal);
+    const text2 = await fetchUrlText(url, policy, context.signal);
     if (spec.jsonPath === void 0 || spec.jsonPath.trim().length === 0) return text2;
-    const document = parseJsonText(text2, `url ${url2.origin} 的响应不是合法 JSON`);
+    const document = parseJsonText(text2, `url ${url.origin} 的响应不是合法 JSON`);
     const pointer = resolveJsonPath(document, spec.jsonPath);
-    if (!pointer.found) throw fail(notFound(`JSON 路径未命中：${spec.jsonPath}（${url2.origin}）`));
+    if (!pointer.found) throw fail(notFound(`JSON 路径未命中：${spec.jsonPath}（${url.origin}）`));
     return pointer.value;
   }
   async readTextFile(context, resolvedPath, originalPath, realRoot) {
     let text2;
     try {
       text2 = await context.readFile(resolvedPath, realRoot, this.maxFileBytes);
-    } catch (error62) {
-      const omb = contextError(error62, `读取文件失败：${originalPath}`);
+    } catch (error2) {
+      const omb = contextError(error2, `读取文件失败：${originalPath}`);
       if (omb.code !== "internal") throw fail(omb);
-      const code = error62?.code;
+      const code = error2?.code;
       if (code === "ENOENT" || code === "ENOTDIR") throw fail(notFound(`文件不存在：${originalPath}`));
       throw fail(omb);
     }
@@ -2082,8 +2082,8 @@ var DefaultDynamicResolver = class {
     let raw;
     try {
       raw = await context.getAttribute(entityId, attr);
-    } catch (error62) {
-      throw fail(contextError(error62, `读取引用 ${entityId}${attr === void 0 ? "" : `.${attr}`} 失败`));
+    } catch (error2) {
+      throw fail(contextError(error2, `读取引用 ${entityId}${attr === void 0 ? "" : `.${attr}`} 失败`));
     }
     if (raw === void 0) return void 0;
     if (!isJsonValue(raw)) throw fail(invalid(`引用 ${entityId}${attr === void 0 ? "" : `.${attr}`} 返回的不是 JSON`));
@@ -2110,23 +2110,23 @@ function parseJsonText(text2, message) {
   let parsed;
   try {
     parsed = JSON.parse(text2);
-  } catch (error62) {
-    throw fail(invalid(`${message}（${error62 instanceof Error ? error62.message : String(error62)}）`));
+  } catch (error2) {
+    throw fail(invalid(`${message}（${error2 instanceof Error ? error2.message : String(error2)}）`));
   }
   if (!isJsonValue(parsed)) throw fail(invalid(`${message}（值超出 JSON 范围）`));
   return parsed;
 }
-function contextError(error62, action) {
-  if (error62 instanceof OmbFailure) return error62.error;
-  return internal(`${action}：${error62 instanceof Error ? error62.message : String(error62)}`);
+function contextError(error2, action) {
+  if (error2 instanceof OmbFailure) return error2.error;
+  return internal(`${action}：${error2 instanceof Error ? error2.message : String(error2)}`);
 }
 function hashText(text2) {
-  let hash4 = 2166136261;
+  let hash3 = 2166136261;
   for (let index = 0; index < text2.length; index += 1) {
-    hash4 ^= text2.charCodeAt(index);
-    hash4 = Math.imul(hash4, 16777619) >>> 0;
+    hash3 ^= text2.charCodeAt(index);
+    hash3 = Math.imul(hash3, 16777619) >>> 0;
   }
-  return hash4.toString(16).padStart(8, "0");
+  return hash3.toString(16).padStart(8, "0");
 }
 function specKey(spec) {
   switch (spec.kind) {
@@ -2153,14 +2153,14 @@ function fileExtractKey(spec) {
   if (extract.kind === "json") return `json:${extract.pointer ?? ""}`;
   return `regex:${extract.source}:${extract.flags ?? ""}:${extract.group ?? 0}`;
 }
-function messageOf3(error62) {
-  return error62 instanceof Error ? error62.message : String(error62);
+function messageOf3(error2) {
+  return error2 instanceof Error ? error2.message : String(error2);
 }
-function statError(error62, displayPath) {
-  if (error62 instanceof OmbFailure) return error62.error;
-  const code = error62?.code;
+function statError(error2, displayPath) {
+  if (error2 instanceof OmbFailure) return error2.error;
+  const code = error2?.code;
   if (code === "ENOENT" || code === "ENOTDIR") return notFound(`文件不存在：${displayPath}`);
-  return internal(`无法检查文件：${displayPath}（${messageOf3(error62)}）`);
+  return internal(`无法检查文件：${displayPath}（${messageOf3(error2)}）`);
 }
 
 // packages/v7/src/domain/entity.ts
@@ -2307,39 +2307,39 @@ var MAX_REGEX_KEY_BYTES = 2 * 1024;
 function issue(field, message) {
   return { field, message };
 }
-function normalizeScope(input2) {
-  if (!isPlainObject(input2)) return void 0;
-  if (input2["kind"] === "global" && Object.keys(input2).length === 1) return { kind: "global" };
-  if (input2["kind"] === "project" && typeof input2["projectKey"] === "string" && input2["projectKey"].trim().length > 0) {
-    return { kind: "project", projectKey: input2["projectKey"].trim() };
+function normalizeScope(input) {
+  if (!isPlainObject(input)) return void 0;
+  if (input["kind"] === "global" && Object.keys(input).length === 1) return { kind: "global" };
+  if (input["kind"] === "project" && typeof input["projectKey"] === "string" && input["projectKey"].trim().length > 0) {
+    return { kind: "project", projectKey: input["projectKey"].trim() };
   }
   return void 0;
 }
-function normalizeTime(input2) {
-  if (typeof input2 !== "string" || input2.trim().length === 0) return void 0;
-  const millis = Date.parse(input2);
+function normalizeTime(input) {
+  if (typeof input !== "string" || input.trim().length === 0) return void 0;
+  const millis = Date.parse(input);
   if (!Number.isFinite(millis)) return void 0;
   return new Date(millis).toISOString();
 }
-function normalizeTitle(input2) {
-  if (typeof input2 !== "string") return void 0;
-  const title = input2.trim();
+function normalizeTitle(input) {
+  if (typeof input !== "string") return void 0;
+  const title = input.trim();
   if (title.length === 0 || title.length > MAX_TITLE) return void 0;
   return title;
 }
-function normalizeGroup(input2, selfId) {
-  if (!Array.isArray(input2)) return void 0;
-  if (input2.length > MAX_CHAIN_MEMBERS) return void 0;
+function normalizeGroup(input, selfId) {
+  if (!Array.isArray(input)) return void 0;
+  if (input.length > MAX_CHAIN_MEMBERS) return void 0;
   const unique = /* @__PURE__ */ new Set();
-  for (const item of input2) {
+  for (const item of input) {
     if (typeof item !== "string" || !isId(item)) return void 0;
     if (item === selfId) return void 0;
     unique.add(item);
   }
   return [...unique];
 }
-function isPortableRef(input2, needsKind) {
-  return isPlainObject(input2) && (!needsKind || input2["kind"] === "ref") && typeof input2["entityId"] === "string" && isId(input2["entityId"]) && (input2["attr"] === void 0 || typeof input2["attr"] === "string" && input2["attr"].length <= MAX_ATTRIBUTE_NAME && (!needsKind || input2["attr"].trim().length > 0));
+function isPortableRef(input, needsKind) {
+  return isPlainObject(input) && (!needsKind || input["kind"] === "ref") && typeof input["entityId"] === "string" && isId(input["entityId"]) && (input["attr"] === void 0 || typeof input["attr"] === "string" && input["attr"].length <= MAX_ATTRIBUTE_NAME && (!needsKind || input["attr"].trim().length > 0));
 }
 function validPattern(spec) {
   const { source, flags, group } = spec;
@@ -2370,8 +2370,8 @@ function parsePortableDynamicSpec(spec) {
       break;
     case "regex": {
       if (!validPattern(spec)) return void 0;
-      const input2 = spec["input"];
-      if (!isPlainObject(input2) || (input2["kind"] === "literal" ? typeof input2["value"] !== "string" : !isPortableRef(input2, true))) {
+      const input = spec["input"];
+      if (!isPlainObject(input) || (input["kind"] === "literal" ? typeof input["value"] !== "string" : !isPortableRef(input, true))) {
         return void 0;
       }
       break;
@@ -2458,15 +2458,15 @@ function normalizeDynamicSpec(spec, path2, errors, depth = 0) {
       return void 0;
     }
     const extract = spec["extract"];
-    const file2 = { kind, path: spec["path"] };
-    if (extract === void 0) return file2;
+    const file = { kind, path: spec["path"] };
+    if (extract === void 0) return file;
     if (isPlainObject(extract)) {
-      if (extract.kind === "text") return { ...file2, extract: { kind: "text" } };
+      if (extract.kind === "text") return { ...file, extract: { kind: "text" } };
       if (extract.kind === "json" && (extract.pointer === void 0 || typeof extract.pointer === "string")) {
-        return { ...file2, extract: { kind: "json", ...extract.pointer === void 0 ? {} : { pointer: extract.pointer } } };
+        return { ...file, extract: { kind: "json", ...extract.pointer === void 0 ? {} : { pointer: extract.pointer } } };
       }
       if (extract.kind === "regex" && validPattern(extract)) {
-        return { ...file2, extract: { ...extract, kind: "regex" } };
+        return { ...file, extract: { ...extract, kind: "regex" } };
       }
     }
     errors.push(issue(`${path2}.extract`, "提取器必须是 text、json 或合法的 regex"));
@@ -2477,18 +2477,18 @@ function normalizeDynamicSpec(spec, path2, errors, depth = 0) {
       errors.push(issue(`${path2}.source`, `正则非法、捕获组无效或索引键超过 ${MAX_REGEX_KEY_BYTES} 字节`));
       return void 0;
     }
-    const input2 = spec["input"];
-    if (isPlainObject(input2) && input2["kind"] === "literal" && typeof input2["value"] === "string") {
+    const input = spec["input"];
+    if (isPlainObject(input) && input["kind"] === "literal" && typeof input["value"] === "string") {
       return {
         kind: "regex",
         source: spec["source"],
         ...typeof spec["flags"] === "string" ? { flags: spec["flags"] } : {},
         ...typeof spec["group"] === "number" ? { group: spec["group"] } : {},
-        input: { kind: "literal", value: input2["value"] }
+        input: { kind: "literal", value: input["value"] }
       };
     }
-    if (isPlainObject(input2) && input2["kind"] === "ref") {
-      const ref = normalizeDynamicSpec(input2, `${path2}.input`, errors, depth + 1);
+    if (isPlainObject(input) && input["kind"] === "ref") {
+      const ref = normalizeDynamicSpec(input, `${path2}.input`, errors, depth + 1);
       if (ref?.kind !== "ref") return void 0;
       return {
         kind: "regex",
@@ -2567,30 +2567,30 @@ function normalizeRawValue(raw, path2, errors) {
   }
   return { kind: "static", value: raw };
 }
-function requiredAttributes(input2, id) {
+function requiredAttributes(input, id) {
   const base = [
     { name: "id", value: id },
-    { name: "scope", value: input2.scope }
+    { name: "scope", value: input.scope }
   ];
-  if (input2.kind === "memory") {
-    return [...base, { name: "category", value: input2.category }];
+  if (input.kind === "memory") {
+    return [...base, { name: "category", value: input.category }];
   }
-  if (input2.kind === "state") {
+  if (input.kind === "state") {
     return [
       ...base,
-      { name: "title", value: input2.title },
-      { name: "status", value: input2.status },
-      { name: "time", value: input2.time }
+      { name: "title", value: input.title },
+      { name: "status", value: input.status },
+      { name: "time", value: input.time }
     ];
   }
   return [
     ...base,
-    { name: "title", value: input2.title },
-    { name: "group", value: input2.group ?? [] }
+    { name: "title", value: input.title },
+    { name: "group", value: input.group ?? [] }
   ];
 }
-function validateScope(input2, errors) {
-  const scope = normalizeScope(input2);
+function validateScope(input, errors) {
+  const scope = normalizeScope(input);
   if (scope === void 0) {
     errors.push(issue("scope", '必须是 { kind: "global" } 或 { kind: "project", projectKey: "..." }'));
     return void 0;
@@ -2601,8 +2601,8 @@ function validateScope(input2, errors) {
   }
   return scope;
 }
-function validateProfileChain(input2, scope, errors) {
-  const attrs = input2.attrs ?? {};
+function validateProfileChain(input, scope, errors) {
+  const attrs = input.attrs ?? {};
   const hasRole = attrs["chainRole"] !== void 0;
   const hasOwner = attrs["profileOwner"] !== void 0;
   const hasKey = attrs["profileKey"] !== void 0;
@@ -2635,50 +2635,50 @@ function validateProfileChain(input2, scope, errors) {
     errors.push(issue("scope", "项目/工作区画像链必须使用 scope=project"));
   }
 }
-function normalizeWrite(input2, generatedId) {
+function normalizeWrite(input, generatedId) {
   const errors = [];
-  const kind = input2.kind;
-  const scope = validateScope(input2.scope, errors);
+  const kind = input.kind;
+  const scope = validateScope(input.scope, errors);
   if (scope === void 0) return { ok: false, errors };
-  let id = input2.id ?? generatedId;
+  let id = input.id ?? generatedId;
   if (id === void 0) id = newId(kind === "memory" ? "memory" : kind === "state" ? "state" : "chain");
   if (!isId(id)) errors.push(issue("id", "不是合法的 OMB id"));
   const prefix = kind === "memory" ? "mem_" : kind === "state" ? "st_" : "ch_";
   if (!id.startsWith(prefix)) errors.push(issue("id", `id 前缀必须是 ${prefix}`));
   let title;
   let status;
-  let time3;
+  let time2;
   let group;
   if (kind === "memory") {
-    if (!isCategory(input2.category)) errors.push(issue("category", `必须是 ${CATEGORIES.join("/")}`));
+    if (!isCategory(input.category)) errors.push(issue("category", `必须是 ${CATEGORIES.join("/")}`));
   } else if (kind === "state") {
-    title = normalizeTitle(input2.title);
+    title = normalizeTitle(input.title);
     if (title === void 0) errors.push(issue("title", `必须是 1-${MAX_TITLE} 字符`));
-    if (!isStateStatus(input2.status)) errors.push(issue("status", `必须是 ${STATE_STATUSES.join("/")}`));
-    else status = input2.status;
-    time3 = normalizeTime(input2.time);
-    if (time3 === void 0) errors.push(issue("time", "必须是可解析的时间"));
+    if (!isStateStatus(input.status)) errors.push(issue("status", `必须是 ${STATE_STATUSES.join("/")}`));
+    else status = input.status;
+    time2 = normalizeTime(input.time);
+    if (time2 === void 0) errors.push(issue("time", "必须是可解析的时间"));
   } else {
-    title = normalizeTitle(input2.title);
+    title = normalizeTitle(input.title);
     if (title === void 0) errors.push(issue("title", `必须是 1-${MAX_TITLE} 字符`));
-    group = normalizeGroup(input2.group ?? [], id);
+    group = normalizeGroup(input.group ?? [], id);
     if (group === void 0) errors.push(issue("group", "必须是去重、合法的实体 id 列表（允许空数组），且不能包含自己"));
   }
-  if (input2.confidence !== void 0 && (!Number.isFinite(input2.confidence) || input2.confidence < 0 || input2.confidence > 1)) {
+  if (input.confidence !== void 0 && (!Number.isFinite(input.confidence) || input.confidence < 0 || input.confidence > 1)) {
     errors.push(issue("confidence", "必须在 0 到 1 之间"));
   }
-  if (input2.origin !== void 0 && (typeof input2.origin !== "string" || input2.origin.trim().length === 0)) {
+  if (input.origin !== void 0 && (typeof input.origin !== "string" || input.origin.trim().length === 0)) {
     errors.push(issue("origin", "必须是非空字符串"));
   }
-  const requiredValues = requiredAttributes({ ...input2, scope, ...title !== void 0 ? { title } : {}, ...status !== void 0 ? { status } : {}, ...time3 !== void 0 ? { time: time3 } : {}, ...group !== void 0 ? { group } : {} }, id);
+  const requiredValues = requiredAttributes({ ...input, scope, ...title !== void 0 ? { title } : {}, ...status !== void 0 ? { status } : {}, ...time2 !== void 0 ? { time: time2 } : {}, ...group !== void 0 ? { group } : {} }, id);
   const attributes = requiredValues.map((item, index) => ({
     name: item.name,
     ordinal: index,
     value: { kind: "static", value: item.value },
     required: true,
-    source: input2.origin ?? "model"
+    source: input.origin ?? "model"
   }));
-  const optional2 = input2.attrs ?? {};
+  const optional2 = input.attrs ?? {};
   const optionalNames = Object.keys(optional2);
   if (optionalNames.length > MAX_ATTRIBUTES) errors.push(issue("attrs", `最多 ${MAX_ATTRIBUTES} 个可选属性`));
   let totalBytes = 0;
@@ -2722,13 +2722,13 @@ function normalizeWrite(input2, generatedId) {
       ordinal: nextOrdinal,
       value,
       required: false,
-      source: input2.origin ?? "model"
+      source: input.origin ?? "model"
     });
     nextOrdinal += 1;
   }
   if (kind === "chain") {
     const attrs = Object.fromEntries(Object.entries(optional2).map(([name, value]) => [name.trim(), value]));
-    validateProfileChain({ ...input2, attrs }, scope, errors);
+    validateProfileChain({ ...input, attrs }, scope, errors);
   }
   if (totalBytes > MAX_TOTAL_ATTRIBUTE_BYTES) errors.push(issue("attrs", `属性总量超过 ${MAX_TOTAL_ATTRIBUTE_BYTES} 字节`));
   if (kind === "memory" && nonEmpty === 0) errors.push(issue("attrs", "记忆至少需要一个非空可选属性"));
@@ -2739,9 +2739,9 @@ function normalizeWrite(input2, generatedId) {
       id,
       kind,
       scope,
-      origin: input2.origin ?? "model",
-      ...input2.confidence !== void 0 ? { confidence: input2.confidence } : {},
-      pinned: input2.pinned ?? false,
+      origin: input.origin ?? "model",
+      ...input.confidence !== void 0 ? { confidence: input.confidence } : {},
+      pinned: input.pinned ?? false,
       attributes,
       ...group !== void 0 ? { group } : {}
     }
@@ -3054,9 +3054,9 @@ async function acquireModule2() {
     sharedModulePromise = newQuickJSWASMModule2().then((module) => {
       sharedModule2 = module;
       return module;
-    }).catch((error62) => {
+    }).catch((error2) => {
       sharedModulePromise = void 0;
-      throw error62;
+      throw error2;
     });
   }
   return sharedModulePromise;
@@ -3065,7 +3065,7 @@ function invalidateModule2() {
   sharedModule2 = void 0;
   sharedModulePromise = void 0;
 }
-async function executeInSandbox(input2, candidates, perCandidateMs, executionStartedAt) {
+async function executeInSandbox(input, candidates, perCandidateMs, executionStartedAt) {
   const module = await acquireModule2();
   let runtime;
   let context;
@@ -3073,16 +3073,16 @@ async function executeInSandbox(input2, candidates, perCandidateMs, executionSta
   try {
     try {
       runtime = module.newRuntime();
-    } catch (error62) {
+    } catch (error2) {
       invalidateModule2();
-      throw error62;
+      throw error2;
     }
     runtime.setMemoryLimit(REGEX_MEMORY_LIMIT_BYTES);
     runtime.setMaxStackSize(REGEX_STACK_BYTES);
     context = runtime.newContext();
     runtime.setInterruptHandler(shouldInterruptAfterDeadline2(Date.now() + Math.max(1, perCandidateMs)));
     const inputResult = context.evalCode(
-      `globalThis.__ombRegexInput = ${jsStringLiteral(input2)}`,
+      `globalThis.__ombRegexInput = ${jsStringLiteral(input)}`,
       "omb-regex-input.js"
     );
     if (inputResult.error) {
@@ -3214,14 +3214,14 @@ var RegexService = class {
         durationMs: elapsed(),
         ...outcome.timedOut ? { reason: `正则执行超过 ${perCandidateMs}ms CPU 上限，已中断` } : {}
       };
-    } catch (error62) {
+    } catch (error2) {
       return {
         status: "engine-error",
         matchedIds: [],
         rejected,
         timedOutIds: [],
         durationMs: elapsed(),
-        reason: error62 instanceof Error ? error62.message : String(error62)
+        reason: error2 instanceof Error ? error2.message : String(error2)
       };
     } finally {
       this.gate.release();
@@ -3285,11 +3285,11 @@ function trimmedIds(ids) {
   }
   return result;
 }
-function adoptionReceiptHits(input2) {
-  const quarantined = new Set(trimmedIds(input2.quarantinedIds));
-  const dropped = new Set(trimmedIds(input2.droppedIds));
-  const kept = new Set(trimmedIds(input2.keptIds));
-  const hits = input2.hits ?? [];
+function adoptionReceiptHits(input) {
+  const quarantined = new Set(trimmedIds(input.quarantinedIds));
+  const dropped = new Set(trimmedIds(input.droppedIds));
+  const kept = new Set(trimmedIds(input.keptIds));
+  const hits = input.hits ?? [];
   const entities = [];
   const seen = /* @__PURE__ */ new Set();
   const push = (id) => {
@@ -3301,14 +3301,14 @@ function adoptionReceiptHits(input2) {
   for (const id of kept) push(id);
   for (const id of quarantined) push(id);
   for (const id of dropped) push(id);
-  const meta3 = /* @__PURE__ */ new Map();
+  const meta2 = /* @__PURE__ */ new Map();
   for (const hit of hits) {
     const id = hit.entityId.trim();
-    if (id.length === 0 || meta3.has(id)) continue;
-    meta3.set(id, hit);
+    if (id.length === 0 || meta2.has(id)) continue;
+    meta2.set(id, hit);
   }
   return entities.map((entityId) => {
-    const hit = meta3.get(entityId);
+    const hit = meta2.get(entityId);
     const disposition = quarantined.has(entityId) ? "quarantined" : dropped.has(entityId) ? "dropped" : kept.has(entityId) || hit !== void 0 ? "kept" : "dropped";
     return {
       entityId,
@@ -3431,11 +3431,11 @@ function auditActorKindOf(value) {
   if (normalized === "model" || normalized.startsWith("model:") || normalized.startsWith("model/")) return "model";
   return "model";
 }
-function auditTenantOf(input2) {
-  const canonical2 = (input2.projectKey ?? input2.projectIdentity?.projectId ?? "").trim();
+function auditTenantOf(input) {
+  const canonical2 = (input.projectKey ?? input.projectIdentity?.projectId ?? "").trim();
   if (canonical2.length === 0) return void 0;
   const aliases = /* @__PURE__ */ new Set([canonical2]);
-  for (const key of input2.projectIdentity?.legacyProjectKeys ?? []) {
+  for (const key of input.projectIdentity?.legacyProjectKeys ?? []) {
     const normalized = key.trim();
     if (normalized.length > 0) aliases.add(normalized);
   }
@@ -3477,16 +3477,16 @@ function entityAccessDecision(tenant, targets, intent = "modify") {
   }
   return ALLOWED;
 }
-function rollbackAccessDecision(input2) {
-  if (input2.facts.action === "denied") {
-    return deny("denied-audit", "越权拒绝记录不可回滚（会抹掉拒绝证据）", [...input2.facts.targetIds]);
+function rollbackAccessDecision(input) {
+  if (input.facts.action === "denied") {
+    return deny("denied-audit", "越权拒绝记录不可回滚（会抹掉拒绝证据）", [...input.facts.targetIds]);
   }
-  if (input2.facts.targetIds.length === 0) {
+  if (input.facts.targetIds.length === 0) {
     return deny("unverifiable-target", "越权回滚被拒绝：审计没有可验证的目标实体", []);
   }
-  const scoped = new Map(input2.targets.map((target) => [target.id, target.scope]));
-  const facts = input2.facts.targetIds.map((id) => ({ id, scope: scoped.get(id) }));
-  const decision = entityAccessDecision(input2.tenant, facts);
+  const scoped = new Map(input.targets.map((target) => [target.id, target.scope]));
+  const facts = input.facts.targetIds.map((id) => ({ id, scope: scoped.get(id) }));
+  const decision = entityAccessDecision(input.tenant, facts);
   if (decision.allowed) return decision;
   return {
     ...decision,
@@ -3503,10 +3503,10 @@ function duplicateCommandFailure(commandId) {
     details: { duplicateCommand: true, commandId }
   };
 }
-function duplicateCommandIdOf(error62) {
-  if (error62 === void 0 || error62 === null) return void 0;
-  const errorRecord = error62;
-  const candidate = errorRecord.error ?? error62;
+function duplicateCommandIdOf(error2) {
+  if (error2 === void 0 || error2 === null) return void 0;
+  const errorRecord = error2;
+  const candidate = errorRecord.error ?? error2;
   const details = candidate.details;
   if (!isPlainObject(details) || details["duplicateCommand"] !== true) return void 0;
   const commandId = details["commandId"];
@@ -3672,10 +3672,10 @@ var PostgresDb = class {
       const value = await work(client);
       await client.query("commit");
       return value;
-    } catch (error62) {
+    } catch (error2) {
       await client.query("rollback").catch(() => {
       });
-      throw error62;
+      throw error2;
     } finally {
       client.removeListener("error", consumeClientError);
       client.release();
@@ -3770,12 +3770,12 @@ async function bumpRetrieved(client, entityId, delta) {
     [entityId, delta]
   );
 }
-async function writeAdoptionReceipt(client, input2) {
-  const traceId = input2.traceId.trim();
-  if (traceId.length === 0 || !RECEIPT_KINDS.has(input2.kind)) return [];
-  const usedTokens = nonNegativeInteger(input2.usedTokens, 0);
-  const budgetTokens = input2.budgetTokens === void 0 ? null : nonNegativeInteger(input2.budgetTokens, 0);
-  const resolvedHits = adoptionReceiptHits({ ...input2, traceId });
+async function writeAdoptionReceipt(client, input) {
+  const traceId = input.traceId.trim();
+  if (traceId.length === 0 || !RECEIPT_KINDS.has(input.kind)) return [];
+  const usedTokens = nonNegativeInteger(input.usedTokens, 0);
+  const budgetTokens = input.budgetTokens === void 0 ? null : nonNegativeInteger(input.budgetTokens, 0);
+  const resolvedHits = adoptionReceiptHits({ ...input, traceId });
   const entityIds = [...new Set(resolvedHits.map((hit) => hit.entityId))];
   const present = /* @__PURE__ */ new Set();
   if (entityIds.length > 0) {
@@ -3805,18 +3805,18 @@ async function writeAdoptionReceipt(client, input2) {
            updated_at = now()`,
     [
       traceId,
-      trimOrUndefined(input2.receiptId) ?? null,
-      input2.kind,
-      trimOrUndefined(input2.sessionId) ?? null,
-      trimOrUndefined(input2.turnId) ?? null,
-      trimOrUndefined(input2.taskId) ?? null,
-      trimOrUndefined(input2.scenario) ?? null,
-      trimOrUndefined(input2.source) ?? null,
+      trimOrUndefined(input.receiptId) ?? null,
+      input.kind,
+      trimOrUndefined(input.sessionId) ?? null,
+      trimOrUndefined(input.turnId) ?? null,
+      trimOrUndefined(input.taskId) ?? null,
+      trimOrUndefined(input.scenario) ?? null,
+      trimOrUndefined(input.source) ?? null,
       budgetTokens,
       usedTokens,
-      input2.injected,
-      trimOrUndefined(input2.textHash) ?? null,
-      input2.text ?? ""
+      input.injected,
+      trimOrUndefined(input.textHash) ?? null,
+      input.text ?? ""
     ]
   );
   const existing = await client.query(
@@ -3836,7 +3836,7 @@ async function writeAdoptionReceipt(client, input2) {
          ) values ($1,$2,$3,$4,$5,$6,$7)
          on conflict (trace_id, entity_id) do nothing
          returning entity_id`,
-        [traceId, hit.entityId, resolved, ...metadata, input2.source ?? "receipt"]
+        [traceId, hit.entityId, resolved, ...metadata, input.source ?? "receipt"]
       );
       if ((inserted.rowCount ?? 0) > 0 && resolved === "kept") await bumpRetrieved(client, hit.entityId, 1);
     } else if (previous === resolved) {
@@ -3865,8 +3865,8 @@ async function writeAdoptionReceipt(client, input2) {
   }
   return kept;
 }
-async function recordAdoptionReceipt(db, input2) {
-  return db.transaction((client) => writeAdoptionReceipt(client, input2));
+async function recordAdoptionReceipt(db, input) {
+  return db.transaction((client) => writeAdoptionReceipt(client, input));
 }
 async function hasKeptReceipt(client, entityId, sessionId, traceId, taskId) {
   const result = await client.query(
@@ -3884,12 +3884,12 @@ async function hasKeptReceipt(client, entityId, sessionId, traceId, taskId) {
   );
   return (result.rowCount ?? 0) > 0;
 }
-async function recordReceiptExposure(db, input2) {
-  const entityId = input2.entityId.trim();
-  const sessionId = input2.sessionId.trim();
-  const taskId = trimOrUndefined(input2.taskId) ?? "session";
+async function recordReceiptExposure(db, input) {
+  const entityId = input.entityId.trim();
+  const sessionId = input.sessionId.trim();
+  const taskId = trimOrUndefined(input.taskId) ?? "session";
   if (entityId.length === 0 || sessionId.length === 0) return;
-  const traceId = trimOrUndefined(input2.traceId);
+  const traceId = trimOrUndefined(input.traceId);
   await db.transaction(async (client) => {
     if (!await hasKeptReceipt(client, entityId, sessionId, traceId, taskId)) return;
     if (traceId !== void 0) {
@@ -3942,12 +3942,12 @@ async function markRecallInjectedAudit(db, traceId) {
     [id]
   );
 }
-async function recordUsageEvidence(db, level, input2) {
-  const sessionId = input2.sessionId.trim();
-  const entityId = input2.entityId.trim();
+async function recordUsageEvidence(db, level, input) {
+  const sessionId = input.sessionId.trim();
+  const entityId = input.entityId.trim();
   if (sessionId.length === 0 || entityId.length === 0 || !EVIDENCE_LEVELS.has(level)) return;
-  const requestedTaskId = trimOrUndefined(input2.taskId);
-  const traceId = trimOrUndefined(input2.traceId);
+  const requestedTaskId = trimOrUndefined(input.taskId);
+  const traceId = trimOrUndefined(input.traceId);
   await db.transaction(async (client) => {
     if (!await hasKeptReceipt(client, entityId, sessionId, traceId, requestedTaskId)) return;
     let opportunity = await selectOpportunity(client, entityId, sessionId, requestedTaskId);
@@ -3970,7 +3970,7 @@ async function recordUsageEvidence(db, level, input2) {
     const utilizationTransition = level === "utilization" && opportunity.utilized_at === null;
     const validationTransition = level === "validation" && opportunity.validated_at === null;
     const refutationTransition = level === "refutation" && opportunity.refuted_at === null;
-    const candidateKind = level === "utilization" ? "entity-id" : input2.kind;
+    const candidateKind = level === "utilization" ? "entity-id" : input.kind;
     const referenceKind = opportunity.reference_kind === "entity-id" || candidateKind === "entity-id" ? "entity-id" : opportunity.reference_kind ?? candidateKind;
     await client.query(
       `update omb.usage_opportunity
@@ -3998,16 +3998,16 @@ async function recordUsageEvidence(db, level, input2) {
         traceId ?? null,
         referenceTransition,
         referenceKind,
-        input2.kind,
+        input.kind,
         utilizationTransition,
-        input2.source,
+        input.source,
         validationTransition,
-        input2.evidence === void 0 ? null : JSON.stringify(input2.evidence),
+        input.evidence === void 0 ? null : JSON.stringify(input.evidence),
         refutationTransition
       ]
     );
     if (traceId !== void 0) {
-      await writeRecallEvidence(client, level, { ...input2, traceId });
+      await writeRecallEvidence(client, level, { ...input, traceId });
     }
     const referencedBump = referenceTransition ? 1 : 0;
     const utilizedBump = utilizationTransition ? 1 : 0;
@@ -4064,9 +4064,9 @@ async function selectOpportunity(client, entityId, sessionId, taskId) {
   );
   return result.rows[0];
 }
-async function writeRecallEvidence(client, level, input2) {
-  const traceId = input2.traceId;
-  const evidence = input2.evidence === void 0 ? null : JSON.stringify(input2.evidence);
+async function writeRecallEvidence(client, level, input) {
+  const traceId = input.traceId;
+  const evidence = input.evidence === void 0 ? null : JSON.stringify(input.evidence);
   if (level === "reference") {
     await client.query(
       `update omb.recall_event
@@ -4074,7 +4074,7 @@ async function writeRecallEvidence(client, level, input2) {
               reference_kind = coalesce(reference_kind, $3),
               reference_source = coalesce(reference_source, $4)
         where trace_id = $1 and entity_id = $2`,
-      [traceId, input2.entityId, input2.kind, input2.source]
+      [traceId, input.entityId, input.kind, input.source]
     );
     return;
   }
@@ -4088,7 +4088,7 @@ async function writeRecallEvidence(client, level, input2) {
               utilization_kind = coalesce(utilization_kind, $3),
               utilization_source = coalesce(utilization_source, $4)
         where trace_id = $1 and entity_id = $2`,
-      [traceId, input2.entityId, input2.kind, input2.source]
+      [traceId, input.entityId, input.kind, input.source]
     );
     return;
   }
@@ -4105,7 +4105,7 @@ async function writeRecallEvidence(client, level, input2) {
               adopted_at = coalesce(adopted_at, now()),
               adoption_kind = coalesce(adoption_kind, 'validated:' || $3)
         where trace_id = $1 and entity_id = $2`,
-      [traceId, input2.entityId, input2.kind, input2.source, evidence]
+      [traceId, input.entityId, input.kind, input.source, evidence]
     );
     return;
   }
@@ -4119,7 +4119,7 @@ async function writeRecallEvidence(client, level, input2) {
             refutation_source = coalesce(refutation_source, $4),
             refutation_evidence = coalesce(refutation_evidence, $5::jsonb)
       where trace_id = $1 and entity_id = $2`,
-    [traceId, input2.entityId, input2.kind, input2.source, evidence]
+    [traceId, input.entityId, input.kind, input.source, evidence]
   );
 }
 
@@ -4269,13 +4269,13 @@ var DependencyInvalidator = class {
     };
   }
 };
-function planLevel(planned, input2) {
-  const sourceSet = new Set(input2.sources);
+function planLevel(planned, input) {
+  const sourceSet = new Set(input.sources);
   const marked = /* @__PURE__ */ new Set();
-  const reason = input2.truncated ? dependencyTruncatedReason(input2.operation, input2.rootEntityId) : dependencyStaleReason(input2.operation, input2.rootEntityId);
-  for (const edge of input2.edges) {
+  const reason = input.truncated ? dependencyTruncatedReason(input.operation, input.rootEntityId) : dependencyStaleReason(input.operation, input.rootEntityId);
+  for (const edge of input.edges) {
     if (!sourceSet.has(edge.sourceEntityId)) continue;
-    const declared = input2.attributes.get(edge.sourceEntityId) ?? [];
+    const declared = input.attributes.get(edge.sourceEntityId) ?? [];
     const candidates = edge.sourceAttrName.length === 0 ? declared : declared.filter((attribute) => attribute.name === edge.sourceAttrName && attribute.ordinal === edge.sourceOrdinal);
     for (const attribute of candidates) {
       const key = dependencyMarkKey(edge.sourceEntityId, attribute.name, attribute.ordinal);
@@ -4284,11 +4284,11 @@ function planLevel(planned, input2) {
         entityId: edge.sourceEntityId,
         attrName: attribute.name,
         ordinal: attribute.ordinal,
-        depth: input2.depth,
+        depth: input.depth,
         reason,
-        rootEntityId: input2.rootEntityId,
-        operation: input2.operation,
-        markedAt: input2.markedAt
+        rootEntityId: input.rootEntityId,
+        operation: input.operation,
+        markedAt: input.markedAt
       });
       marked.add(edge.sourceEntityId);
     }
@@ -4308,11 +4308,11 @@ function memoryRequestTopic(text2) {
   const prefix = MEMORY_REQUEST.exec(text2);
   return prefix ? text2.slice(prefix[0].length).trim() : void 0;
 }
-function normalizeText(input2) {
-  return input2.normalize("NFKC").trim().toLowerCase();
+function normalizeText(input) {
+  return input.normalize("NFKC").trim().toLowerCase();
 }
-function tokenize(input2, maxTokens = 512) {
-  const text2 = normalizeText(input2);
+function tokenize(input, maxTokens = 512) {
+  const text2 = normalizeText(input);
   if (text2.length === 0) return [];
   const tokens = /* @__PURE__ */ new Set();
   let start = -1;
@@ -4340,20 +4340,20 @@ function tokenize(input2, maxTokens = 512) {
   flushLatin(text2.length);
   return [...tokens];
 }
-function searchText(input2, maxTokens = 2048) {
-  return tokenize(input2, maxTokens).join(" ");
+function searchText(input, maxTokens = 2048) {
+  return tokenize(input, maxTokens).join(" ");
 }
-function estimateTokens(input2) {
-  if (input2.length === 0) return 0;
+function estimateTokens(input) {
+  if (input.length === 0) return 0;
   let cjk = 0;
-  for (const ch of input2) if (CJK.test(ch)) cjk += 1;
-  const other = Math.max(0, input2.length - cjk);
+  for (const ch of input) if (CJK.test(ch)) cjk += 1;
+  const other = Math.max(0, input.length - cjk);
   return Math.ceil(cjk / 1.5 + other / 4);
 }
-function extractQuerySignals(input2) {
-  const paths = [...input2.matchAll(/(?:[A-Za-z]:\\[^\s"'`]+|\/(?:[\w.-]+\/)+[\w.-]+)/g)].map((match) => match[0]).slice(0, 12);
-  const identifiers = [...input2.matchAll(/\b[A-Za-z_][A-Za-z0-9_.-]{2,}\b/g)].map((match) => match[0]).filter((value) => !/^(the|and|for|with|this|that|from|into)$/i.test(value)).slice(0, 24);
-  const errorCodes = [...input2.matchAll(/\b(?:E[A-Z0-9_]{3,}|[A-Z]+_[A-Z0-9_]{3,}|[45]\d{2})\b/g)].map((match) => match[0]).slice(0, 12);
+function extractQuerySignals(input) {
+  const paths = [...input.matchAll(/(?:[A-Za-z]:\\[^\s"'`]+|\/(?:[\w.-]+\/)+[\w.-]+)/g)].map((match) => match[0]).slice(0, 12);
+  const identifiers = [...input.matchAll(/\b[A-Za-z_][A-Za-z0-9_.-]{2,}\b/g)].map((match) => match[0]).filter((value) => !/^(the|and|for|with|this|that|from|into)$/i.test(value)).slice(0, 24);
+  const errorCodes = [...input.matchAll(/\b(?:E[A-Z0-9_]{3,}|[A-Z]+_[A-Z0-9_]{3,}|[45]\d{2})\b/g)].map((match) => match[0]).slice(0, 12);
   return { paths, identifiers, errorCodes };
 }
 
@@ -4457,11 +4457,11 @@ function autoArchivedAt(kind, attributes, now) {
   const status = attributeValue2(attributes, "status");
   return typeof status === "string" && isStateStatus(status) && shouldAutoArchive(status) ? now : null;
 }
-function buildViewValues(input2, _derived, options) {
-  const scope = input2.scope;
+function buildViewValues(input, _derived, options) {
+  const scope = input.scope;
   const projectKey = scope.kind === "global" ? "" : scope.projectKey;
-  const attributes = options.attributes ?? input2.attributes;
-  const kind = options.kindOverride ?? input2.kind;
+  const attributes = options.attributes ?? input.attributes;
+  const kind = options.kindOverride ?? input.kind;
   const categoryValue2 = attributeValue2(attributes, "category");
   const statusValue3 = attributeValue2(attributes, "status");
   const timeValue = attributeValue2(attributes, "time");
@@ -4483,7 +4483,7 @@ function buildViewValues(input2, _derived, options) {
   const derivedText = deriveSearchText(attributes);
   const preview2 = previewOf2(attributes, title);
   return {
-    entityId: input2.id,
+    entityId: input.id,
     kind,
     category,
     scope: scope.kind,
@@ -4516,11 +4516,11 @@ function versionConflict(details) {
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString();
 }
-function mapPgError(error62) {
-  if (error62 instanceof OmbFailure) return error62;
-  const record2 = typeof error62 === "object" && error62 !== null ? error62 : {};
+function mapPgError(error2) {
+  if (error2 instanceof OmbFailure) return error2;
+  const record2 = typeof error2 === "object" && error2 !== null ? error2 : {};
   const code = typeof record2["code"] === "string" ? record2["code"] : void 0;
-  const message = error62 instanceof Error ? error62.message : String(error62);
+  const message = error2 instanceof Error ? error2.message : String(error2);
   if (code === "23505") return new OmbFailure(conflict(message));
   if (code === "23503") return new OmbFailure(conflict(message));
   if (code === "57014") return new OmbFailure({ code: "db-unavailable", message: `数据库语句超时：${message}`, retryable: true });
@@ -4800,7 +4800,7 @@ async function selectAttributes(queryable, entityId) {
 }
 function buildViewFromRows(row, attributes, now, archivedAt) {
   const entity = mapEntity(row, attributes);
-  const input2 = {
+  const input = {
     id: row.id,
     kind: row.kind === "state_version" ? "state" : row.kind,
     scope: scopeOf(entity),
@@ -4812,7 +4812,7 @@ function buildViewFromRows(row, attributes, now, archivedAt) {
   const triggers = deriveTriggers(attributes);
   const references = deriveReferences(attributes);
   const view = buildViewValues(
-    input2,
+    input,
     { searchText: deriveSearchText(attributes), triggers },
     {
       now,
@@ -5240,8 +5240,8 @@ var LexicalStatistics = class {
     this.expires = performance.now() + (rows.length ? 3e4 : 5e3);
   }
 };
-function frontierSql(input2) {
-  const { terms: terms2, hot, anchors, filter, params, size, limit, fine } = input2;
+function frontierSql(input) {
+  const { terms: terms2, hot, anchors, filter, params, size, limit, fine } = input;
   const query = (text2) => `to_tsquery('simple', $${params.push(text2)})`;
   const all = query(terms2.join(" | "));
   const k = `$${params.push(limit)}`;
@@ -5303,11 +5303,11 @@ function optionalText(attributes) {
 function queryTokensOf(text2) {
   return tokenize(text2, SIMILAR_QUERY_TOKEN_LIMIT).filter((token) => token.length >= 2 && token.length <= SIMILAR_QUERY_TOKEN_MAX_LENGTH && TSQUERY_TOKEN.test(token));
 }
-function similarCandidateQuery(input2) {
-  const text2 = optionalText(input2.attributes);
+function similarCandidateQuery(input) {
+  const text2 = optionalText(input.attributes);
   const tokens = queryTokensOf(text2);
   if (tokens.length === 0) return void 0;
-  const search = text2.slice(0, SIMILAR_SEARCH_TEXT_MAX) || input2.title || "";
+  const search = text2.slice(0, SIMILAR_SEARCH_TEXT_MAX) || input.title || "";
   const minShared = Math.min(2, tokens.length);
   return {
     text: `
@@ -5353,8 +5353,8 @@ function similarCandidateQuery(input2) {
       order by (archived_at is not null) asc, position asc
     `,
     values: [
-      input2.entityId,
-      input2.kind,
+      input.entityId,
+      input.kind,
       tokens.join(" | "),
       SIMILAR_CANDIDATE_LIMIT,
       search,
@@ -5397,8 +5397,8 @@ function similarAttributesQuery(names) {
     values: [names]
   };
 }
-async function findSimilar(queryable, input2) {
-  const attributeNames = optionalAttributes(input2.attributes).map((attribute) => attribute.name);
+async function findSimilar(queryable, input) {
+  const attributeNames = optionalAttributes(input.attributes).map((attribute) => attribute.name);
   const attributesQuery = attributeNames.length > 0 ? similarAttributesQuery(attributeNames) : void 0;
   const similarAttributes = attributesQuery === void 0 ? [] : (await queryable.query(
     attributesQuery.text,
@@ -5408,7 +5408,7 @@ async function findSimilar(queryable, input2) {
     usageCount: Number(row.usage_count),
     similarity: Number(row.similarity)
   }));
-  const candidateQuery = similarCandidateQuery(input2);
+  const candidateQuery = similarCandidateQuery(input);
   if (candidateQuery === void 0) {
     return { similarAttributes, similarEntities: [], archivedMatches: [] };
   }
@@ -5498,8 +5498,8 @@ async function linkBestOverlap(deps, entity, mode, signal) {
           if (hit.rawScore >= 0.9 && hit.rawScore <= 1) candidates.set(hit.entityId, hit.rawScore);
         }
       }
-    } catch (error62) {
-      deps.logger?.warn("重叠关联向量近邻失败，退回全文判断", error62);
+    } catch (error2) {
+      deps.logger?.warn("重叠关联向量近邻失败，退回全文判断", error2);
     }
   }
   let best;
@@ -5538,8 +5538,8 @@ async function invalidateQuietly(deps, entityId, invalidate) {
   if (invalidate === void 0) return;
   try {
     await invalidate(entityId);
-  } catch (error62) {
-    deps.logger?.warn("旧向量失效失败", error62);
+  } catch (error2) {
+    deps.logger?.warn("旧向量失效失败", error2);
   }
 }
 async function populateEmbedding(deps, entityId, text2, options = {}) {
@@ -5557,8 +5557,8 @@ async function populateEmbedding(deps, entityId, text2, options = {}) {
       await invalidateQuietly(deps, entityId, options.invalidate);
       await deps.jobs.enqueue("omb.embed", { entityId, text: text2 }, { singletonKey: `embed:${entityId}`, retryLimit: 3 });
       return "queued";
-    } catch (error62) {
-      deps.logger?.warn("嵌入任务入队失败，改为同步嵌入", error62);
+    } catch (error2) {
+      deps.logger?.warn("嵌入任务入队失败，改为同步嵌入", error2);
     }
   }
   try {
@@ -5567,8 +5567,8 @@ async function populateEmbedding(deps, entityId, text2, options = {}) {
     if (vector === void 0) return "failed";
     await deps.store.upsertEmbedding(entityId, embedder.model, embedder.dims, vector, options.expectedRevision, text2);
     return "done";
-  } catch (error62) {
-    deps.logger?.warn("同步嵌入失败", error62);
+  } catch (error2) {
+    deps.logger?.warn("同步嵌入失败", error2);
     return "failed";
   }
 }
@@ -5749,7 +5749,7 @@ var ProjectionReadApi = class {
   beginWait(remainingMs) {
     let finish = () => {
     };
-    const promise2 = new Promise((resolve4) => {
+    const promise = new Promise((resolve4) => {
       let settled = false;
       const settle2 = () => {
         if (settled) return;
@@ -5763,7 +5763,7 @@ var ProjectionReadApi = class {
       this.waiters.add(listener);
       finish = listener;
     });
-    return { promise: promise2, cancel: () => finish() };
+    return { promise, cancel: () => finish() };
   }
   resolveWaiters() {
     const waiters = [...this.waiters];
@@ -5887,21 +5887,21 @@ var ReactionRegistry = class {
       try {
         await reaction.run(event, ctx);
         ran.push(reaction.name);
-      } catch (error62) {
-        failures.push({ name: reaction.name, error: errorMessage(error62) });
+      } catch (error2) {
+        failures.push({ name: reaction.name, error: errorMessage(error2) });
       }
     }
     if (failures.length === 0) return { kind: "ok", ran };
     return { kind: "failed", ran, failures };
   }
 };
-function errorMessage(error62) {
-  if (error62 instanceof Error) return error62.message.length > 0 ? error62.message : error62.name;
-  if (typeof error62 === "string") return error62;
+function errorMessage(error2) {
+  if (error2 instanceof Error) return error2.message.length > 0 ? error2.message : error2.name;
+  if (typeof error2 === "string") return error2;
   try {
-    return JSON.stringify(error62) ?? String(error62);
+    return JSON.stringify(error2) ?? String(error2);
   } catch {
-    return String(error62);
+    return String(error2);
   }
 }
 
@@ -6006,8 +6006,8 @@ var OutboxRelay = class {
     if (this.deps.wake !== void 0) {
       try {
         this.unsubscribe = this.deps.wake.subscribe(() => this.wake());
-      } catch (error62) {
-        this.deps.logger?.warn("outbox wake source subscribe 失败", errorMessage(error62));
+      } catch (error2) {
+        this.deps.logger?.warn("outbox wake source subscribe 失败", errorMessage(error2));
       }
     }
     this.loop = this.runLoop();
@@ -6092,8 +6092,8 @@ var OutboxRelay = class {
         if (this.stopping) break;
         if (summary.claimed > 0) continue;
         await this.waiter.waitForNext(this.deps.store, this.deps.clock);
-      } catch (error62) {
-        this.lastError = errorMessage(error62);
+      } catch (error2) {
+        this.lastError = errorMessage(error2);
         this.deps.logger?.error("outbox relay 批处理失败", this.lastError);
         if (this.stopping) break;
         await this.waiter.wait(DB_RETRY_DELAY_MS);
@@ -6127,11 +6127,11 @@ var OutboxRelay = class {
     let result;
     try {
       result = await this.deps.registry.dispatch(event, context);
-    } catch (error62) {
+    } catch (error2) {
       result = {
         kind: "failed",
         ran: [],
-        failures: [{ name: "(registry)", error: errorMessage(error62) }]
+        failures: [{ name: "(registry)", error: errorMessage(error2) }]
       };
     }
     if (result.kind === "ok") {
@@ -6261,8 +6261,8 @@ var ProjectionWorker = class {
     if (this.deps.wake !== void 0) {
       try {
         this.unsubscribe = this.deps.wake.subscribe(() => this.wake());
-      } catch (error62) {
-        this.deps.logger?.warn("projection wake source subscribe 失败", errorMessage(error62));
+      } catch (error2) {
+        this.deps.logger?.warn("projection wake source subscribe 失败", errorMessage(error2));
       }
     }
     this.loop = this.runLoop();
@@ -6349,8 +6349,8 @@ var ProjectionWorker = class {
         if (this.stopping) break;
         if (summary.claimed > 0) continue;
         await this.waitForWake();
-      } catch (error62) {
-        this.lastError = errorMessage(error62);
+      } catch (error2) {
+        this.lastError = errorMessage(error2);
         this.deps.logger?.error("projection worker 批处理失败", this.lastError);
         if (this.stopping) break;
         await this.waitForWake();
@@ -6404,8 +6404,8 @@ var ProjectionWorker = class {
     let outcome;
     try {
       outcome = await projector.project(task);
-    } catch (error62) {
-      await this.failTask(task, errorMessage(error62), summary);
+    } catch (error2) {
+      await this.failTask(task, errorMessage(error2), summary);
       return;
     }
     const completed = await this.deps.store.complete(task);
@@ -6421,9 +6421,9 @@ var ProjectionWorker = class {
     if (outcome.sourceUpdatedAt === void 0) return;
     try {
       await this.deps.store.advanceWatermark(task.projection, outcome.sourceUpdatedAt);
-    } catch (error62) {
+    } catch (error2) {
       summary.watermarkErrors += 1;
-      this.lastError = errorMessage(error62);
+      this.lastError = errorMessage(error2);
       this.deps.logger?.error("projection 水位推进失败", {
         projection: task.projection,
         watermark: outcome.sourceUpdatedAt
@@ -6595,10 +6595,10 @@ var PostgresListenNotifier = class {
     });
     this.connectAttempts += 1;
     let lost = false;
-    const drop = (error62) => {
+    const drop = (error2) => {
       if (lost) return;
       lost = true;
-      if (error62 !== void 0) this.lastError = errorMessage2(error62);
+      if (error2 !== void 0) this.lastError = errorMessage2(error2);
       const wasCurrent = this.client === client;
       if (wasCurrent) this.client = void 0;
       void client.end().catch(() => {
@@ -6609,16 +6609,16 @@ var PostgresListenNotifier = class {
       if (message.channel !== this.config.channel) return;
       this.dispatch(this.listeners);
     });
-    client.on("error", (error62) => drop(error62));
+    client.on("error", (error2) => drop(error2));
     client.on("end", () => drop());
     try {
       await client.connect();
       await client.query(`listen ${this.config.channel}`);
-    } catch (error62) {
+    } catch (error2) {
       lost = true;
       await client.end().catch(() => {
       });
-      throw error62;
+      throw error2;
     }
     if (this.closed || lost) {
       await client.end().catch(() => {
@@ -6646,8 +6646,8 @@ var PostgresListenNotifier = class {
     }
   }
 };
-function errorMessage2(error62) {
-  const message = error62 instanceof Error ? error62.message : String(error62);
+function errorMessage2(error2) {
+  const message = error2 instanceof Error ? error2.message : String(error2);
   const text2 = message.replace(/\s+/g, " ").trim();
   return text2.length <= 200 ? text2 : `${text2.slice(0, 200)}…`;
 }
@@ -7031,33 +7031,33 @@ var PostgresProjectionTaskStore = class {
   constructor(db) {
     this.db = db;
   }
-  async enqueue(input2, tx) {
+  async enqueue(input, tx) {
     const executor = executorFor(tx, this.db);
     const inserted = await executor.query(PROJECTION_ENQUEUE_SQL, [
-      input2.entityId,
-      input2.projection,
-      input2.revision,
-      input2.availableAt === void 0 ? null : input2.availableAt.toISOString()
+      input.entityId,
+      input.projection,
+      input.revision,
+      input.availableAt === void 0 ? null : input.availableAt.toISOString()
     ]);
     const row = inserted.rows[0];
     if (row !== void 0) {
-      await notifyProjection(executor, input2.projection);
+      await notifyProjection(executor, input.projection);
       return {
-        entityId: input2.entityId,
-        projection: input2.projection,
+        entityId: input.entityId,
+        projection: input.projection,
         revision: Number(row.revision),
         status: asTaskStatus(row.status),
         changed: true
       };
     }
-    const existing = await executor.query(PROJECTION_TASK_STATE_SQL, [input2.entityId, input2.projection]);
+    const existing = await executor.query(PROJECTION_TASK_STATE_SQL, [input.entityId, input.projection]);
     const current = existing.rows[0];
     if (current === void 0) {
-      throw new Error(`projection enqueue 未插入也未找到已存在行：${input2.entityId}/${input2.projection}`);
+      throw new Error(`projection enqueue 未插入也未找到已存在行：${input.entityId}/${input.projection}`);
     }
     return {
-      entityId: input2.entityId,
-      projection: input2.projection,
+      entityId: input.entityId,
+      projection: input.projection,
       revision: Number(current.revision),
       status: asTaskStatus(current.status),
       changed: false
@@ -7083,14 +7083,14 @@ var PostgresProjectionTaskStore = class {
     await notifyProjection(this.db, task.projection);
     return true;
   }
-  async fail(input2) {
+  async fail(input) {
     const result = await this.db.query(PROJECTION_FAIL_SQL, [
-      input2.task.entityId,
-      input2.task.projection,
-      input2.dead === true ? "dead" : "pending",
-      input2.retryAt === void 0 ? null : input2.retryAt.toISOString(),
-      errorText(input2.error),
-      input2.task.attempts
+      input.task.entityId,
+      input.task.projection,
+      input.dead === true ? "dead" : "pending",
+      input.retryAt === void 0 ? null : input.retryAt.toISOString(),
+      errorText(input.error),
+      input.task.attempts
     ]);
     return result.rowCount === 1;
   }
@@ -7424,7 +7424,7 @@ async function appendAuditRow(client, entry, event) {
     select hash from omb.audit_log where hash is not null order by id desc limit 1`);
   if (!Array.isArray(locked) || !locked[1]) throw new OmbFailure(internal("未取得审计链头"));
   const prevHash = locked[1].rows[0]?.hash ?? null;
-  const hash4 = auditChainHash(prevHash, entry);
+  const hash3 = auditChainHash(prevHash, entry);
   const insert = `insert into omb.audit_log (
        actor, action, target_ids, before, after, inverse, job_id,
        command_id, stream_id, stream_version, event_type, revision,
@@ -7461,13 +7461,13 @@ async function appendAuditRow(client, entry, event) {
       entry.expectedRevision ?? null,
       entry.currentRevision ?? null,
       prevHash,
-      hash4,
+      hash3,
       ...event === void 0 ? [] : [JSON.stringify(event), OUTBOX_NOTIFY_CHANNEL]
     ]
   );
   const row = result.rows[0];
   if (row === void 0) throw new OmbFailure(internal("审计写入没有返回行"));
-  return { id: Number(row.id), hash: hash4, createdAt: row.created_at };
+  return { id: Number(row.id), hash: hash3, createdAt: row.created_at };
 }
 async function insertAudit(client, entry) {
   const inserted = await appendAuditRow(client, {
@@ -7485,33 +7485,33 @@ async function insertAudit(client, entry) {
   });
   return inserted.id;
 }
-async function insertEvent(client, input2) {
+async function insertEvent(client, input) {
   const event = {
-    streamId: input2.streamId,
-    streamVersion: input2.streamVersion,
-    type: input2.eventType,
-    actor: input2.meta.actor,
-    origin: input2.meta.origin,
-    payload: input2.payload,
-    ...input2.inverse !== void 0 ? { inverse: input2.inverse } : {}
+    streamId: input.streamId,
+    streamVersion: input.streamVersion,
+    type: input.eventType,
+    actor: input.meta.actor,
+    origin: input.meta.origin,
+    payload: input.payload,
+    ...input.inverse !== void 0 ? { inverse: input.inverse } : {}
   };
   const inserted = await appendAuditRow(client, {
-    actor: input2.meta.actor.id,
-    action: input2.action,
-    targetIds: input2.targetIds,
-    ...input2.before === void 0 ? {} : { before: input2.before },
-    ...input2.after === void 0 ? {} : { after: input2.after },
-    ...input2.inverse === void 0 ? {} : { inverse: input2.inverse },
-    commandId: input2.meta.commandId,
-    streamId: input2.streamId,
-    streamVersion: input2.streamVersion,
-    eventType: input2.eventType,
-    revision: input2.streamVersion,
-    correlationId: input2.meta.correlationId,
-    causationId: input2.meta.causationId ?? null,
-    actorKind: input2.meta.actor.kind,
-    source: input2.meta.origin,
-    expectedRevision: input2.meta.expectedRevision ?? null
+    actor: input.meta.actor.id,
+    action: input.action,
+    targetIds: input.targetIds,
+    ...input.before === void 0 ? {} : { before: input.before },
+    ...input.after === void 0 ? {} : { after: input.after },
+    ...input.inverse === void 0 ? {} : { inverse: input.inverse },
+    commandId: input.meta.commandId,
+    streamId: input.streamId,
+    streamVersion: input.streamVersion,
+    eventType: input.eventType,
+    revision: input.streamVersion,
+    correlationId: input.meta.correlationId,
+    causationId: input.meta.causationId ?? null,
+    actorKind: input.meta.actor.kind,
+    source: input.meta.origin,
+    expectedRevision: input.meta.expectedRevision ?? null
   }, event);
   return { ...event, id: String(inserted.id), seq: inserted.id, occurredAt: iso(inserted.createdAt) };
 }
@@ -7713,13 +7713,13 @@ function attributeCanonical(attribute) {
   if (attribute.value.kind === "dynamic") return `dynamic:${canonicalJson2(attribute.value.spec)}`;
   return `static:${canonicalJson2(attribute.value.value)}`;
 }
-function contentFingerprint(input2) {
-  if (input2.kind !== "memory") return void 0;
+function contentFingerprint(input) {
+  if (input.kind !== "memory") return void 0;
   const parts = [
-    `kind:${input2.kind}`,
-    `scope:${input2.scope.kind}:${scopeKey(input2.scope)}`
+    `kind:${input.kind}`,
+    `scope:${input.scope.kind}:${scopeKey(input.scope)}`
   ];
-  const ordered = [...input2.attributes].sort((a, b) => {
+  const ordered = [...input.attributes].sort((a, b) => {
     if (a.required !== b.required) return a.required ? -1 : 1;
     if (a.required || a.name === b.name) return a.ordinal - b.ordinal;
     return a.name < b.name ? -1 : 1;
@@ -7742,21 +7742,21 @@ var MAX_DETAIL = 2e3;
 function clampConfidence(value) {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0.5;
 }
-function normalizeEvidence(input2) {
-  if (!EVIDENCE_SOURCE_TYPES.includes(input2.sourceType)) return void 0;
-  const sourceId = typeof input2.sourceId === "string" ? input2.sourceId.trim() : "";
+function normalizeEvidence(input) {
+  if (!EVIDENCE_SOURCE_TYPES.includes(input.sourceType)) return void 0;
+  const sourceId = typeof input.sourceId === "string" ? input.sourceId.trim() : "";
   if (sourceId.length === 0) return void 0;
-  const observed = typeof input2.observedAt === "string" ? Date.parse(input2.observedAt) : Number.NaN;
+  const observed = typeof input.observedAt === "string" ? Date.parse(input.observedAt) : Number.NaN;
   if (!Number.isFinite(observed)) return void 0;
-  const subjectKey = typeof input2.subjectKey === "string" ? input2.subjectKey.trim() : "";
-  const detail = typeof input2.detail === "string" ? input2.detail.trim() : "";
+  const subjectKey = typeof input.subjectKey === "string" ? input.subjectKey.trim() : "";
+  const detail = typeof input.detail === "string" ? input.detail.trim() : "";
   return {
-    sourceType: input2.sourceType,
+    sourceType: input.sourceType,
     sourceId: sourceId.slice(0, MAX_SOURCE_ID),
     observedAt: new Date(observed).toISOString(),
-    ...typeof input2.contentHash === "string" && input2.contentHash.trim().length > 0 ? { contentHash: input2.contentHash.trim() } : {},
-    confidence: clampConfidence(input2.confidence),
-    verificationStatus: EVIDENCE_VERIFICATION_STATUSES.includes(input2.verificationStatus ?? "") ? input2.verificationStatus : "unverified",
+    ...typeof input.contentHash === "string" && input.contentHash.trim().length > 0 ? { contentHash: input.contentHash.trim() } : {},
+    confidence: clampConfidence(input.confidence),
+    verificationStatus: EVIDENCE_VERIFICATION_STATUSES.includes(input.verificationStatus ?? "") ? input.verificationStatus : "unverified",
     ...subjectKey.length > 0 ? { subjectKey: subjectKey.slice(0, MAX_SUBJECT_KEY) } : {},
     ...detail.length > 0 ? { detail: detail.slice(0, MAX_DETAIL) } : {}
   };
@@ -7804,18 +7804,18 @@ function isEvidenceVerificationStatus(value) {
 }
 
 // packages/v7/src/adapters/postgres/writer-evidence.ts
-function contentHashOf(input2) {
-  const fingerprint3 = contentFingerprint(input2);
+function contentHashOf(input) {
+  const fingerprint3 = contentFingerprint(input);
   if (fingerprint3 === void 0) return null;
   return createHash3("sha256").update(fingerprint3).digest("hex");
 }
 async function insertEvidence(client, entityId, evidence, contentHash) {
   if (evidence === void 0 || evidence.length === 0) return;
-  const hash4 = contentHash ?? "";
+  const hash3 = contentHash ?? "";
   for (const raw of evidence) {
     const normalized = normalizeEvidence(raw);
     if (normalized === void 0) continue;
-    if (hash4.length === 0) continue;
+    if (hash3.length === 0) continue;
     await client.query(
       `insert into omb.evidence (
          id, entity_id, source_type, source_id, observed_at, content_hash,
@@ -7828,7 +7828,7 @@ async function insertEvidence(client, entityId, evidence, contentHash) {
         normalized.sourceType,
         normalized.sourceId,
         normalized.observedAt,
-        hash4,
+        hash3,
         normalized.confidence ?? 0.5,
         normalized.verificationStatus ?? "unverified",
         normalized.subjectKey ?? "",
@@ -7896,54 +7896,54 @@ async function firstAvailableAssociation(client, plans) {
     });
   });
 }
-async function createLinkCommand(client, input2, meta3, basis) {
-  if (input2.fromId === input2.toId) throw new OmbFailure(conflict("不能链接到自己"));
-  const relation = input2.relation.trim();
+async function createLinkCommand(client, input, meta2, basis) {
+  if (input.fromId === input.toId) throw new OmbFailure(conflict("不能链接到自己"));
+  const relation = input.relation.trim();
   if (relation.length === 0 || relation.length > 64) throw new OmbFailure(conflict("relation 必须是 1-64 字符"));
   if (relation === "supersedes") {
     throw new OmbFailure(conflict("supersedes 必须通过取代（omb_link relation=supersedes / omb_admin action=supersede）建立"));
   }
   const endpoints = await client.query(
     "select * from omb.entity where id = any($1::text[]) order by id for key share",
-    [[input2.fromId, input2.toId]]
+    [[input.fromId, input.toId]]
   );
-  if (endpoints.rowCount !== 2 || (await pendingTransferIds(client, [input2.fromId, input2.toId])).size !== 0) {
+  if (endpoints.rowCount !== 2 || (await pendingTransferIds(client, [input.fromId, input.toId])).size !== 0) {
     throw new OmbFailure(notFound("链接端点不存在"));
   }
-  if (input2.allowArchived !== true && endpoints.rows.some((row) => row.archived_at !== null)) {
+  if (input.allowArchived !== true && endpoints.rows.some((row) => row.archived_at !== null)) {
     throw new OmbFailure({ code: "archived", message: "不能链接已归档实体" });
   }
-  if (meta3.expectedRevision !== void 0) {
-    const from = endpoints.rows.find((row) => row.id === input2.fromId);
-    if (from === void 0) throw new OmbFailure(notFound(`链接端点不存在：${input2.fromId}`));
-    if (Number(from.revision) !== meta3.expectedRevision) {
-      throw revisionConflict(meta3.expectedRevision, Number(from.revision), {
+  if (meta2.expectedRevision !== void 0) {
+    const from = endpoints.rows.find((row) => row.id === input.fromId);
+    if (from === void 0) throw new OmbFailure(notFound(`链接端点不存在：${input.fromId}`));
+    if (Number(from.revision) !== meta2.expectedRevision) {
+      throw revisionConflict(meta2.expectedRevision, Number(from.revision), {
         entityId: from.id,
-        actor: meta3.actor,
-        source: meta3.origin,
-        conflictingFields: [{ field: "revision", incoming: meta3.expectedRevision, current: Number(from.revision) }]
+        actor: meta2.actor,
+        source: meta2.origin,
+        conflictingFields: [{ field: "revision", incoming: meta2.expectedRevision, current: Number(from.revision) }]
       });
     }
   }
-  const directed = input2.directed ?? true;
+  const directed = input.directed ?? true;
   const existing = await client.query(
     `select * from omb.link
      where relation = $3 and directed = $4 and archived_at is null
        and ((from_id = $1 and to_id = $2)
             or ($4 = false and from_id = $2 and to_id = $1))`,
-    [input2.fromId, input2.toId, relation, directed]
+    [input.fromId, input.toId, relation, directed]
   );
   const existingRow = existing.rows[0];
   if (existingRow !== void 0) {
-    return { ...noopOutcome(input2.fromId), link: mapLink(existingRow), linkCreated: false };
+    return { ...noopOutcome(input.fromId), link: mapLink(existingRow), linkCreated: false };
   }
   const id = newId("link");
-  const strength = Math.max(0, Math.min(1, input2.strength ?? 0.5));
+  const strength = Math.max(0, Math.min(1, input.strength ?? 0.5));
   const inserted = await client.query(
     `insert into omb.link (id, from_id, to_id, relation, directed, strength, source, origin)
      values ($1,$2,$3,$4,$5,$6,$7,$8)
      returning *`,
-    [id, input2.fromId, input2.toId, relation, directed, strength, input2.source ?? "model", input2.origin ?? meta3.origin]
+    [id, input.fromId, input.toId, relation, directed, strength, input.source ?? "model", input.origin ?? meta2.origin]
   );
   const link = mapLink(inserted.rows[0]);
   await insertLinkDependencyEdges(client, {
@@ -7954,7 +7954,7 @@ async function createLinkCommand(client, input2, meta3, basis) {
     directed: link.directed
   });
   const payload = {
-    entityId: input2.fromId,
+    entityId: input.fromId,
     linkId: link.id,
     fromId: link.fromId,
     toId: link.toId,
@@ -7964,12 +7964,12 @@ async function createLinkCommand(client, input2, meta3, basis) {
   };
   const streamVersion = await nextStreamVersion(client, link.id);
   const event = await insertEvent(client, {
-    meta: meta3,
+    meta: meta2,
     action: "link",
     eventType: "LinkCreated",
     streamId: link.id,
     streamVersion,
-    targetIds: [input2.fromId, input2.toId],
+    targetIds: [input.fromId, input.toId],
     payload,
     after: toJson({
       linkId: link.id,
@@ -7982,12 +7982,12 @@ async function createLinkCommand(client, input2, meta3, basis) {
   return {
     events: [event],
     revision: streamVersion,
-    projectionToken: projectionToken(input2.fromId, streamVersion, event),
+    projectionToken: projectionToken(input.fromId, streamVersion, event),
     link,
     linkCreated: true
   };
 }
-async function unlinkCommand(client, id, meta3) {
+async function unlinkCommand(client, id, meta2) {
   const current = await client.query("select * from omb.link where id = $1", [id]);
   const row = current.rows[0];
   if (row === void 0 || row.archived_at !== null) return noopOutcome("");
@@ -8034,7 +8034,7 @@ async function unlinkCommand(client, id, meta3) {
   };
   const streamVersion = await nextStreamVersion(client, archivedRow.id);
   const event = await insertEvent(client, {
-    meta: meta3,
+    meta: meta2,
     action: "unlink",
     eventType: "LinkUnlinked",
     streamId: archivedRow.id,
@@ -8119,8 +8119,8 @@ async function historyForReplay(client, auditId, id, before, historyId, scope) {
     const value = before.attributes.find((attr) => attr.name === name)?.value;
     return value?.kind === "static" ? value.value : void 0;
   };
-  const status = read("status"), title = read("title"), time3 = read("time");
-  if (!isStateStatus(status) || typeof title !== "string" || typeof time3 !== "string") {
+  const status = read("status"), title = read("title"), time2 = read("time");
+  if (!isStateStatus(status) || typeof title !== "string" || typeof time2 !== "string") {
     throw new OmbFailure(internal("缺少可验证的状态历史回执"));
   }
   return {
@@ -8129,7 +8129,7 @@ async function historyForReplay(client, auditId, id, before, historyId, scope) {
     revision: before.revision,
     status,
     title,
-    time: time3,
+    time: time2,
     attributes: before.attributes,
     createdAt: iso(history.created_at)
   };
@@ -8161,13 +8161,13 @@ async function replayToolPatch(client, prior, current, scope, context, expectedR
     }
     entity = { ...after.receipt, attributes: after.attributes };
   } else {
-    let input2;
+    let input;
     try {
-      input2 = prepare(legacyImage(current, before)).input;
+      input = prepare(legacyImage(current, before)).input;
     } catch {
       throw commandMismatch();
     }
-    if (!jsonEqual(input2.attributes, after.attributes) || input2.pinned !== after.pinned || (input2.confidence ?? null) !== after.confidence || input2.origin !== after.origin) throw commandMismatch();
+    if (!jsonEqual(input.attributes, after.attributes) || input.pinned !== after.pinned || (input.confidence ?? null) !== after.confidence || input.origin !== after.origin) throw commandMismatch();
     entity = legacyImage(current, after, audit.created_at);
   }
   const history = current.kind === "state" ? await historyForReplay(client, prior.id, id, before, after.historyId, beforeScope) : void 0;
@@ -8597,13 +8597,13 @@ async function rollbackAudit(client, auditId, actor, authorization) {
 }
 
 // packages/v7/src/adapters/postgres/writer.ts
-function isDuplicateCommandFailure(error62) {
-  if (!(error62 instanceof OmbFailure)) return false;
-  const details = error62.error.details;
+function isDuplicateCommandFailure(error2) {
+  if (!(error2 instanceof OmbFailure)) return false;
+  const details = error2.error.details;
   return isPlainObject(details) && details["duplicateCommand"] === true;
 }
-function isDuplicateCommandViolation(error62) {
-  const record2 = typeof error62 === "object" && error62 !== null ? error62 : {};
+function isDuplicateCommandViolation(error2) {
+  const record2 = typeof error2 === "object" && error2 !== null ? error2 : {};
   return record2["code"] === "23505" && record2["constraint"] === "audit_log_command_unique";
 }
 function textAttribute(entity, name) {
@@ -8661,26 +8661,26 @@ var AttributeWriter = class {
    * 2. 锁内复查 audit_log.command_id（等第一个事务提交后能看到它）；
    * 3. 唯一索引兜底：并发重复提交撞 `audit_log_command_unique` 时转成重复信号。
    */
-  async execute(command, meta3) {
+  async execute(command, meta2) {
     try {
       return await this.db.transaction(async (client) => {
-        await client.query("select pg_advisory_xact_lock(hashtext($1))", [meta3.commandId]);
+        await client.query("select pg_advisory_xact_lock(hashtext($1))", [meta2.commandId]);
         const seen = await client.query(
           "select target_ids from omb.audit_log where command_id = $1",
-          [meta3.commandId]
+          [meta2.commandId]
         );
         const prior = seen.rows[0];
         if (prior !== void 0) {
           if ((await pendingTransferIds(client, prior.target_ids)).size > 0) throw new OmbFailure(notFound("实体不存在"));
-          throw new OmbFailure(duplicateCommandFailure(meta3.commandId));
+          throw new OmbFailure(duplicateCommandFailure(meta2.commandId));
         }
-        return await this.dispatch(client, command, meta3);
+        return await this.dispatch(client, command, meta2);
       });
-    } catch (error62) {
-      if (isDuplicateCommandFailure(error62) || isDuplicateCommandViolation(error62)) {
-        throw new OmbFailure(duplicateCommandFailure(meta3.commandId));
+    } catch (error2) {
+      if (isDuplicateCommandFailure(error2) || isDuplicateCommandViolation(error2)) {
+        throw new OmbFailure(duplicateCommandFailure(meta2.commandId));
       }
-      throw mapPgError(error62);
+      throw mapPgError(error2);
     }
   }
   /** 重复 commandId 的首次结果：从审计行 + outbox payload 还原（不再写任何表）。 */
@@ -8722,44 +8722,44 @@ var AttributeWriter = class {
         projectionToken: { entityId, revision, watermark: row.id },
         ...entity !== void 0 ? { entity } : {}
       };
-    } catch (error62) {
-      throw mapPgError(error62);
+    } catch (error2) {
+      throw mapPgError(error2);
     }
   }
-  async dispatch(client, command, meta3) {
+  async dispatch(client, command, meta2) {
     switch (command.type) {
       case "CreateEntity":
-        return this.createEntity(client, command.input, meta3);
+        return this.createEntity(client, command.input, meta2);
       case "PatchEntity":
-        return this.patchEntity(client, command.input, command.patch, meta3);
+        return this.patchEntity(client, command.input, command.patch, meta2);
       case "ArchiveEntity":
-        return this.archiveEntity(client, command.id, command.reason, meta3);
+        return this.archiveEntity(client, command.id, command.reason, meta2);
       case "UnarchiveEntity":
-        return this.unarchiveEntity(client, command.id, command.reason, meta3);
+        return this.unarchiveEntity(client, command.id, command.reason, meta2);
       case "Supersede":
-        return this.supersedeEntity(client, command, meta3);
+        return this.supersedeEntity(client, command, meta2);
       case "RetractEntity":
-        return this.retractEntity(client, command.id, command.reason, command.effectiveAt, command.expectedRevision, meta3);
+        return this.retractEntity(client, command.id, command.reason, command.effectiveAt, command.expectedRevision, meta2);
       case "Link":
-        return createLinkCommand(client, command.input, meta3);
+        return createLinkCommand(client, command.input, meta2);
       case "Unlink":
-        return unlinkCommand(client, command.linkId, meta3);
+        return unlinkCommand(client, command.linkId, meta2);
       case "RenameAttribute":
-        return this.renameAttribute(client, command, meta3);
+        return this.renameAttribute(client, command, meta2);
     }
   }
-  async createEntity(client, input2, meta3) {
+  async createEntity(client, input, meta2) {
     const now = nowIso();
-    if (input2.kind === "state" && input2.scope.kind === "project" && meta3.actor.id === "job:extract") {
-      const key = input2.attributes.find((attr) => attr.name === "goalId" || attr.name === "taskId");
+    if (input.kind === "state" && input.scope.kind === "project" && meta2.actor.id === "job:extract") {
+      const key = input.attributes.find((attr) => attr.name === "goalId" || attr.name === "taskId");
       if (key?.value.kind === "static" && typeof key.value.value === "string") {
-        const identity = [input2.scope.projectKey, key.name, key.value.value];
+        const identity = [input.scope.projectKey, key.name, key.value.value];
         await client.query("select pg_advisory_xact_lock(hashtext($1))", [`omb:extract:${JSON.stringify(identity)}`]);
-        const existing = await findActiveByAttribute(asAttributeQuery(client), key.name, key.value.value, "state", input2.scope.projectKey);
+        const existing = await findActiveByAttribute(asAttributeQuery(client), key.name, key.value.value, "state", input.scope.projectKey);
         if (existing !== void 0) throw new OmbFailure(conflict("抽取目标已创建", { extractTargetCreated: true }));
       }
     }
-    const contentHash = contentHashOf(input2);
+    const contentHash = contentHashOf(input);
     if (contentHash !== null) {
       await client.query("select pg_advisory_xact_lock(hashtext($1))", [`omb:content:${contentHash}`]);
       const existing = await client.query(
@@ -8768,14 +8768,14 @@ var AttributeWriter = class {
           where e.content_key = $1 and e.kind = $2 and e.archived_at is null and e.is_current and e.lifecycle = 'active'
           order by e.created_at asc
           limit 1 for key share of e`,
-        [contentHash, input2.kind]
+        [contentHash, input.kind]
       );
       const row = existing.rows[0];
       if (row !== void 0 && !(await pendingTransferIds(client, [row.id])).has(row.id)) {
-        await insertEvidence(client, row.id, meta3.evidence, contentHash);
+        await insertEvidence(client, row.id, meta2.evidence, contentHash);
         const attributes = await selectAttributes(asAttributeQuery(client), row.id);
         const revision2 = Number(row.revision);
-        if (meta3.evidence === void 0 || meta3.evidence.length === 0) {
+        if (meta2.evidence === void 0 || meta2.evidence.length === 0) {
           return {
             events: [],
             revision: revision2,
@@ -8790,18 +8790,18 @@ var AttributeWriter = class {
           entityId: row.id,
           entityKind: row.kind,
           revision: revision2,
-          evidence: meta3.evidence?.length ?? 0,
+          evidence: meta2.evidence?.length ?? 0,
           contentHash
         };
         const event2 = await insertEvent(client, {
-          meta: meta3,
+          meta: meta2,
           action: "evidence",
           eventType: "EvidenceAdded",
           streamId,
           streamVersion,
           targetIds: [row.id],
           payload: payload2,
-          after: toJson({ evidence: meta3.evidence?.length ?? 0, deduped: "content" })
+          after: toJson({ evidence: meta2.evidence?.length ?? 0, deduped: "content" })
         });
         return {
           events: [event2],
@@ -8812,7 +8812,7 @@ var AttributeWriter = class {
         };
       }
     }
-    const archivedAt = autoArchivedAt(input2.kind, input2.attributes, now);
+    const archivedAt = autoArchivedAt(input.kind, input.attributes, now);
     const archived = archivedAt !== null;
     const entityResult = await client.query(
       `insert into omb.entity (
@@ -8820,44 +8820,44 @@ var AttributeWriter = class {
          is_current, content_key, lifecycle, valid_from
        ) values ($1,$2,1,$3,$4,$5,0.5,$6,$7,true,$8,'active', now())
        returning *`,
-      [input2.id, input2.kind, input2.origin, input2.confidence ?? null, input2.pinned, archivedAt, archived ? "auto-status" : null, contentHash]
+      [input.id, input.kind, input.origin, input.confidence ?? null, input.pinned, archivedAt, archived ? "auto-status" : null, contentHash]
     );
     const entityRow = entityResult.rows[0];
     if (entityRow === void 0) throw new OmbFailure(internal("实体写入没有返回行"));
-    const persisted = await insertAttributes(client, input2.id, input2.attributes, true);
-    await insertEvidence(client, input2.id, meta3.evidence, contentHash);
+    const persisted = await insertAttributes(client, input.id, input.attributes, true);
+    await insertEvidence(client, input.id, meta2.evidence, contentHash);
     const { view, triggers, references } = buildViewFromRows(entityRow, persisted, now, archivedAt);
-    await lockTransferTargets(client, [...references.map((reference) => reference.targetEntityId), ...input2.group ?? []]);
+    await lockTransferTargets(client, [...references.map((reference) => reference.targetEntityId), ...input.group ?? []]);
     if (references.length > 0) {
-      await replaceReferences(client, input2.id, references);
-      await replaceReferenceDependencyEdges(client, input2.id, input2.kind, references);
+      await replaceReferences(client, input.id, references);
+      await replaceReferenceDependencyEdges(client, input.id, input.kind, references);
     }
-    await insertTriggers(client, input2.id, triggers);
-    if (input2.kind === "chain" && input2.group !== void 0) {
-      await assertChainMemberKinds(client, input2.group);
-      await insertChainMembers(client, input2.id, input2.group);
-      await replaceChainDependencyEdges(client, input2.id, input2.group);
+    await insertTriggers(client, input.id, triggers);
+    if (input.kind === "chain" && input.group !== void 0) {
+      await assertChainMemberKinds(client, input.group);
+      await insertChainMembers(client, input.id, input.group);
+      await replaceChainDependencyEdges(client, input.id, input.group);
     }
     await upsertView(client, view);
     const revision = Number(entityRow.revision);
     const persistedEntity = mapEntity(entityRow, persisted);
-    await this.enqueueProjections(client, input2.id, revision, [persistedEntity]);
-    const payload = { entityId: input2.id, entityKind: input2.kind, revision };
+    await this.enqueueProjections(client, input.id, revision, [persistedEntity]);
+    const payload = { entityId: input.id, entityKind: input.kind, revision };
     const event = await insertEvent(client, {
-      meta: meta3,
+      meta: meta2,
       action: "write",
       eventType: "EntityCreated",
-      streamId: input2.id,
+      streamId: input.id,
       streamVersion: revision,
-      targetIds: [input2.id],
+      targetIds: [input.id],
       payload,
-      after: toJson({ id: input2.id, kind: input2.kind, revision }),
-      inverse: toJson({ action: "remove_written", entityId: input2.id })
+      after: toJson({ id: input.id, kind: input.kind, revision }),
+      inverse: toJson({ action: "remove_written", entityId: input.id })
     });
     return {
       events: [event],
       revision,
-      projectionToken: projectionToken(payloadEntityId(payload, input2.id), revision, event),
+      projectionToken: projectionToken(payloadEntityId(payload, input.id), revision, event),
       entity: persistedEntity
     };
   }
@@ -8889,7 +8889,7 @@ var AttributeWriter = class {
         for (const { a, b, basis } of plan.edges) {
           const fromRevision = revisions.get(a);
           const toRevision = revisions.get(b);
-          const meta3 = systemCommandMeta(actor, actor, { commandId: `job:co-recalled:${a}|${b}`, correlationId });
+          const meta2 = systemCommandMeta(actor, actor, { commandId: `job:co-recalled:${a}|${b}`, correlationId });
           const outcome = await createLinkCommand(client, {
             fromId: a,
             toId: b,
@@ -8898,13 +8898,13 @@ var AttributeWriter = class {
             strength: basis.strength,
             source: `job:co-recall:${fromRevision}:${toRevision}`,
             origin: "job"
-          }, meta3, toJson({ ...basis, fromRevision, toRevision }));
+          }, meta2, toJson({ ...basis, fromRevision, toRevision }));
           if (!outcome.linkCreated) throw new OmbFailure(conflict("共同召回候选已变化"));
         }
         return { linked: plan.edges.length, grouped: plan.group ? 1 : 0 };
       });
-    } catch (error62) {
-      throw mapPgError(error62);
+    } catch (error2) {
+      throw mapPgError(error2);
     }
   }
   /** 只提交一条可回滚的弱关联；稳定锁序同时保护两端版本、每端边数与反向并发。 */
@@ -8959,8 +8959,8 @@ var AttributeWriter = class {
         }));
         return outcome.linkCreated === true;
       });
-    } catch (error62) {
-      throw mapPgError(error62);
+    } catch (error2) {
+      throw mapPgError(error2);
     }
   }
   /** 先锁定命令与当前实体，再决定回放首次结果或准备新补丁。 */
@@ -8969,10 +8969,10 @@ var AttributeWriter = class {
     if (expectedRevision === void 0 || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
       throw new OmbFailure(invalid("expectedRevision 必须是正整数"));
     }
-    const meta3 = systemCommandMeta(context.actor, "tool:omb_update", { commandId: context.commandId });
+    const meta2 = systemCommandMeta(context.actor, "tool:omb_update", { commandId: context.commandId });
     return this.db.transaction(async (client) => {
-      await client.query("select pg_advisory_xact_lock(hashtext($1))", [meta3.commandId]);
-      const prior = await findPriorToolPatch(client, meta3.commandId);
+      await client.query("select pg_advisory_xact_lock(hashtext($1))", [meta2.commandId]);
+      const prior = await findPriorToolPatch(client, meta2.commandId);
       const current = (await client.query("select * from omb.entity where id = $1 for update", [id])).rows[0];
       if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${id}`));
       const [target] = await readAuthorizationTargets(client, [id]);
@@ -8984,26 +8984,26 @@ var AttributeWriter = class {
       if (prior !== void 0) return replayToolPatch(client, prior, current, target.scope, context, expectedRevision, requestKey, prepare);
       const oldEntity = mapEntity(current, await selectAttributes(asAttributeQuery(client), id));
       if (!jsonEqual(toolPatchScope(oldEntity.attributes), target.scope)) throw new OmbFailure(notFound(`实体不存在：${id}`));
-      const { input: input2, patch } = prepare(oldEntity);
-      if (input2.id !== id || patch.id !== id || patch.expectedRevision !== expectedRevision) {
+      const { input, patch } = prepare(oldEntity);
+      if (input.id !== id || patch.id !== id || patch.expectedRevision !== expectedRevision) {
         throw new OmbFailure(invalid("更新目标或 expectedRevision 与工具请求不一致"));
       }
-      const outcome = await this.applyPatch(client, current, oldEntity, input2, patch, meta3, requestKey);
+      const outcome = await this.applyPatch(client, current, oldEntity, input, patch, meta2, requestKey);
       if (outcome.entity === void 0) throw new OmbFailure(internal("更新没有返回实体"));
       return { entity: outcome.entity, ...outcome.history === void 0 ? {} : { history: outcome.history } };
     });
   }
-  async patchEntity(client, input2, patch, meta3) {
-    const current = await this.lockAvailableEntity(client, input2.id);
-    if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${input2.id}`));
-    if (current.archived_at !== null) throw new OmbFailure({ code: "archived", message: `实体已归档：${input2.id}` });
-    const oldEntity = mapEntity(current, await selectAttributes(asAttributeQuery(client), input2.id));
-    return this.applyPatch(client, current, oldEntity, input2, patch, meta3);
+  async patchEntity(client, input, patch, meta2) {
+    const current = await this.lockAvailableEntity(client, input.id);
+    if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${input.id}`));
+    if (current.archived_at !== null) throw new OmbFailure({ code: "archived", message: `实体已归档：${input.id}` });
+    const oldEntity = mapEntity(current, await selectAttributes(asAttributeQuery(client), input.id));
+    return this.applyPatch(client, current, oldEntity, input, patch, meta2);
   }
-  async applyPatch(client, current, oldEntity, input2, patch, meta3, requestKey) {
+  async applyPatch(client, current, oldEntity, input, patch, meta2, requestKey) {
     const now = nowIso();
-    const contentHash = contentHashOf(input2);
-    if (current.kind !== input2.kind) throw new OmbFailure(conflict(`实体类型不能从 ${current.kind} 改为 ${input2.kind}`));
+    const contentHash = contentHashOf(input);
+    if (current.kind !== input.kind) throw new OmbFailure(conflict(`实体类型不能从 ${current.kind} 改为 ${input.kind}`));
     if (patch.expectedRevision === void 0) {
       throw new OmbFailure(invalid("PatchEntity 必须携带 expectedRevision（禁止无条件覆盖）"));
     }
@@ -9014,9 +9014,9 @@ var AttributeWriter = class {
       const currentTime = textAttribute(oldEntity, "time");
       const currentCategory = textAttribute(oldEntity, "category");
       throw revisionConflict(patch.expectedRevision, Number(current.revision), {
-        entityId: input2.id,
-        actor: meta3.actor,
-        source: meta3.origin,
+        entityId: input.id,
+        actor: meta2.actor,
+        source: meta2.origin,
         ...currentStatus === void 0 ? {} : { currentStatus },
         ...currentTitle === void 0 ? {} : { currentTitle },
         ...currentTime === void 0 ? {} : { currentTime },
@@ -9025,36 +9025,36 @@ var AttributeWriter = class {
       });
     }
     const oldScope = scopeOf(oldEntity);
-    const scopeChanged = oldScope.kind !== input2.scope.kind || oldScope.kind === "project" && input2.scope.kind === "project" && oldScope.projectKey !== input2.scope.projectKey;
+    const scopeChanged = oldScope.kind !== input.scope.kind || oldScope.kind === "project" && input.scope.kind === "project" && oldScope.projectKey !== input.scope.projectKey;
     if (scopeChanged) throw new OmbFailure(conflict("补丁不能改变作用域"));
     const oldReferenceIds = new Set(deriveReferences(oldAttributes).map((reference) => reference.targetEntityId));
-    const changedTargets = new Set(deriveReferences(input2.attributes).map((reference) => reference.targetEntityId).filter((id) => !oldReferenceIds.has(id)));
-    if (input2.kind === "chain" && input2.group !== void 0) {
+    const changedTargets = new Set(deriveReferences(input.attributes).map((reference) => reference.targetEntityId).filter((id) => !oldReferenceIds.has(id)));
+    if (input.kind === "chain" && input.group !== void 0) {
       const group = attributeValue(oldEntity, "group");
       const oldMembers = new Set(Array.isArray(group) ? group.filter((id) => typeof id === "string") : []);
-      const newMembers = new Set(input2.group);
+      const newMembers = new Set(input.group);
       for (const id of newMembers) if (!oldMembers.has(id)) changedTargets.add(id);
       for (const id of oldMembers) if (!newMembers.has(id)) changedTargets.add(id);
     }
     await lockTransferTargets(client, [...changedTargets]);
     let history;
     if (current.kind === "state") history = await this.snapshotState(client, current, oldAttributes, now);
-    await client.query("delete from omb.attribute where entity_id = $1", [input2.id]);
-    await insertAttributes(client, input2.id, input2.attributes);
-    await preserveDynamicCaches(client, input2.id, oldAttributes, input2.attributes);
-    const persisted = await selectAttributes(asAttributeQuery(client), input2.id);
+    await client.query("delete from omb.attribute where entity_id = $1", [input.id]);
+    await insertAttributes(client, input.id, input.attributes);
+    await preserveDynamicCaches(client, input.id, oldAttributes, input.attributes);
+    const persisted = await selectAttributes(asAttributeQuery(client), input.id);
     const references = deriveReferences(persisted);
-    await replaceReferences(client, input2.id, references);
-    await replaceReferenceDependencyEdges(client, input2.id, input2.kind, references);
-    await pruneDependencyMarks(client, input2.id);
-    await client.query("delete from omb.trigger_key where entity_id = $1", [input2.id]);
-    await insertTriggers(client, input2.id, deriveTriggers(persisted));
-    if (input2.kind === "chain" && input2.group !== void 0) {
-      await assertChainMemberKinds(client, input2.group);
-      await replaceChainMembers(client, input2.id, input2.group);
-      await replaceChainDependencyEdges(client, input2.id, input2.group);
+    await replaceReferences(client, input.id, references);
+    await replaceReferenceDependencyEdges(client, input.id, input.kind, references);
+    await pruneDependencyMarks(client, input.id);
+    await client.query("delete from omb.trigger_key where entity_id = $1", [input.id]);
+    await insertTriggers(client, input.id, deriveTriggers(persisted));
+    if (input.kind === "chain" && input.group !== void 0) {
+      await assertChainMemberKinds(client, input.group);
+      await replaceChainMembers(client, input.id, input.group);
+      await replaceChainDependencyEdges(client, input.id, input.group);
     }
-    const archivedAt = autoArchivedAt(input2.kind, persisted, now);
+    const archivedAt = autoArchivedAt(input.kind, persisted, now);
     const updatedResult = await client.query(
       `update omb.entity
        set revision = revision + 1,
@@ -9068,12 +9068,12 @@ var AttributeWriter = class {
        where id = $1 and revision = $8
        returning *`,
       [
-        input2.id,
-        input2.confidence ?? current.confidence,
-        input2.pinned,
+        input.id,
+        input.confidence ?? current.confidence,
+        input.pinned,
         archivedAt,
         archivedAt === null ? null : "auto-status",
-        input2.origin,
+        input.origin,
         contentHash,
         patch.expectedRevision
       ]
@@ -9081,38 +9081,38 @@ var AttributeWriter = class {
     const updated = updatedResult.rows[0];
     if (updated === void 0) {
       throw revisionConflict(patch.expectedRevision, Number(current.revision), {
-        entityId: input2.id,
-        actor: meta3.actor,
-        source: meta3.origin,
+        entityId: input.id,
+        actor: meta2.actor,
+        source: meta2.origin,
         conflictingFields: patchConflictFields(oldEntity, patch)
       });
     }
     const { view } = buildViewFromRows(updated, persisted, now, archivedAt);
     await upsertView(client, view);
-    if (embeddingBody(input2.kind, oldAttributes) !== embeddingBody(input2.kind, persisted)) {
-      await client.query("delete from omb.embedding where entity_id = $1", [input2.id]);
+    if (embeddingBody(input.kind, oldAttributes) !== embeddingBody(input.kind, persisted)) {
+      await client.query("delete from omb.embedding where entity_id = $1", [input.id]);
     }
-    const invalidation = await invalidateDependencies(client, input2.id, "patch");
-    await insertEvidence(client, input2.id, meta3.evidence, contentHash);
+    const invalidation = await invalidateDependencies(client, input.id, "patch");
+    await insertEvidence(client, input.id, meta2.evidence, contentHash);
     const revision = Number(updated.revision);
     const { attributes, ...receipt } = mapEntity(updated, persisted);
     const entity = { ...receipt, attributes };
-    await this.enqueueProjections(client, input2.id, revision, [oldEntity, entity]);
+    await this.enqueueProjections(client, input.id, revision, [oldEntity, entity]);
     const payload = {
-      entityId: input2.id,
-      entityKind: input2.kind,
+      entityId: input.id,
+      entityKind: input.kind,
       revision,
       attributes: persisted.filter((item) => !item.required).map((item) => item.name),
       ...dependencyPayload(invalidation)
     };
     const event = await insertEvent(client, {
       // 审计的 expected_revision 记录“这次补丁是基于哪个版本提交的”，便于事后复现 CAS。
-      meta: { ...meta3, expectedRevision: patch.expectedRevision },
+      meta: { ...meta2, expectedRevision: patch.expectedRevision },
       action: "patch",
       eventType: "EntityPatched",
-      streamId: input2.id,
+      streamId: input.id,
       streamVersion: revision,
-      targetIds: [input2.id],
+      targetIds: [input.id],
       payload,
       before: toJson({
         revision: Number(current.revision),
@@ -9125,7 +9125,7 @@ var AttributeWriter = class {
       }),
       after: toJson({
         revision,
-        attributes: requestKey === void 0 ? input2.attributes : attributes,
+        attributes: requestKey === void 0 ? input.attributes : attributes,
         pinned: updated.pinned,
         confidence: updated.confidence,
         origin: updated.origin,
@@ -9135,7 +9135,7 @@ var AttributeWriter = class {
       }),
       inverse: toJson({
         action: "restore",
-        entityId: input2.id,
+        entityId: input.id,
         revision: Number(current.revision),
         attributes: oldAttributes,
         pinned: current.pinned,
@@ -9148,7 +9148,7 @@ var AttributeWriter = class {
     return {
       events: [event],
       revision,
-      projectionToken: projectionToken(input2.id, revision, event),
+      projectionToken: projectionToken(input.id, revision, event),
       entity,
       ...history !== void 0 ? { history } : {}
     };
@@ -9199,19 +9199,19 @@ var AttributeWriter = class {
       createdAt: iso(versionRow.created_at)
     };
   }
-  async archiveEntity(client, id, reason, meta3) {
-    const expected = meta3.expectedRevision;
+  async archiveEntity(client, id, reason, meta2) {
+    const expected = meta2.expectedRevision;
     const current = await this.lockAvailableEntity(client, id);
     if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${id}`));
     if (current.archived_at !== null) {
       if (expected === void 0) return noopOutcome(id);
-      throw await this.revisionConflictFor(client, current, meta3, expected, true);
+      throw await this.revisionConflictFor(client, current, meta2, expected, true);
     }
     if (expected !== void 0 && Number(current.revision) !== expected) {
       throw revisionConflict(expected, Number(current.revision), {
         entityId: id,
-        actor: meta3.actor,
-        source: meta3.origin,
+        actor: meta2.actor,
+        source: meta2.origin,
         conflictingFields: [{ field: "revision", incoming: expected, current: Number(current.revision) }]
       });
     }
@@ -9235,7 +9235,7 @@ var AttributeWriter = class {
     }
     const payload = { entityId: id, kind: row.kind, reason, revision, lifecycle: nextLifecycle, ...dependencyPayload(invalidation) };
     const event = await insertEvent(client, {
-      meta: meta3,
+      meta: meta2,
       action: "archive",
       eventType: "EntityArchived",
       streamId: id,
@@ -9247,19 +9247,19 @@ var AttributeWriter = class {
     });
     return { events: [event], revision, projectionToken: projectionToken(id, revision, event) };
   }
-  async unarchiveEntity(client, id, reason, meta3) {
-    const expected = meta3.expectedRevision;
+  async unarchiveEntity(client, id, reason, meta2) {
+    const expected = meta2.expectedRevision;
     const current = await this.lockAvailableEntity(client, id);
     if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${id}`));
     if (current.archived_at === null) {
       if (expected === void 0) return noopOutcome(id);
-      throw await this.revisionConflictFor(client, current, meta3, expected, false);
+      throw await this.revisionConflictFor(client, current, meta2, expected, false);
     }
     if (expected !== void 0 && Number(current.revision) !== expected) {
       throw revisionConflict(expected, Number(current.revision), {
         entityId: id,
-        actor: meta3.actor,
-        source: meta3.origin,
+        actor: meta2.actor,
+        source: meta2.origin,
         conflictingFields: [{ field: "revision", incoming: expected, current: Number(current.revision) }]
       });
     }
@@ -9283,7 +9283,7 @@ var AttributeWriter = class {
     }
     const payload = { entityId: id, kind: row.kind, reason, revision, lifecycle: nextLifecycle, ...dependencyPayload(invalidation) };
     const event = await insertEvent(client, {
-      meta: meta3,
+      meta: meta2,
       action: "unarchive",
       eventType: "EntityUnarchived",
       streamId: id,
@@ -9305,7 +9305,7 @@ var AttributeWriter = class {
    * - 新实体必须当前有效；沿 superseded_by 链能回到旧实体 → 拒绝成环；
    * - 旧实体已归档/已证伪 → 拒绝（归档与证伪不是取代的隐式前提）。
    */
-  async supersedeEntity(client, command, meta3) {
+  async supersedeEntity(client, command, meta2) {
     const { oldId, reason } = command;
     const targetNewId = command.newId;
     if (oldId === targetNewId) throw new OmbFailure(conflict("不能把实体取代为它自己"));
@@ -9342,8 +9342,8 @@ var AttributeWriter = class {
     if (command.expectedRevision !== void 0 && Number(old.revision) !== command.expectedRevision) {
       throw revisionConflict(command.expectedRevision, Number(old.revision), {
         entityId: oldId,
-        actor: meta3.actor,
-        source: meta3.origin,
+        actor: meta2.actor,
+        source: meta2.origin,
         conflictingFields: [{
           field: "revision",
           incoming: command.expectedRevision,
@@ -9357,9 +9357,9 @@ var AttributeWriter = class {
     let newIdForRow = targetNewId;
     if (command.create !== void 0) {
       const createdOutcome = await this.createEntity(client, command.create, {
-        ...meta3,
+        ...meta2,
         // 创建事件是独立审计行：command_id 必须不同于取代命令（唯一索引）。
-        commandId: `${meta3.commandId}:create`
+        commandId: `${meta2.commandId}:create`
       });
       const entity = createdOutcome.entity;
       if (entity === void 0) throw new OmbFailure(internal("取代的新实体创建没有返回实体"));
@@ -9390,7 +9390,7 @@ var AttributeWriter = class {
     await client.query(
       `insert into omb.link (id, from_id, to_id, relation, directed, strength, source, origin)
        values ($1,$2,$3,'supersedes',true,1.0,$4,$4)`,
-      [linkId, newIdForRow, oldId, meta3.origin]
+      [linkId, newIdForRow, oldId, meta2.origin]
     );
     const updatedResult = await client.query(
       `update omb.entity
@@ -9427,7 +9427,7 @@ var AttributeWriter = class {
       validTo: effectiveAt
     };
     const event = await insertEvent(client, {
-      meta: meta3,
+      meta: meta2,
       action: "supersede",
       eventType: "EntitySuperseded",
       streamId: oldId,
@@ -9497,7 +9497,7 @@ var AttributeWriter = class {
    * 证伪（retracted）：与取代不同的生命周期——不是「有更新的说法」，而是「这条说法不成立」。
    * 同样单事务写审计与 inverse；重复证伪幂等返回，已被取代的实体不能再被证伪。
    */
-  async retractEntity(client, id, reason, effectiveAtInput, expectedRevision, meta3) {
+  async retractEntity(client, id, reason, effectiveAtInput, expectedRevision, meta2) {
     const effectiveAt = effectiveAtInput ?? nowIso();
     const current = await this.lockAvailableEntity(client, id);
     if (current === void 0) throw new OmbFailure(notFound(`实体不存在：${id}`));
@@ -9513,8 +9513,8 @@ var AttributeWriter = class {
     if (expectedRevision !== void 0 && Number(current.revision) !== expectedRevision) {
       throw revisionConflict(expectedRevision, Number(current.revision), {
         entityId: id,
-        actor: meta3.actor,
-        source: meta3.origin,
+        actor: meta2.actor,
+        source: meta2.origin,
         conflictingFields: [{ field: "revision", incoming: expectedRevision, current: Number(current.revision) }]
       });
     }
@@ -9545,7 +9545,7 @@ var AttributeWriter = class {
     }
     const payload = { entityId: id, kind: current.kind, reason, effectiveAt, revision };
     const event = await insertEvent(client, {
-      meta: meta3,
+      meta: meta2,
       action: "retract",
       eventType: "EntityRetracted",
       streamId: id,
@@ -9583,7 +9583,7 @@ var AttributeWriter = class {
    * 改名不产生新的必填属性；`from`/`to` 必须是非必填名。
    * 维护入口（attr-alias 归并）沿用历史审计标签 `attr-alias`，见 `PreparedCommand.RenameAttribute`。
    */
-  async renameAttribute(client, command, meta3) {
+  async renameAttribute(client, command, meta2) {
     const { from, to, reason } = command;
     await client.query("select pg_advisory_xact_lock(hashtext($1))", [`omb:rename-attr:${from}->${to}`]);
     const affected = await client.query(
@@ -9680,7 +9680,7 @@ var AttributeWriter = class {
       revision: streamVersion
     };
     const event = await insertEvent(client, {
-      meta: meta3,
+      meta: meta2,
       action: command.auditAction ?? "rename-attr",
       eventType: "AttributeRenamed",
       streamId,
@@ -9715,15 +9715,15 @@ var AttributeWriter = class {
    * 归档/取消归档的冲突上下文：只在冲突路径多读一次属性行，正常写路径没有额外查询。
    * `incomingArchived` 让调用方看到“我想改成什么 vs 当前是什么”。
    */
-  async revisionConflictFor(client, row, meta3, expected, incomingArchived) {
+  async revisionConflictFor(client, row, meta2, expected, incomingArchived) {
     const attributes = row.kind === "memory" || row.kind === "state" ? await selectAttributes(asAttributeQuery(client), row.id) : [];
     const entity = mapEntity(row, attributes);
     const currentStatus = textAttribute(entity, "status");
     const currentTitle = textAttribute(entity, "title");
     return revisionConflict(expected, Number(row.revision), {
       entityId: row.id,
-      actor: meta3.actor,
-      source: meta3.origin,
+      actor: meta2.actor,
+      source: meta2.origin,
       ...currentStatus === void 0 ? {} : { currentStatus },
       ...currentTitle === void 0 ? {} : { currentTitle },
       conflictingFields: [{ field: "archivedAt", incoming: incomingArchived, current: row.archived_at !== null }]
@@ -9733,12 +9733,12 @@ var AttributeWriter = class {
   async recordAudit(entry) {
     try {
       return await this.db.transaction((client) => insertAudit(client, entry));
-    } catch (error62) {
-      throw mapPgError(error62);
+    } catch (error2) {
+      throw mapPgError(error2);
     }
   }
   /** 动态缓存写回（`setAttributeCache`）：属性行 + view/触发键同事务。 */
-  async setAttributeCache(entityId, name, ordinal, value, cachedAt, error62, guard) {
+  async setAttributeCache(entityId, name, ordinal, value, cachedAt, error2, guard) {
     try {
       await this.db.transaction(async (client) => {
         const row = await this.lockAvailableEntity(client, entityId);
@@ -9769,13 +9769,13 @@ var AttributeWriter = class {
             ordinal,
             value === void 0 ? null : JSON.stringify(value),
             cachedAt,
-            error62 ?? null,
+            error2 ?? null,
             guard !== void 0,
             guard?.cachedAt ?? null
           ]
         );
         if (updated.rowCount === 0) return;
-        if (error62 === void 0) {
+        if (error2 === void 0) {
           if (guard?.markToken !== void 0) {
             await client.query(
               "delete from omb.dynamic_stale where entity_id = $1 and attr_name = $2 and ordinal = $3 and xmin::text = $4",
@@ -9788,8 +9788,8 @@ var AttributeWriter = class {
           await client.query("update omb.entity_view set updated_at = now() where entity_id = $1", [entityId]);
         }
       });
-    } catch (error63) {
-      throw mapPgError(error63);
+    } catch (error3) {
+      throw mapPgError(error3);
     }
   }
   /** 视图重建入口：只读属性行（唯一真源）重建 view/触发键/引用。 */
@@ -9807,16 +9807,16 @@ var AttributeWriter = class {
         await replaceReferenceDependencyEdges(client, id, row.kind, references);
         await upsertView(client, view);
       });
-    } catch (error62) {
-      throw mapPgError(error62);
+    } catch (error2) {
+      throw mapPgError(error2);
     }
   }
   /** 审计回滚（维护入口）：委托 writer-rollback，事务边界与错误映射留在本类。 */
   async rollback(auditId, actor, authorization) {
     try {
       return await this.db.transaction((client) => rollbackAudit(client, auditId, actor, authorization));
-    } catch (error62) {
-      throw mapPgError(error62);
+    } catch (error2) {
+      throw mapPgError(error2);
     }
   }
 };
@@ -9959,17 +9959,17 @@ var PostgresStore = class {
    */
   async vectorSupport(refresh = false) {
     if (refresh) this.vectorSupportPromise = void 0;
-    this.vectorSupportPromise ??= probePgvector(this.db).catch((error62) => {
+    this.vectorSupportPromise ??= probePgvector(this.db).catch((error2) => {
       this.vectorSupportPromise = void 0;
-      throw error62;
+      throw error2;
     });
     return this.vectorSupportPromise;
   }
   async run(work) {
     try {
       return await work();
-    } catch (error62) {
-      throw mapPgError(error62);
+    } catch (error2) {
+      throw mapPgError(error2);
     }
   }
   /**
@@ -10008,17 +10008,17 @@ var PostgresStore = class {
     if (replay === void 0) throw new OmbFailure(internal(`重复命令 ${commandId} 找不到首次结果`));
     return replay;
   }
-  async write(input2, _derived, options = {}) {
+  async write(input, _derived, options = {}) {
     return this.run(async () => {
-      const actor = options.actor ?? input2.origin;
-      const source = options.source ?? input2.origin;
-      const meta3 = systemCommandMeta(actor, source, options);
+      const actor = options.actor ?? input.origin;
+      const source = options.source ?? input.origin;
+      const meta2 = systemCommandMeta(actor, source, options);
       let outcome;
       try {
-        outcome = await this.writer.execute({ type: "CreateEntity", input: input2 }, meta3);
-      } catch (error62) {
-        const duplicate = duplicateCommandIdOf(error62);
-        if (duplicate === void 0) throw error62;
+        outcome = await this.writer.execute({ type: "CreateEntity", input }, meta2);
+      } catch (error2) {
+        const duplicate = duplicateCommandIdOf(error2);
+        if (duplicate === void 0) throw error2;
         outcome = await this.replayDuplicate(duplicate);
         outcome = { ...outcome, deduped: "command" };
       }
@@ -10028,7 +10028,7 @@ var PostgresStore = class {
         query: (sql, params) => client.query(sql, params === void 0 ? [] : [...params])
       }, {
         entityId: entity.id,
-        kind: input2.kind,
+        kind: input.kind,
         attributes: entity.attributes,
         title: titleOf(entity)?.trim() ?? null
       }), { jit: false }).catch(() => ({ similarAttributes: [], similarEntities: [], archivedMatches: [], suggestionsUnavailable: true }));
@@ -10039,17 +10039,17 @@ var PostgresStore = class {
       };
     });
   }
-  async patch(input2, patch, _derived, options = {}) {
+  async patch(input, patch, _derived, options = {}) {
     return this.run(async () => {
-      const actor = options.actor ?? input2.origin;
-      const source = options.source ?? input2.origin;
-      const meta3 = systemCommandMeta(actor, source, options);
+      const actor = options.actor ?? input.origin;
+      const source = options.source ?? input.origin;
+      const meta2 = systemCommandMeta(actor, source, options);
       let outcome;
       try {
-        outcome = await this.writer.execute({ type: "PatchEntity", input: input2, patch }, meta3);
-      } catch (error62) {
-        const duplicate = duplicateCommandIdOf(error62);
-        if (duplicate === void 0) throw error62;
+        outcome = await this.writer.execute({ type: "PatchEntity", input, patch }, meta2);
+      } catch (error2) {
+        const duplicate = duplicateCommandIdOf(error2);
+        if (duplicate === void 0) throw error2;
         outcome = { ...await this.replayDuplicate(duplicate), deduped: "command" };
       }
       const entity = outcome.entity;
@@ -10090,20 +10090,20 @@ var PostgresStore = class {
    * 取代（first-class 生命周期）：单事务确认/创建新实体、建 supersedes、标记旧实体、审计。
    * `create` 的内容在这里归一化（唯一校验入口），新实体 id 固定为 newId。
    */
-  async supersede(input2) {
+  async supersede(input) {
     return this.run(async () => {
-      const create = this.normalizeCreate(input2.newId, input2.create);
+      const create = this.normalizeCreate(input.newId, input.create);
       const outcome = await this.writer.execute(
         {
           type: "Supersede",
-          oldId: input2.oldId,
-          newId: input2.newId,
-          reason: input2.reason,
-          ...input2.effectiveAt === void 0 ? {} : { effectiveAt: input2.effectiveAt },
+          oldId: input.oldId,
+          newId: input.newId,
+          reason: input.reason,
+          ...input.effectiveAt === void 0 ? {} : { effectiveAt: input.effectiveAt },
           ...create === void 0 ? {} : { create },
-          ...input2.expectedRevision === void 0 ? {} : { expectedRevision: input2.expectedRevision }
+          ...input.expectedRevision === void 0 ? {} : { expectedRevision: input.expectedRevision }
         },
-        this.metaFor(input2.actor, input2.commandId, input2.source)
+        this.metaFor(input.actor, input.commandId, input.source)
       );
       const result = outcome.supersede;
       if (result === void 0) throw new OmbFailure(internal("取代没有返回结果"));
@@ -10111,17 +10111,17 @@ var PostgresStore = class {
     });
   }
   /** 证伪（retracted）：与取代不同的生命周期，同样单事务审计可回滚。 */
-  async retract(input2) {
+  async retract(input) {
     return this.run(async () => {
       const outcome = await this.writer.execute(
         {
           type: "RetractEntity",
-          id: input2.id,
-          reason: input2.reason,
-          ...input2.effectiveAt === void 0 ? {} : { effectiveAt: input2.effectiveAt },
-          ...input2.expectedRevision === void 0 ? {} : { expectedRevision: input2.expectedRevision }
+          id: input.id,
+          reason: input.reason,
+          ...input.effectiveAt === void 0 ? {} : { effectiveAt: input.effectiveAt },
+          ...input.expectedRevision === void 0 ? {} : { expectedRevision: input.expectedRevision }
         },
-        this.metaFor(input2.actor, input2.commandId, input2.source)
+        this.metaFor(input.actor, input.commandId, input.source)
       );
       const result = outcome.retract;
       if (result === void 0) throw new OmbFailure(internal("证伪没有返回结果"));
@@ -10130,25 +10130,25 @@ var PostgresStore = class {
   }
   /** 外部幂等键只覆盖 commandId；actor/origin 仍由 actor/source 推导。 */
   metaFor(actor, commandId, source) {
-    const meta3 = systemCommandMeta(actor, source ?? actor);
-    return commandId === void 0 ? meta3 : { ...meta3, commandId };
+    const meta2 = systemCommandMeta(actor, source ?? actor);
+    return commandId === void 0 ? meta2 : { ...meta2, commandId };
   }
-  normalizeCreate(newId2, input2) {
-    if (input2 === void 0) return void 0;
-    if (input2.id !== void 0 && input2.id !== newId2) {
+  normalizeCreate(newId2, input) {
+    if (input === void 0) return void 0;
+    if (input.id !== void 0 && input.id !== newId2) {
       throw new OmbFailure({ code: "invalid-input", message: "create.id 必须等于 newId" });
     }
-    const normalized = normalizeWrite({ ...input2, id: newId2 });
+    const normalized = normalizeWrite({ ...input, id: newId2 });
     if (!normalized.ok) throw new OmbFailure(validationError(normalized.errors));
     return normalized.value;
   }
-  async link(input2) {
+  async link(input) {
     return this.run(async () => {
       const outcome = await this.writer.execute(
-        { type: "Link", input: input2 },
+        { type: "Link", input },
         // actor 取 input.origin（工具路径是 assistant:<session>），审计 source 取 input.source
         // （工具路径是 tool:omb_link）；缺省都退回 'model'，与 7.1 行为一致。
-        systemCommandMeta(input2.origin ?? "model", input2.source ?? input2.origin ?? "model")
+        systemCommandMeta(input.origin ?? "model", input.source ?? input.origin ?? "model")
       );
       const link = outcome.link;
       if (link === void 0) throw new OmbFailure(internal("链接写入没有返回链接"));
@@ -10826,8 +10826,8 @@ var PostgresStore = class {
       );
     });
   }
-  async setAttributeCache(entityId, name, ordinal, value, cachedAt, error62, guard) {
-    await this.run(() => this.writer.setAttributeCache(entityId, name, ordinal, value, cachedAt, error62, guard));
+  async setAttributeCache(entityId, name, ordinal, value, cachedAt, error2, guard) {
+    await this.run(() => this.writer.setAttributeCache(entityId, name, ordinal, value, cachedAt, error2, guard));
   }
   async dependencyMarks(entityId) {
     return this.run(() => readDependencyMarks(dependencyQueryOf(this.db), entityId));
@@ -10908,13 +10908,13 @@ var PostgresStore = class {
              $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::boolean[]
            ) as t(trace_id, session_id, query, channel, code, message, retryable)`,
         [
-          errors.map((error62) => error62.traceId),
-          errors.map((error62) => error62.sessionId ?? null),
-          errors.map((error62) => error62.query ?? null),
-          errors.map((error62) => error62.channel),
-          errors.map((error62) => error62.code),
-          errors.map((error62) => error62.message),
-          errors.map((error62) => error62.retryable)
+          errors.map((error2) => error2.traceId),
+          errors.map((error2) => error2.sessionId ?? null),
+          errors.map((error2) => error2.query ?? null),
+          errors.map((error2) => error2.channel),
+          errors.map((error2) => error2.code),
+          errors.map((error2) => error2.message),
+          errors.map((error2) => error2.retryable)
         ]
       );
     });
@@ -11000,8 +11000,8 @@ var PostgresStore = class {
    * 记录一次真实注入的 receipt（T0/T1/T2）。receipt 的 kept/quarantined 是采用证据的
    * 唯一来源；`recordExposure`/`recordUsage` 会先验证这里写下的 kept 行。
    */
-  async recordAdoptionReceipt(input2) {
-    return this.run(() => recordAdoptionReceipt(this.db, input2));
+  async recordAdoptionReceipt(input) {
+    return this.run(() => recordAdoptionReceipt(this.db, input));
   }
   async markAccessed(ids, timeoutMs) {
     if (ids.length === 0) return;
@@ -11020,15 +11020,15 @@ var PostgresStore = class {
    * 记录一次曝光（Exposure）：必须已有 kept receipt（019），否则忽略。
    * 同一 `(entity, session, task)` 只创建一个使用机会；同一 receipt 只登记一次 exposures。
    */
-  async recordExposure(input2) {
-    await this.run(() => recordReceiptExposure(this.db, input2));
+  async recordExposure(input) {
+    await this.run(() => recordReceiptExposure(this.db, input));
   }
   /**
    * 记录一条使用证据：必须已有 kept receipt，否则忽略（伪造 recall_event 不会增加采用）。
    * 机会级状态只升级一次，指标按机会计数；同一任务里重复引用/验证不会重复累计。
    */
-  async recordUsage(level, input2) {
-    await this.run(() => recordUsageEvidence(this.db, level, input2));
+  async recordUsage(level, input) {
+    await this.run(() => recordUsageEvidence(this.db, level, input));
   }
   async markAdopted(traceId, entityId, kind) {
     await this.run(async () => {
@@ -11052,19 +11052,19 @@ var PostgresStore = class {
       });
     });
   }
-  async recordArtifact(input2) {
+  async recordArtifact(input) {
     await this.run(async () => {
       await this.db.query(
         `insert into omb.artifact (id, session_id, kind, content, source, metadata)
          values ($1,$2,$3,$4,$5,$6::jsonb)
          on conflict (id) do nothing`,
         [
-          input2.id,
-          input2.sessionId ?? null,
-          input2.kind,
-          input2.content,
-          input2.source ?? "dsh",
-          input2.metadata === void 0 ? "{}" : JSON.stringify(input2.metadata)
+          input.id,
+          input.sessionId ?? null,
+          input.kind,
+          input.content,
+          input.source ?? "dsh",
+          input.metadata === void 0 ? "{}" : JSON.stringify(input.metadata)
         ]
       );
     });
@@ -11603,8 +11603,8 @@ function logChoose(n, k) {
   for (let i = logFactorial.length; i <= n; i++) logFactorial.push(logFactorial[i - 1] + Math.log(i));
   return logFactorial[n] - logFactorial[k] - logFactorial[n - k];
 }
-function associationScore(input2) {
-  const { opportunities: n, left: a, right: b, count: k, tests } = input2;
+function associationScore(input) {
+  const { opportunities: n, left: a, right: b, count: k, tests } = input;
   if (![n, a, b, k, tests].every(Number.isSafeInteger) || n < MIN_OPPORTUNITIES || n > RECEIPT_WINDOW || tests < 1 || k < MIN_SUPPORT || k > Math.min(a, b) || a + b - k > n) return void 0;
   if (k * n < 2 * a * b || 2 * k < Math.max(a, b)) return void 0;
   let term = 1;
@@ -12115,16 +12115,16 @@ process.stdin.once('error', stop)
   stdin?.unref?.();
   return child;
 }
-async function defaultRunner(file2, args, timeoutMs) {
+async function defaultRunner(file, args, timeoutMs) {
   try {
-    const result = await run(file2, [...args], { timeout: timeoutMs, windowsHide: true });
+    const result = await run(file, [...args], { timeout: timeoutMs, windowsHide: true });
     return { code: 0, stdout: result.stdout, stderr: result.stderr };
-  } catch (error62) {
-    const record2 = error62;
+  } catch (error2) {
+    const record2 = error2;
     return {
       code: typeof record2.code === "number" ? record2.code : 1,
       stdout: record2.stdout ?? "",
-      stderr: record2.stderr ?? record2.message ?? String(error62)
+      stderr: record2.stderr ?? record2.message ?? String(error2)
     };
   }
 }
@@ -12286,10 +12286,10 @@ ${result.stdout}`.toLowerCase();
       }
       this.own();
       this.state = "running";
-    } catch (error62) {
+    } catch (error2) {
       this.state = "stopped";
-      this.lastError = messageOf4(error62);
-      throw error62;
+      this.lastError = messageOf4(error2);
+      throw error2;
     }
   }
   async stopOnce() {
@@ -12316,11 +12316,11 @@ ${result.stdout}`.toLowerCase();
     const still = await this.runner(this.pgCtl, ["-D", this.options.dataDir, "status"], this.probeTimeoutMs).catch(() => void 0);
     if (still !== void 0 && still.code === 0) {
       this.state = "running";
-      const error62 = new Error(
+      const error2 = new Error(
         `PostgreSQL 停止失败（pg_ctl exit ${stopped.code}）：${stopped.stderr.trim() || stopped.stdout.trim()}`
       );
-      this.lastError = error62.message;
-      throw error62;
+      this.lastError = error2.message;
+      throw error2;
     }
     this.finishStopped();
   }
@@ -12339,8 +12339,8 @@ ${result.stdout}`.toLowerCase();
       try {
         const spawnWatchdog = this.options.spawnWatchdog ?? defaultWatchdog;
         this.watchdog = spawnWatchdog(process.pid, this.pgCtl, this.options.dataDir);
-      } catch (error62) {
-        this.lastError = `watchdog 启动失败：${messageOf4(error62)}`;
+      } catch (error2) {
+        this.lastError = `watchdog 启动失败：${messageOf4(error2)}`;
       }
     }
     if (this.exitBacked) trackExitBacked(this);
@@ -12356,8 +12356,8 @@ ${result.stdout}`.toLowerCase();
     }
   }
 };
-function messageOf4(error62) {
-  return error62 instanceof Error ? error62.message : String(error62);
+function messageOf4(error2) {
+  return error2 instanceof Error ? error2.message : String(error2);
 }
 
 // packages/v7/src/adapters/postgres/managed.ts
@@ -12444,19 +12444,19 @@ function mapFailure(row) {
   const after = recordOf(row.after);
   if (after === void 0) return void 0;
   const name = text(after["name"]);
-  const error62 = text(after["error"]);
+  const error2 = text(after["error"]);
   const attempt = finiteNumber(after["attempt"]);
   const retryLimit = finiteNumber(after["retryLimit"]);
   const at = text(after["at"]) ?? iso(row.created_at);
   const jobId = row.target_ids?.[0] ?? text(after["jobId"]);
-  if (name === void 0 || error62 === void 0 || attempt === void 0 || retryLimit === void 0 || at === void 0 || jobId === void 0) {
+  if (name === void 0 || error2 === void 0 || attempt === void 0 || retryLimit === void 0 || at === void 0 || jobId === void 0) {
     return void 0;
   }
   return {
     jobId,
     name,
     payload: typeof after["payload"] === "string" ? after["payload"] : "",
-    error: error62,
+    error: error2,
     attempt,
     retryLimit,
     at
@@ -12557,8 +12557,8 @@ var PgBossQueue = class {
   constructor(options) {
     this.options = options;
     this.boss = this.createBoss();
-    this.boss.on("error", (error62) => {
-      const message = error62 instanceof Error ? error62.message : String(error62);
+    this.boss.on("error", (error2) => {
+      const message = error2 instanceof Error ? error2.message : String(error2);
       this.options.logger?.error(`pg-boss 错误（队列将重试）：${message}`);
     });
   }
@@ -12662,13 +12662,13 @@ var PgBossQueue = class {
     if (this.options.failureLog === void 0) return EMPTY_FINAL_FAILURES;
     return this.options.failureLog.summary(limit);
   }
-  async recordHandlerFailure(name, job, error62) {
+  async recordHandlerFailure(name, job, error2) {
     this.failureCounts.set(name, (this.failureCounts.get(name) ?? 0) + 1);
     const attempt = typeof job.retryCount === "number" && Number.isFinite(job.retryCount) ? job.retryCount + 1 : 1;
     const failure2 = {
       name,
       payload: summarize(job.data),
-      error: summarize(error62 instanceof Error ? error62.message : error62),
+      error: summarize(error2 instanceof Error ? error2.message : error2),
       at: (/* @__PURE__ */ new Date()).toISOString(),
       attempt,
       ...typeof job.id === "string" ? { jobId: job.id } : {}
@@ -12747,10 +12747,10 @@ var PgBossQueue = class {
           try {
             await this.handlers.get(name)?.(job.data);
             await this.recordHandlerSuccess(name);
-          } catch (error62) {
-            await this.recordHandlerFailure(name, job, error62);
-            this.options.logger?.error(`后台任务失败：${name}`, error62);
-            throw error62;
+          } catch (error2) {
+            await this.recordHandlerFailure(name, job, error2);
+            this.options.logger?.error(`后台任务失败：${name}`, error2);
+            throw error2;
           }
         }
       });
@@ -12770,18 +12770,18 @@ function oneLine(value) {
   const text2 = value.replace(/\s+/g, " ").trim();
   return text2.length === 0 ? "-" : text2;
 }
-function describeJobHealth(input2) {
-  const latest = input2.failures.recent[0];
-  const latestFinal = input2.finalFailures?.recent[0];
-  const finalCount = input2.finalFailures?.count ?? 0;
-  const degraded = input2.enabled && (!input2.initialized || input2.failures.count > 0 || finalCount > 0 || input2.finalFailureError !== void 0);
+function describeJobHealth(input) {
+  const latest = input.failures.recent[0];
+  const latestFinal = input.finalFailures?.recent[0];
+  const finalCount = input.finalFailures?.count ?? 0;
+  const degraded = input.enabled && (!input.initialized || input.failures.count > 0 || finalCount > 0 || input.finalFailureError !== void 0);
   const lines = [
-    `jobs=${input2.enabled ? degraded ? "degraded" : "on" : "off"}`,
-    `jobFailures=${input2.failures.count}`,
-    `jobFinalFailures=${input2.finalFailureError === void 0 ? finalCount : "unavailable"}`
+    `jobs=${input.enabled ? degraded ? "degraded" : "on" : "off"}`,
+    `jobFailures=${input.failures.count}`,
+    `jobFinalFailures=${input.finalFailureError === void 0 ? finalCount : "unavailable"}`
   ];
-  if (input2.finalFailureError !== void 0) {
-    lines.push(`jobFinalFailureError=${oneLine(input2.finalFailureError)}`);
+  if (input.finalFailureError !== void 0) {
+    lines.push(`jobFinalFailureError=${oneLine(input.finalFailureError)}`);
   } else if (latestFinal !== void 0) {
     lines.push(
       `jobFinalFailure=name=${oneLine(latestFinal.name)} jobId=${oneLine(latestFinal.jobId)} attempt=${latestFinal.attempt} retryLimit=${latestFinal.retryLimit} at=${oneLine(latestFinal.at)} error=${oneLine(latestFinal.error)} payload=${oneLine(latestFinal.payload)}`
@@ -12885,24 +12885,24 @@ var PostgresTimerStore = class {
   constructor(db) {
     this.db = db;
   }
-  async schedule(input2, tx) {
+  async schedule(input, tx) {
     const executor = executorFor2(tx, this.db);
     const result = await executor.query(SCHEDULE_SQL, [
-      input2.topic,
-      JSON.stringify(input2.payload),
-      input2.dueAt.toISOString(),
-      input2.dedupeKey === void 0 ? null : input2.dedupeKey
+      input.topic,
+      JSON.stringify(input.payload),
+      input.dueAt.toISOString(),
+      input.dedupeKey === void 0 ? null : input.dedupeKey
     ]);
     const row = result.rows[0];
-    if (row === void 0) throw new Error(`timer schedule 没有返回行：${input2.topic}`);
-    await notifyTimer(executor, input2.topic);
+    if (row === void 0) throw new Error(`timer schedule 没有返回行：${input.topic}`);
+    await notifyTimer(executor, input.topic);
     return { id: Number(row.id), inserted: row.inserted, dueAt: iso(row.due_at) };
   }
-  async cancel(input2) {
-    if (input2.id === void 0 && input2.dedupeKey === void 0) {
+  async cancel(input) {
+    if (input.id === void 0 && input.dedupeKey === void 0) {
       throw new Error("timer cancel 需要 id 或 dedupeKey");
     }
-    const result = input2.id !== void 0 ? await this.db.query(CANCEL_BY_ID_SQL, [input2.id]) : await this.db.query(CANCEL_BY_KEY_SQL, [input2.dedupeKey]);
+    const result = input.id !== void 0 ? await this.db.query(CANCEL_BY_ID_SQL, [input.id]) : await this.db.query(CANCEL_BY_KEY_SQL, [input.dedupeKey]);
     return result.rowCount === 1;
   }
   async claimDue(options) {
@@ -12923,13 +12923,13 @@ var PostgresTimerStore = class {
     const result = await this.db.query(COMPLETE_SQL, [id, expectedAttempts]);
     return result.rowCount === 1;
   }
-  async fail(input2) {
+  async fail(input) {
     const result = await this.db.query(FAIL_SQL, [
-      input2.id,
-      input2.dead === true ? "dead" : "pending",
-      input2.retryAt === void 0 ? null : input2.retryAt.toISOString(),
-      errorText2(input2.error),
-      input2.expectedAttempts
+      input.id,
+      input.dead === true ? "dead" : "pending",
+      input.retryAt === void 0 ? null : input.retryAt.toISOString(),
+      errorText2(input.error),
+      input.expectedAttempts
     ]);
     return result.rowCount === 1;
   }
@@ -13105,10 +13105,10 @@ function createPromptSink(ctx, options = {}) {
       text: provider
     });
     if (typeof returned === "function") disposer = returned;
-  } catch (error62) {
+  } catch (error2) {
     return {
       available: false,
-      reason: `systemPrompt.context 注册失败：${error62 instanceof Error ? error62.message : String(error62)}`,
+      reason: `systemPrompt.context 注册失败：${error2 instanceof Error ? error2.message : String(error2)}`,
       write: () => false,
       dispose: () => {
       }
@@ -13204,586 +13204,6 @@ function createDshTaskReader(ctx) {
     }
   };
 }
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
-var external_exports = {};
-__export(external_exports, {
-  $brand: () => $brand,
-  $input: () => $input,
-  $output: () => $output,
-  INVALID: () => INVALID,
-  NEVER: () => NEVER,
-  TimePrecision: () => TimePrecision,
-  ZodAny: () => ZodAny,
-  ZodArray: () => ZodArray,
-  ZodBase64: () => ZodBase64,
-  ZodBase64URL: () => ZodBase64URL,
-  ZodBigInt: () => ZodBigInt,
-  ZodBigIntFormat: () => ZodBigIntFormat,
-  ZodBoolean: () => ZodBoolean,
-  ZodCIDRv4: () => ZodCIDRv4,
-  ZodCIDRv6: () => ZodCIDRv6,
-  ZodCUID: () => ZodCUID,
-  ZodCUID2: () => ZodCUID2,
-  ZodCatch: () => ZodCatch,
-  ZodCodec: () => ZodCodec,
-  ZodCompileAsyncError: () => ZodCompileAsyncError,
-  ZodCompileUnsupportedError: () => ZodCompileUnsupportedError,
-  ZodCreditCard: () => ZodCreditCard,
-  ZodCustom: () => ZodCustom,
-  ZodCustomStringFormat: () => ZodCustomStringFormat,
-  ZodDate: () => ZodDate,
-  ZodDefault: () => ZodDefault,
-  ZodDiscriminatedUnion: () => ZodDiscriminatedUnion,
-  ZodE164: () => ZodE164,
-  ZodEmail: () => ZodEmail,
-  ZodEmoji: () => ZodEmoji,
-  ZodEnum: () => ZodEnum,
-  ZodError: () => ZodError,
-  ZodExactOptional: () => ZodExactOptional,
-  ZodFile: () => ZodFile,
-  ZodFirstPartyTypeKind: () => ZodFirstPartyTypeKind,
-  ZodFunction: () => ZodFunction,
-  ZodGUID: () => ZodGUID,
-  ZodIBAN: () => ZodIBAN,
-  ZodIPv4: () => ZodIPv4,
-  ZodIPv6: () => ZodIPv6,
-  ZodISODate: () => ZodISODate,
-  ZodISODateTime: () => ZodISODateTime,
-  ZodISODuration: () => ZodISODuration,
-  ZodISOTime: () => ZodISOTime,
-  ZodInstanceOf: () => ZodInstanceOf,
-  ZodIntersection: () => ZodIntersection,
-  ZodIssueCode: () => ZodIssueCode,
-  ZodJWT: () => ZodJWT,
-  ZodKSUID: () => ZodKSUID,
-  ZodLazy: () => ZodLazy,
-  ZodLiteral: () => ZodLiteral,
-  ZodMAC: () => ZodMAC,
-  ZodMap: () => ZodMap,
-  ZodNaN: () => ZodNaN,
-  ZodNanoID: () => ZodNanoID,
-  ZodNever: () => ZodNever,
-  ZodNonOptional: () => ZodNonOptional,
-  ZodNull: () => ZodNull,
-  ZodNullable: () => ZodNullable,
-  ZodNumber: () => ZodNumber,
-  ZodNumberFormat: () => ZodNumberFormat,
-  ZodObject: () => ZodObject,
-  ZodOptional: () => ZodOptional,
-  ZodPipe: () => ZodPipe,
-  ZodPrefault: () => ZodPrefault,
-  ZodPreprocess: () => ZodPreprocess,
-  ZodPromise: () => ZodPromise,
-  ZodReadonly: () => ZodReadonly,
-  ZodRealError: () => ZodRealError,
-  ZodRecord: () => ZodRecord,
-  ZodSet: () => ZodSet,
-  ZodString: () => ZodString,
-  ZodStringFormat: () => ZodStringFormat,
-  ZodSuccess: () => ZodSuccess,
-  ZodSymbol: () => ZodSymbol,
-  ZodTemplateLiteral: () => ZodTemplateLiteral,
-  ZodTransform: () => ZodTransform,
-  ZodTuple: () => ZodTuple,
-  ZodType: () => ZodType,
-  ZodULID: () => ZodULID,
-  ZodURL: () => ZodURL,
-  ZodUUID: () => ZodUUID,
-  ZodUndefined: () => ZodUndefined,
-  ZodUnion: () => ZodUnion,
-  ZodUnknown: () => ZodUnknown,
-  ZodVoid: () => ZodVoid,
-  ZodXID: () => ZodXID,
-  ZodXor: () => ZodXor,
-  _ZodString: () => _ZodString,
-  _default: () => _default2,
-  _function: () => _function,
-  any: () => any,
-  array: () => array,
-  base64: () => base642,
-  base64url: () => base64url2,
-  bigint: () => bigint2,
-  boolean: () => boolean2,
-  catch: () => _catch2,
-  check: () => check,
-  cidrv4: () => cidrv42,
-  cidrv6: () => cidrv62,
-  clone: () => clone,
-  codec: () => codec,
-  coerce: () => coerce_exports,
-  compile: () => compile,
-  config: () => config,
-  core: () => core_exports2,
-  creditCard: () => creditCard2,
-  cuid: () => cuid3,
-  cuid2: () => cuid22,
-  currencyCode: () => currencyCode2,
-  custom: () => custom,
-  date: () => date2,
-  decode: () => decode2,
-  decodeAsync: () => decodeAsync2,
-  deepPartial: () => deepPartial,
-  describe: () => describe2,
-  discriminatedUnion: () => discriminatedUnion,
-  e164: () => e1642,
-  email: () => email2,
-  emoji: () => emoji2,
-  encode: () => encode2,
-  encodeAsync: () => encodeAsync2,
-  endsWith: () => _endsWith,
-  enum: () => _enum2,
-  exactOptional: () => exactOptional,
-  file: () => file,
-  flattenError: () => flattenError,
-  float32: () => float32,
-  float64: () => float64,
-  formatError: () => formatError,
-  fromJSONSchema: () => fromJSONSchema,
-  function: () => _function,
-  getDiscriminatedOption: () => getDiscriminatedOption,
-  getErrorMap: () => getErrorMap,
-  globalRegistry: () => globalRegistry,
-  gt: () => _gt,
-  gte: () => _gte,
-  guid: () => guid2,
-  hash: () => hash,
-  hex: () => hex2,
-  hostname: () => hostname2,
-  httpUrl: () => httpUrl,
-  iban: () => iban2,
-  includes: () => _includes,
-  input: () => input,
-  instanceof: () => _instanceof,
-  int: () => int,
-  int32: () => int32,
-  int64: () => int64,
-  intersection: () => intersection,
-  invertCodec: () => invertCodec,
-  ipv4: () => ipv42,
-  ipv6: () => ipv62,
-  iso: () => iso_exports,
-  json: () => json,
-  jwt: () => jwt,
-  keyof: () => keyof,
-  ksuid: () => ksuid2,
-  lazy: () => lazy,
-  length: () => _length,
-  literal: () => literal,
-  locales: () => locales_exports,
-  looseObject: () => looseObject,
-  looseRecord: () => looseRecord,
-  lowercase: () => _lowercase,
-  lt: () => _lt,
-  lte: () => _lte,
-  mac: () => mac2,
-  map: () => map,
-  maxLength: () => _maxLength,
-  maxSize: () => _maxSize,
-  memoizer: () => memoizer,
-  meta: () => meta2,
-  mime: () => _mime,
-  minLength: () => _minLength,
-  minSize: () => _minSize,
-  multipleOf: () => _multipleOf,
-  nan: () => nan,
-  nanoid: () => nanoid2,
-  nativeEnum: () => nativeEnum,
-  negative: () => _negative,
-  never: () => never,
-  nonnegative: () => _nonnegative,
-  nonoptional: () => nonoptional,
-  nonpositive: () => _nonpositive,
-  normalize: () => _normalize,
-  null: () => _null3,
-  nullable: () => nullable,
-  nullish: () => nullish2,
-  number: () => number2,
-  object: () => object,
-  optional: () => optional,
-  output: () => output,
-  overwrite: () => _overwrite,
-  parse: () => parse2,
-  parseAsync: () => parseAsync2,
-  partialRecord: () => partialRecord,
-  pipe: () => pipe,
-  positive: () => _positive,
-  prefault: () => prefault,
-  preprocess: () => preprocess,
-  prettifyError: () => prettifyError,
-  promise: () => promise,
-  properties: () => _properties,
-  property: () => _property,
-  readonly: () => readonly,
-  record: () => record,
-  refine: () => refine,
-  regex: () => _regex,
-  regexes: () => regexes_exports,
-  registry: () => registry,
-  safeDecode: () => safeDecode2,
-  safeDecodeAsync: () => safeDecodeAsync2,
-  safeEncode: () => safeEncode2,
-  safeEncodeAsync: () => safeEncodeAsync2,
-  safeParse: () => safeParse2,
-  safeParseAsync: () => safeParseAsync2,
-  set: () => set,
-  setErrorMap: () => setErrorMap,
-  size: () => _size,
-  slugify: () => _slugify,
-  startsWith: () => _startsWith,
-  strictObject: () => strictObject,
-  string: () => string2,
-  stringFormat: () => stringFormat,
-  stringbool: () => stringbool,
-  success: () => success,
-  superRefine: () => superRefine,
-  symbol: () => symbol,
-  templateLiteral: () => templateLiteral,
-  toJSONSchema: () => toJSONSchema,
-  toLowerCase: () => _toLowerCase,
-  toUpperCase: () => _toUpperCase,
-  toZod: () => toZod,
-  transform: () => transform,
-  treeifyError: () => treeifyError,
-  trim: () => _trim,
-  tuple: () => tuple,
-  uint32: () => uint32,
-  uint64: () => uint64,
-  ulid: () => ulid2,
-  undefined: () => _undefined3,
-  union: () => union,
-  unknown: () => unknown,
-  uppercase: () => _uppercase,
-  url: () => url,
-  util: () => util_exports,
-  uuid: () => uuid2,
-  uuidv4: () => uuidv4,
-  uuidv6: () => uuidv6,
-  uuidv7: () => uuidv7,
-  validate: () => validate,
-  validateAsync: () => validateAsync,
-  void: () => _void2,
-  withParser: () => withParser,
-  xid: () => xid2,
-  xor: () => xor
-});
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/index.js
-var core_exports2 = {};
-__export(core_exports2, {
-  $ZodAny: () => $ZodAny,
-  $ZodArray: () => $ZodArray,
-  $ZodAsyncError: () => $ZodAsyncError,
-  $ZodBase64: () => $ZodBase64,
-  $ZodBase64URL: () => $ZodBase64URL,
-  $ZodBigInt: () => $ZodBigInt,
-  $ZodBigIntFormat: () => $ZodBigIntFormat,
-  $ZodBoolean: () => $ZodBoolean,
-  $ZodCIDRv4: () => $ZodCIDRv4,
-  $ZodCIDRv6: () => $ZodCIDRv6,
-  $ZodCUID: () => $ZodCUID,
-  $ZodCUID2: () => $ZodCUID2,
-  $ZodCatch: () => $ZodCatch,
-  $ZodCheck: () => $ZodCheck,
-  $ZodCheckBigIntFormat: () => $ZodCheckBigIntFormat,
-  $ZodCheckEndsWith: () => $ZodCheckEndsWith,
-  $ZodCheckGreaterThan: () => $ZodCheckGreaterThan,
-  $ZodCheckIncludes: () => $ZodCheckIncludes,
-  $ZodCheckLengthEquals: () => $ZodCheckLengthEquals,
-  $ZodCheckLessThan: () => $ZodCheckLessThan,
-  $ZodCheckLowerCase: () => $ZodCheckLowerCase,
-  $ZodCheckMaxLength: () => $ZodCheckMaxLength,
-  $ZodCheckMaxSize: () => $ZodCheckMaxSize,
-  $ZodCheckMimeType: () => $ZodCheckMimeType,
-  $ZodCheckMinLength: () => $ZodCheckMinLength,
-  $ZodCheckMinSize: () => $ZodCheckMinSize,
-  $ZodCheckMultipleOf: () => $ZodCheckMultipleOf,
-  $ZodCheckNumberFormat: () => $ZodCheckNumberFormat,
-  $ZodCheckOverwrite: () => $ZodCheckOverwrite,
-  $ZodCheckProperties: () => $ZodCheckProperties,
-  $ZodCheckProperty: () => $ZodCheckProperty,
-  $ZodCheckRegex: () => $ZodCheckRegex,
-  $ZodCheckSizeEquals: () => $ZodCheckSizeEquals,
-  $ZodCheckStartsWith: () => $ZodCheckStartsWith,
-  $ZodCheckStringFormat: () => $ZodCheckStringFormat,
-  $ZodCheckUpperCase: () => $ZodCheckUpperCase,
-  $ZodCodec: () => $ZodCodec,
-  $ZodCreditCard: () => $ZodCreditCard,
-  $ZodCustom: () => $ZodCustom,
-  $ZodCustomStringFormat: () => $ZodCustomStringFormat,
-  $ZodCyclicError: () => $ZodCyclicError,
-  $ZodDate: () => $ZodDate,
-  $ZodDefault: () => $ZodDefault,
-  $ZodDiscriminatedUnion: () => $ZodDiscriminatedUnion,
-  $ZodE164: () => $ZodE164,
-  $ZodEmail: () => $ZodEmail,
-  $ZodEmoji: () => $ZodEmoji,
-  $ZodEncodeError: () => $ZodEncodeError,
-  $ZodEnum: () => $ZodEnum,
-  $ZodError: () => $ZodError,
-  $ZodExactOptional: () => $ZodExactOptional,
-  $ZodFile: () => $ZodFile,
-  $ZodFunction: () => $ZodFunction,
-  $ZodGUID: () => $ZodGUID,
-  $ZodIBAN: () => $ZodIBAN,
-  $ZodIPv4: () => $ZodIPv4,
-  $ZodIPv6: () => $ZodIPv6,
-  $ZodISODate: () => $ZodISODate,
-  $ZodISODateTime: () => $ZodISODateTime,
-  $ZodISODuration: () => $ZodISODuration,
-  $ZodISOTime: () => $ZodISOTime,
-  $ZodIntersection: () => $ZodIntersection,
-  $ZodJWT: () => $ZodJWT,
-  $ZodKSUID: () => $ZodKSUID,
-  $ZodLazy: () => $ZodLazy,
-  $ZodLiteral: () => $ZodLiteral,
-  $ZodMAC: () => $ZodMAC,
-  $ZodMap: () => $ZodMap,
-  $ZodNaN: () => $ZodNaN,
-  $ZodNanoID: () => $ZodNanoID,
-  $ZodNever: () => $ZodNever,
-  $ZodNonOptional: () => $ZodNonOptional,
-  $ZodNull: () => $ZodNull,
-  $ZodNullable: () => $ZodNullable,
-  $ZodNumber: () => $ZodNumber,
-  $ZodNumberFormat: () => $ZodNumberFormat,
-  $ZodObject: () => $ZodObject,
-  $ZodObjectJIT: () => $ZodObjectJIT,
-  $ZodOptional: () => $ZodOptional,
-  $ZodPipe: () => $ZodPipe,
-  $ZodPrefault: () => $ZodPrefault,
-  $ZodPreprocess: () => $ZodPreprocess,
-  $ZodPromise: () => $ZodPromise,
-  $ZodReadonly: () => $ZodReadonly,
-  $ZodRealError: () => $ZodRealError,
-  $ZodRecord: () => $ZodRecord,
-  $ZodRegistry: () => $ZodRegistry,
-  $ZodSet: () => $ZodSet,
-  $ZodString: () => $ZodString,
-  $ZodStringFormat: () => $ZodStringFormat,
-  $ZodSuccess: () => $ZodSuccess,
-  $ZodSymbol: () => $ZodSymbol,
-  $ZodTemplateLiteral: () => $ZodTemplateLiteral,
-  $ZodTransform: () => $ZodTransform,
-  $ZodTuple: () => $ZodTuple,
-  $ZodType: () => $ZodType,
-  $ZodULID: () => $ZodULID,
-  $ZodURL: () => $ZodURL,
-  $ZodUUID: () => $ZodUUID,
-  $ZodUndefined: () => $ZodUndefined,
-  $ZodUnion: () => $ZodUnion,
-  $ZodUnknown: () => $ZodUnknown,
-  $ZodVoid: () => $ZodVoid,
-  $ZodXID: () => $ZodXID,
-  $ZodXor: () => $ZodXor,
-  $brand: () => $brand,
-  $constructor: () => $constructor,
-  $input: () => $input,
-  $output: () => $output,
-  Doc: () => Doc,
-  INVALID: () => INVALID,
-  JSONSchema: () => json_schema_exports,
-  JSONSchemaGenerator: () => JSONSchemaGenerator,
-  NEVER: () => NEVER,
-  TimePrecision: () => TimePrecision,
-  URL_BAD_FORMAT: () => URL_BAD_FORMAT,
-  URL_UNPARSEABLE: () => URL_UNPARSEABLE,
-  ZodCompileAsyncError: () => ZodCompileAsyncError,
-  ZodCompileUnsupportedError: () => ZodCompileUnsupportedError,
-  _any: () => _any,
-  _array: () => _array,
-  _base64: () => _base64,
-  _base64url: () => _base64url,
-  _bigint: () => _bigint,
-  _boolean: () => _boolean,
-  _catch: () => _catch,
-  _check: () => _check,
-  _cidrv4: () => _cidrv4,
-  _cidrv6: () => _cidrv6,
-  _coercedBigint: () => _coercedBigint,
-  _coercedBoolean: () => _coercedBoolean,
-  _coercedDate: () => _coercedDate,
-  _coercedNumber: () => _coercedNumber,
-  _coercedString: () => _coercedString,
-  _creditCard: () => _creditCard,
-  _cuid: () => _cuid,
-  _cuid2: () => _cuid2,
-  _custom: () => _custom,
-  _date: () => _date,
-  _decode: () => _decode,
-  _decodeAsync: () => _decodeAsync,
-  _default: () => _default,
-  _discriminatedUnion: () => _discriminatedUnion,
-  _e164: () => _e164,
-  _email: () => _email,
-  _emoji: () => _emoji2,
-  _encode: () => _encode,
-  _encodeAsync: () => _encodeAsync,
-  _endsWith: () => _endsWith,
-  _enum: () => _enum,
-  _file: () => _file,
-  _float32: () => _float32,
-  _float64: () => _float64,
-  _gt: () => _gt,
-  _gte: () => _gte,
-  _guid: () => _guid,
-  _iban: () => _iban,
-  _includes: () => _includes,
-  _int: () => _int,
-  _int32: () => _int32,
-  _int64: () => _int64,
-  _intersection: () => _intersection,
-  _ipv4: () => _ipv4,
-  _ipv6: () => _ipv6,
-  _isoDate: () => _isoDate,
-  _isoDateTime: () => _isoDateTime,
-  _isoDuration: () => _isoDuration,
-  _isoTime: () => _isoTime,
-  _jwt: () => _jwt,
-  _ksuid: () => _ksuid,
-  _lazy: () => _lazy,
-  _length: () => _length,
-  _literal: () => _literal,
-  _lowercase: () => _lowercase,
-  _lt: () => _lt,
-  _lte: () => _lte,
-  _mac: () => _mac,
-  _map: () => _map,
-  _max: () => _lte,
-  _maxLength: () => _maxLength,
-  _maxSize: () => _maxSize,
-  _mime: () => _mime,
-  _min: () => _gte,
-  _minLength: () => _minLength,
-  _minSize: () => _minSize,
-  _multipleOf: () => _multipleOf,
-  _nan: () => _nan,
-  _nanoid: () => _nanoid,
-  _nativeEnum: () => _nativeEnum,
-  _negative: () => _negative,
-  _never: () => _never,
-  _nonnegative: () => _nonnegative,
-  _nonoptional: () => _nonoptional,
-  _nonpositive: () => _nonpositive,
-  _normalize: () => _normalize,
-  _null: () => _null2,
-  _nullable: () => _nullable,
-  _number: () => _number,
-  _optional: () => _optional,
-  _overwrite: () => _overwrite,
-  _parse: () => _parse,
-  _parseAsync: () => _parseAsync,
-  _pipe: () => _pipe,
-  _positive: () => _positive,
-  _promise: () => _promise,
-  _properties: () => _properties,
-  _property: () => _property,
-  _readonly: () => _readonly,
-  _record: () => _record,
-  _refine: () => _refine,
-  _regex: () => _regex,
-  _safeDecode: () => _safeDecode,
-  _safeDecodeAsync: () => _safeDecodeAsync,
-  _safeEncode: () => _safeEncode,
-  _safeEncodeAsync: () => _safeEncodeAsync,
-  _safeParse: () => _safeParse,
-  _safeParseAsync: () => _safeParseAsync,
-  _set: () => _set,
-  _size: () => _size,
-  _slugify: () => _slugify,
-  _startsWith: () => _startsWith,
-  _string: () => _string,
-  _stringFormat: () => _stringFormat,
-  _stringbool: () => _stringbool,
-  _success: () => _success,
-  _superRefine: () => _superRefine,
-  _symbol: () => _symbol,
-  _templateLiteral: () => _templateLiteral,
-  _toLowerCase: () => _toLowerCase,
-  _toUpperCase: () => _toUpperCase,
-  _transform: () => _transform,
-  _trim: () => _trim,
-  _tuple: () => _tuple,
-  _uint32: () => _uint32,
-  _uint64: () => _uint64,
-  _ulid: () => _ulid,
-  _undefined: () => _undefined2,
-  _union: () => _union,
-  _unknown: () => _unknown,
-  _uppercase: () => _uppercase,
-  _url: () => _url,
-  _uuid: () => _uuid,
-  _uuidv4: () => _uuidv4,
-  _uuidv6: () => _uuidv6,
-  _uuidv7: () => _uuidv7,
-  _void: () => _void,
-  _xid: () => _xid,
-  _xor: () => _xor,
-  base64Charset: () => base64Charset,
-  base64urlCharset: () => base64urlCharset,
-  canParseURL: () => canParseURL,
-  clone: () => clone,
-  compile: () => compile,
-  compileFn: () => compileFn,
-  config: () => config,
-  createStandardJSONSchemaMethod: () => createStandardJSONSchemaMethod,
-  createToJSONSchemaMethod: () => createToJSONSchemaMethod,
-  decode: () => decode,
-  decodeAsync: () => decodeAsync,
-  describe: () => describe,
-  encode: () => encode,
-  encodeAsync: () => encodeAsync,
-  extractDefs: () => extractDefs,
-  finalize: () => finalize,
-  flattenError: () => flattenError,
-  formatError: () => formatError,
-  getDiscriminatedOption: () => getDiscriminatedOption,
-  globalConfig: () => globalConfig,
-  globalRegistry: () => globalRegistry,
-  handleUnrepresentable: () => handleUnrepresentable,
-  initializeContext: () => initializeContext,
-  isBackEdge: () => isBackEdge,
-  isRecursiveSchema: () => isRecursiveSchema,
-  isValidBase64: () => isValidBase64,
-  isValidBase64URL: () => isValidBase64URL,
-  isValidCIDRv6: () => isValidCIDRv6,
-  isValidCreditCard: () => isValidCreditCard,
-  isValidIBAN: () => isValidIBAN,
-  isValidIPv6: () => isValidIPv6,
-  isValidJWT: () => isValidJWT,
-  locales: () => locales_exports,
-  memoizer: () => memoizer,
-  mergeValues: () => mergeValues,
-  meta: () => meta,
-  parse: () => parse,
-  parseAsync: () => parseAsync,
-  parseURLObject: () => parseURLObject,
-  prettifyError: () => prettifyError,
-  process: () => processSchema,
-  processSchema: () => processSchema,
-  regexes: () => regexes_exports,
-  registry: () => registry,
-  safeDecode: () => safeDecode,
-  safeDecodeAsync: () => safeDecodeAsync,
-  safeEncode: () => safeEncode,
-  safeEncodeAsync: () => safeEncodeAsync,
-  safeParse: () => safeParse,
-  safeParseAsync: () => safeParseAsync,
-  standardProps: () => standardProps,
-  stripTabAndNewline: () => stripTabAndNewline,
-  toDotPath: () => toDotPath,
-  toJSONSchema: () => toJSONSchema,
-  toZod: () => toZod,
-  treeifyError: () => treeifyError,
-  urlHostnameOk: () => urlHostnameOk,
-  urlProtocolOk: () => urlProtocolOk,
-  util: () => util_exports,
-  validate: () => validate,
-  validateAsync: () => validateAsync,
-  validateURL: () => validateURL,
-  version: () => version,
-  withParser: () => withParser
-});
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/util.js
 var util_exports = {};
@@ -13911,8 +13331,8 @@ var Cached = class {
 function cached(getter) {
   return new Cached(getter);
 }
-function nullish(input2) {
-  return input2 === null || input2 === void 0;
+function nullish(input) {
+  return input === null || input === void 0;
 }
 function cleanRegex(source) {
   const start = source.startsWith("^") ? 1 : 0;
@@ -14049,8 +13469,8 @@ function randomString(length = 10) {
 function esc(str) {
   return JSON.stringify(str);
 }
-function slugify(input2) {
-  return input2.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
+function slugify(input) {
+  return input.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
 }
 var captureStackTrace = "captureStackTrace" in Error ? Error.captureStackTrace : (..._args) => {
 };
@@ -14418,12 +13838,12 @@ function finalizeIssue(iss, ctx, config2) {
   }
   return full;
 }
-function getSizableOrigin(input2) {
-  if (input2 instanceof Set)
+function getSizableOrigin(input) {
+  if (input instanceof Set)
     return "set";
-  if (input2 instanceof Map)
+  if (input instanceof Map)
     return "map";
-  if (input2 instanceof File)
+  if (input instanceof File)
     return "file";
   return "unknown";
 }
@@ -14441,10 +13861,10 @@ function codePointLength(str) {
   }
   return count;
 }
-function getLengthableOrigin(input2) {
-  if (Array.isArray(input2))
+function getLengthableOrigin(input) {
+  if (Array.isArray(input))
     return "array";
-  if (typeof input2 === "string")
+  if (typeof input === "string")
     return "string";
   return "unknown";
 }
@@ -14470,12 +13890,12 @@ function parsedType(data) {
   return t;
 }
 function issue2(...args) {
-  const [iss, input2, inst] = args;
+  const [iss, input, inst] = args;
   if (typeof iss === "string") {
     return {
       message: iss,
       code: "custom",
-      input: input2,
+      input,
       inst
     };
   }
@@ -14486,8 +13906,8 @@ function cleanEnum(obj) {
     return Number.isNaN(Number.parseInt(k, 10));
   }).map((el) => el[1]);
 }
-function base64ToUint8Array(base643) {
-  const binaryString = atob(base643);
+function base64ToUint8Array(base642) {
+  const binaryString = atob(base642);
   const bytes = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i++) {
     bytes[i] = binaryString.charCodeAt(i);
@@ -14501,16 +13921,16 @@ function uint8ArrayToBase64(bytes) {
   }
   return btoa(binaryString);
 }
-function base64urlToUint8Array(base64url3) {
-  const base643 = base64url3.replace(/-/g, "+").replace(/_/g, "/");
-  const padding = "=".repeat((4 - base643.length % 4) % 4);
-  return base64ToUint8Array(base643 + padding);
+function base64urlToUint8Array(base64url2) {
+  const base642 = base64url2.replace(/-/g, "+").replace(/_/g, "/");
+  const padding = "=".repeat((4 - base642.length % 4) % 4);
+  return base64ToUint8Array(base642 + padding);
 }
 function uint8ArrayToBase64url(bytes) {
   return uint8ArrayToBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 }
-function hexToUint8Array(hex3) {
-  const cleanHex = hex3.replace(/^0x/, "");
+function hexToUint8Array(hex) {
+  const cleanHex = hex.replace(/^0x/, "");
   if (cleanHex.length % 2 !== 0) {
     throw new Error("Invalid hex string length");
   }
@@ -14643,9 +14063,6 @@ function constantCatch(value) {
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/core.js
 var _a;
-var NEVER = /* @__PURE__ */ Object.freeze({
-  status: "aborted"
-});
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
 function newError(Definition) {
@@ -14743,7 +14160,6 @@ function $constructor(name, initializer3, proto, params) {
   Object.defineProperty(_, "name", { value: name });
   return _;
 }
-var $brand = /* @__PURE__ */ Symbol("zod_brand");
 var $ZodAsyncError = class extends Error {
   constructor() {
     super(`Encountered Promise during synchronous parse. Use .parseAsync() instead.`);
@@ -14817,10 +14233,10 @@ function node(obj, key, make) {
   }
   return obj[key];
 }
-function flattenError(error62, mapper = (issue3) => issue3.message) {
+function flattenError(error2, mapper = (issue3) => issue3.message) {
   const fieldErrors = {};
   const formErrors = [];
-  for (const sub of error62.issues) {
+  for (const sub of error2.issues) {
     if (sub.path.length > 0) {
       node(fieldErrors, sub.path[0], () => []).push(mapper(sub));
     } else {
@@ -14829,10 +14245,10 @@ function flattenError(error62, mapper = (issue3) => issue3.message) {
   }
   return { formErrors, fieldErrors };
 }
-function formatError(error62, mapper = (issue3) => issue3.message) {
+function formatError(error2, mapper = (issue3) => issue3.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error63, path2 = []) => {
-    for (const issue3 of error63.issues) {
+  const processError = (error3, path2 = []) => {
+    for (const issue3 of error3.issues) {
       if (issue3.code === "invalid_union" && issue3.errors.length) {
         issue3.errors.map((issues) => processError({ issues }, [...path2, ...issue3.path]));
       } else if (issue3.code === "invalid_key") {
@@ -14874,85 +14290,8 @@ function formatError(error62, mapper = (issue3) => issue3.message) {
       }
     }
   };
-  processError(error62);
+  processError(error2);
   return fieldErrors;
-}
-function treeifyError(error62, mapper = (issue3) => issue3.message) {
-  const result = { errors: [] };
-  const processError = (error63, path2 = []) => {
-    var _a3;
-    for (const issue3 of error63.issues) {
-      if (issue3.code === "invalid_union" && issue3.errors.length) {
-        issue3.errors.map((issues) => processError({ issues }, [...path2, ...issue3.path]));
-      } else if (issue3.code === "invalid_key") {
-        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
-      } else if (issue3.code === "invalid_element") {
-        processError({ issues: issue3.issues }, [...path2, ...issue3.path]);
-      } else {
-        const fullpath = [...path2, ...issue3.path];
-        if (fullpath.length === 0) {
-          result.errors.push(mapper(issue3));
-          continue;
-        }
-        let curr = result;
-        let i = 0;
-        while (i < fullpath.length) {
-          const el = fullpath[i];
-          const terminal = i === fullpath.length - 1;
-          if (typeof el === "string") {
-            curr.properties ?? (curr.properties = {});
-            if (!Object.prototype.hasOwnProperty.call(curr.properties, el)) {
-              Object.defineProperty(curr.properties, el, {
-                value: { errors: [] },
-                enumerable: true,
-                writable: true,
-                configurable: true
-              });
-            }
-            curr = curr.properties[el];
-          } else {
-            curr.items ?? (curr.items = []);
-            (_a3 = curr.items)[el] ?? (_a3[el] = { errors: [] });
-            curr = curr.items[el];
-          }
-          if (terminal) {
-            curr.errors.push(mapper(issue3));
-          }
-          i++;
-        }
-      }
-    }
-  };
-  processError(error62);
-  return result;
-}
-function toDotPath(_path) {
-  const segs = [];
-  const path2 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path2) {
-    if (typeof seg === "number")
-      segs.push(`[${seg}]`);
-    else if (typeof seg === "symbol")
-      segs.push(`[${JSON.stringify(String(seg))}]`);
-    else if (/[^\w$]/.test(seg))
-      segs.push(`[${JSON.stringify(seg)}]`);
-    else {
-      if (segs.length)
-        segs.push(".");
-      segs.push(seg);
-    }
-  }
-  return segs.join("");
-}
-function prettifyError(error62) {
-  const lines = [];
-  const issues = [...error62.issues].sort((a, b) => (a.path ?? []).length - (b.path ?? []).length);
-  for (const issue3 of issues) {
-    lines.push(`✖ ${issue3.message}`);
-    if (issue3.path?.length)
-      lines.push(`  → at ${toDotPath(issue3.path)}`);
-  }
-  return lines.join("\n");
 }
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/parse.js
@@ -14975,7 +14314,6 @@ var _parse = (_Err) => {
   };
   return fn;
 };
-var parse = /* @__PURE__ */ _parse($ZodRealError);
 var _parseAsync = (_Err) => {
   const fn = async (schema, value, _ctx, params) => {
     const ctx = _ctx ? { ..._ctx, async: true } : { async: true };
@@ -14991,7 +14329,6 @@ var _parseAsync = (_Err) => {
   };
   return fn;
 };
-var parseAsync = /* @__PURE__ */ _parseAsync($ZodRealError);
 var _safeParse = (_Err) => (schema, value, _ctx) => {
   const ctx = _ctx ? { ..._ctx, async: false } : { async: false };
   const result = schema._zod.run({ value, issues: [] }, ctx);
@@ -15000,21 +14337,20 @@ var _safeParse = (_Err) => (schema, value, _ctx) => {
   }
   return result.issues.length ? failure(_Err, result.issues, ctx) : { success: true, data: result.value };
 };
-var safeParse = /* @__PURE__ */ _safeParse($ZodRealError);
 function failure(Err, issues, ctx) {
-  let error62;
+  let error2;
   return {
     success: false,
     get error() {
-      if (!error62) {
-        error62 = new Err(issues.map((iss) => finalizeIssue(iss, ctx, config())));
+      if (!error2) {
+        error2 = new Err(issues.map((iss) => finalizeIssue(iss, ctx, config())));
         issues = void 0;
         ctx = void 0;
       }
-      return error62;
+      return error2;
     },
     set error(e) {
-      error62 = e;
+      error2 = e;
       issues = void 0;
       ctx = void 0;
     }
@@ -15027,7 +14363,6 @@ var _safeParseAsync = (_Err) => async (schema, value, _ctx) => {
     result = await result;
   return result.issues.length ? failure(_Err, result.issues, ctx) : { success: true, data: result.value };
 };
-var safeParseAsync = /* @__PURE__ */ _safeParseAsync($ZodRealError);
 var COMPILE_INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
 var COMPILE_FALLBACK = /* @__PURE__ */ Symbol.for("zod.compile.fallback");
 var validate = ((schema, value, _ctx) => {
@@ -15063,126 +14398,51 @@ var validateAsync = async (schema, value, _ctx) => {
   return result.issues.length === 0;
 };
 var _encode = (_Err) => {
-  const parse3 = _parse(_Err);
+  const parse2 = _parse(_Err);
   const fn = (schema, value, _ctx, _params) => {
     const ctx = _ctx ? { ..._ctx, direction: "backward" } : { direction: "backward" };
-    return parse3(schema, value, ctx, finalizeParams(fn, _params));
+    return parse2(schema, value, ctx, finalizeParams(fn, _params));
   };
   return fn;
 };
-var encode = /* @__PURE__ */ _encode($ZodRealError);
 var _decode = (_Err) => {
-  const parse3 = _parse(_Err);
+  const parse2 = _parse(_Err);
   const fn = (schema, value, _ctx, _params) => {
-    return parse3(schema, value, _ctx, finalizeParams(fn, _params));
+    return parse2(schema, value, _ctx, finalizeParams(fn, _params));
   };
   return fn;
 };
-var decode = /* @__PURE__ */ _decode($ZodRealError);
 var _encodeAsync = (_Err) => {
-  const parseAsync3 = _parseAsync(_Err);
+  const parseAsync2 = _parseAsync(_Err);
   const fn = async (schema, value, _ctx, _params) => {
     const ctx = _ctx ? { ..._ctx, direction: "backward" } : { direction: "backward" };
-    return await parseAsync3(schema, value, ctx, finalizeParams(fn, _params));
+    return await parseAsync2(schema, value, ctx, finalizeParams(fn, _params));
   };
   return fn;
 };
-var encodeAsync = /* @__PURE__ */ _encodeAsync($ZodRealError);
 var _decodeAsync = (_Err) => {
-  const parseAsync3 = _parseAsync(_Err);
+  const parseAsync2 = _parseAsync(_Err);
   const fn = async (schema, value, _ctx, _params) => {
-    return await parseAsync3(schema, value, _ctx, finalizeParams(fn, _params));
+    return await parseAsync2(schema, value, _ctx, finalizeParams(fn, _params));
   };
   return fn;
 };
-var decodeAsync = /* @__PURE__ */ _decodeAsync($ZodRealError);
 var _safeEncode = (_Err) => (schema, value, _ctx) => {
   const ctx = _ctx ? { ..._ctx, direction: "backward" } : { direction: "backward" };
   return _safeParse(_Err)(schema, value, ctx);
 };
-var safeEncode = /* @__PURE__ */ _safeEncode($ZodRealError);
 var _safeDecode = (_Err) => (schema, value, _ctx) => {
   return _safeParse(_Err)(schema, value, _ctx);
 };
-var safeDecode = /* @__PURE__ */ _safeDecode($ZodRealError);
 var _safeEncodeAsync = (_Err) => async (schema, value, _ctx) => {
   const ctx = _ctx ? { ..._ctx, direction: "backward" } : { direction: "backward" };
   return _safeParseAsync(_Err)(schema, value, ctx);
 };
-var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync($ZodRealError);
 var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
-var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync($ZodRealError);
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/regexes.js
-var regexes_exports = {};
-__export(regexes_exports, {
-  anyString: () => anyString,
-  base64: () => base64,
-  base64url: () => base64url,
-  bigint: () => bigint,
-  boolean: () => boolean,
-  browserEmail: () => browserEmail,
-  cidrv4: () => cidrv4,
-  cidrv6: () => cidrv6,
-  creditCard: () => creditCard,
-  cuid: () => cuid,
-  cuid2: () => cuid2,
-  currencyCode: () => currencyCode,
-  date: () => date,
-  datetime: () => datetime,
-  domain: () => domain,
-  duration: () => duration,
-  e164: () => e164,
-  email: () => email,
-  emoji: () => emoji,
-  extendedDuration: () => extendedDuration,
-  guid: () => guid,
-  hex: () => hex,
-  hostname: () => hostname,
-  html5Email: () => html5Email,
-  httpProtocol: () => httpProtocol,
-  iban: () => iban,
-  idnEmail: () => idnEmail,
-  integer: () => integer,
-  ipv4: () => ipv4,
-  ipv6: () => ipv6,
-  ksuid: () => ksuid,
-  lowercase: () => lowercase,
-  mac: () => mac,
-  md5_base64: () => md5_base64,
-  md5_base64url: () => md5_base64url,
-  md5_hex: () => md5_hex,
-  nanoid: () => nanoid,
-  nanoidOfLength: () => nanoidOfLength,
-  null: () => _null,
-  number: () => number,
-  rfc5322Email: () => rfc5322Email,
-  sha1_base64: () => sha1_base64,
-  sha1_base64url: () => sha1_base64url,
-  sha1_hex: () => sha1_hex,
-  sha256_base64: () => sha256_base64,
-  sha256_base64url: () => sha256_base64url,
-  sha256_hex: () => sha256_hex,
-  sha384_base64: () => sha384_base64,
-  sha384_base64url: () => sha384_base64url,
-  sha384_hex: () => sha384_hex,
-  sha512_base64: () => sha512_base64,
-  sha512_base64url: () => sha512_base64url,
-  sha512_hex: () => sha512_hex,
-  string: () => string,
-  time: () => time,
-  ulid: () => ulid,
-  undefined: () => _undefined,
-  unicodeEmail: () => unicodeEmail,
-  uppercase: () => uppercase,
-  uuid: () => uuid,
-  uuid4: () => uuid4,
-  uuid6: () => uuid6,
-  uuid7: () => uuid7,
-  xid: () => xid
-});
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -15193,43 +14453,25 @@ function nanoidOfLength(length) {
   return new RegExp(`^[a-zA-Z0-9_-]{${length}}$`);
 }
 var duration = /^P(?:(\d+W)|(?!.*W)(?=\d|T\d)(\d+Y)?(\d+M)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+([.,]\d+)?S)?)?)$/;
-var extendedDuration = /^[-+]?P(?!$)(?:(?:[-+]?\d+Y)|(?:[-+]?\d+[.,]\d+Y$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:(?:[-+]?\d+W)|(?:[-+]?\d+[.,]\d+W$))?(?:(?:[-+]?\d+D)|(?:[-+]?\d+[.,]\d+D$))?(?:T(?=[\d+-])(?:(?:[-+]?\d+H)|(?:[-+]?\d+[.,]\d+H$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:[-+]?\d+(?:[.,]\d+)?S)?)??$/;
 var guid = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/;
 var uuid = (version2) => {
   if (!version2)
     return /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
   return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version2}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
 };
-var uuid4 = /* @__PURE__ */ uuid(4);
-var uuid6 = /* @__PURE__ */ uuid(6);
-var uuid7 = /* @__PURE__ */ uuid(7);
 var email = /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
-var html5Email = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
-var rfc5322Email = /^(([^<>()\[\]\\.,;:\s@"]+(\.[^<>()\[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/;
-var unicodeEmail = /^[^\s@"]{1,64}@[^\s@]{1,255}$/u;
-var idnEmail = unicodeEmail;
-var browserEmail = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 var _emoji = `^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$`;
 function emoji() {
   return new RegExp(_emoji, "u");
 }
 var ipv4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$/;
 var ipv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/;
-var mac = (delimiter) => {
-  const escapedDelim = escapeRegex(delimiter ?? ":");
-  return new RegExp(`^(?:[0-9A-F]{2}${escapedDelim}){5}[0-9A-F]{2}$|^(?:[0-9a-f]{2}${escapedDelim}){5}[0-9a-f]{2}$`);
-};
 var cidrv4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$/;
 var cidrv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))\/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$/;
 var base64 = /^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$/;
 var base64url = /^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2,3})?$/;
-var hostname = /^(?=.{1,253}\.?$)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[-0-9a-zA-Z]{0,61}[0-9a-zA-Z])?)*\.?$/;
-var domain = /^(?=.{1,253}$)([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
 var httpProtocol = /^https?$/;
 var e164 = /^\+[1-9]\d{6,14}$/;
-var creditCard = /^\d(?:[ -]?\d){11,18}$/;
-var currencyCode = /^(?:AED|AFN|ALL|AMD|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BHD|BIF|BMD|BND|BOB|BOV|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHE|CHF|CHW|CLF|CLP|CNY|COP|COU|CRC|CUP|CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD|HKD|HNL|HTG|HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD|KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN|MXV|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD|RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT|TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|USD|USN|UYI|UYU|UYW|UZS|VED|VES|VND|VUV|WST|XAD|XAF|XAG|XAU|XBA|XBB|XBC|XBD|XCD|XCG|XDR|XOF|XPD|XPF|XPT|XSU|XTS|XUA|XXX|YER|ZAR|ZMW|ZWG)$/;
-var iban = /^[A-Z]{2}(?!00|01|99)\d{2}[A-Z0-9]{11,30}$/;
 var dateSource = `(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))`;
 function anchor(source) {
   return new RegExp(`^${source}$`);
@@ -15252,40 +14494,11 @@ function datetime(args) {
   return new RegExp(`^${dateSource}T(?:${timeRegex})$`);
 }
 var anyString = /^[\s\S]{0,}$/;
-var string = (params) => {
-  const regex = params ? `[\\s\\S]{${params?.minimum ?? 0},${params?.maximum ?? ""}}` : `[\\s\\S]*`;
-  return new RegExp(`^${regex}$`);
-};
-var bigint = /^-?\d+n?$/;
 var integer = /^-?\d+$/;
 var number = /^-?\d+(?:\.\d+)?$/;
 var boolean = /^(?:true|false)$/i;
-var _null = /^null$/i;
-var _undefined = /^undefined$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
-var hex = /^[0-9a-fA-F]*$/;
-function fixedBase64(bodyLength, padding) {
-  return new RegExp(`^[A-Za-z0-9+/]{${bodyLength}}${padding}$`);
-}
-function fixedBase64url(length) {
-  return new RegExp(`^[A-Za-z0-9_-]{${length}}$`);
-}
-var md5_hex = /^[0-9a-fA-F]{32}$/;
-var md5_base64 = /* @__PURE__ */ fixedBase64(22, "==");
-var md5_base64url = /* @__PURE__ */ fixedBase64url(22);
-var sha1_hex = /^[0-9a-fA-F]{40}$/;
-var sha1_base64 = /* @__PURE__ */ fixedBase64(27, "=");
-var sha1_base64url = /* @__PURE__ */ fixedBase64url(27);
-var sha256_hex = /^[0-9a-fA-F]{64}$/;
-var sha256_base64 = /* @__PURE__ */ fixedBase64(43, "=");
-var sha256_base64url = /* @__PURE__ */ fixedBase64url(43);
-var sha384_hex = /^[0-9a-fA-F]{96}$/;
-var sha384_base64 = /* @__PURE__ */ fixedBase64(64, "");
-var sha384_base64url = /* @__PURE__ */ fixedBase64url(64);
-var sha512_hex = /^[0-9a-fA-F]{128}$/;
-var sha512_base64 = /* @__PURE__ */ fixedBase64(86, "==");
-var sha512_base64url = /* @__PURE__ */ fixedBase64url(86);
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
@@ -15294,10 +14507,6 @@ var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   inst._zod.def = def;
   (_a3 = inst._zod).onattach ?? (_a3.onattach = []);
 });
-var _whenHasSize = (payload) => {
-  const val = payload.value;
-  return !nullish(val) && val.size !== void 0;
-};
 var _whenHasLength = (payload) => {
   const val = payload.value;
   return !nullish(val) && val.length !== void 0;
@@ -15371,23 +14580,23 @@ var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat"
   const origin = isInt ? "int" : "number";
   const [minimum, maximum] = NUMBER_FORMAT_RANGES[def.format];
   inst._zod.check = (payload) => {
-    const input2 = payload.value;
+    const input = payload.value;
     if (isInt) {
-      if (!Number.isInteger(input2)) {
+      if (!Number.isInteger(input)) {
         payload.issues.push({
           expected: origin,
           format: def.format,
           code: "invalid_type",
           continue: false,
-          input: input2,
+          input,
           inst
         });
         return;
       }
-      if (!Number.isSafeInteger(input2)) {
-        if (input2 > 0) {
+      if (!Number.isSafeInteger(input)) {
+        if (input > 0) {
           payload.issues.push({
-            input: input2,
+            input,
             code: "too_big",
             maximum: Number.MAX_SAFE_INTEGER,
             note: "Integers must be within the safe integer range.",
@@ -15398,7 +14607,7 @@ var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat"
           });
         } else {
           payload.issues.push({
-            input: input2,
+            input,
             code: "too_small",
             minimum: Number.MIN_SAFE_INTEGER,
             note: "Integers must be within the safe integer range.",
@@ -15411,10 +14620,10 @@ var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat"
         return;
       }
     }
-    if (input2 < minimum) {
+    if (input < minimum) {
       payload.issues.push({
         origin: "number",
-        input: input2,
+        input,
         code: "too_small",
         minimum,
         inclusive: true,
@@ -15422,10 +14631,10 @@ var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat"
         continue: !def.abort
       });
     }
-    if (input2 > maximum) {
+    if (input > maximum) {
       payload.issues.push({
         origin: "number",
-        input: input2,
+        input,
         code: "too_big",
         maximum,
         inclusive: true,
@@ -15433,96 +14642,6 @@ var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat"
         continue: !def.abort
       });
     }
-  };
-});
-var $ZodCheckBigIntFormat = /* @__PURE__ */ $constructor("$ZodCheckBigIntFormat", (inst, def) => {
-  $ZodCheck.init(inst, def);
-  const [minimum, maximum] = BIGINT_FORMAT_RANGES[def.format];
-  inst._zod.check = (payload) => {
-    const input2 = payload.value;
-    if (input2 < minimum) {
-      payload.issues.push({
-        origin: "bigint",
-        input: input2,
-        code: "too_small",
-        minimum,
-        inclusive: true,
-        inst,
-        continue: !def.abort
-      });
-    }
-    if (input2 > maximum) {
-      payload.issues.push({
-        origin: "bigint",
-        input: input2,
-        code: "too_big",
-        maximum,
-        inclusive: true,
-        inst,
-        continue: !def.abort
-      });
-    }
-  };
-});
-var $ZodCheckMaxSize = /* @__PURE__ */ $constructor("$ZodCheckMaxSize", (inst, def) => {
-  var _a3;
-  $ZodCheck.init(inst, def);
-  (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasSize);
-  inst._zod.check = (payload) => {
-    const input2 = payload.value;
-    const size = input2.size;
-    if (size <= def.maximum)
-      return;
-    payload.issues.push({
-      origin: getSizableOrigin(input2),
-      code: "too_big",
-      maximum: def.maximum,
-      inclusive: true,
-      input: input2,
-      inst,
-      continue: !def.abort
-    });
-  };
-});
-var $ZodCheckMinSize = /* @__PURE__ */ $constructor("$ZodCheckMinSize", (inst, def) => {
-  var _a3;
-  $ZodCheck.init(inst, def);
-  (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasSize);
-  inst._zod.check = (payload) => {
-    const input2 = payload.value;
-    const size = input2.size;
-    if (size >= def.minimum)
-      return;
-    payload.issues.push({
-      origin: getSizableOrigin(input2),
-      code: "too_small",
-      minimum: def.minimum,
-      inclusive: true,
-      input: input2,
-      inst,
-      continue: !def.abort
-    });
-  };
-});
-var $ZodCheckSizeEquals = /* @__PURE__ */ $constructor("$ZodCheckSizeEquals", (inst, def) => {
-  var _a3;
-  $ZodCheck.init(inst, def);
-  (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasSize);
-  inst._zod.check = (payload) => {
-    const input2 = payload.value;
-    const size = input2.size;
-    if (size === def.size)
-      return;
-    const tooBig = size > def.size;
-    payload.issues.push({
-      origin: getSizableOrigin(input2),
-      ...tooBig ? { code: "too_big", maximum: def.size } : { code: "too_small", minimum: def.size },
-      inclusive: true,
-      exact: true,
-      input: payload.value,
-      inst,
-      continue: !def.abort
-    });
   };
 });
 var $ZodCheckMaxLength = /* @__PURE__ */ $constructor("$ZodCheckMaxLength", (inst, def) => {
@@ -15530,18 +14649,18 @@ var $ZodCheckMaxLength = /* @__PURE__ */ $constructor("$ZodCheckMaxLength", (ins
   $ZodCheck.init(inst, def);
   (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasLength);
   inst._zod.check = (payload) => {
-    const input2 = payload.value;
-    const units = input2.length;
-    const length = typeof input2 === "string" && units > def.maximum ? codePointLength(input2) : units;
+    const input = payload.value;
+    const units = input.length;
+    const length = typeof input === "string" && units > def.maximum ? codePointLength(input) : units;
     if (length <= def.maximum)
       return;
-    const origin = getLengthableOrigin(input2);
+    const origin = getLengthableOrigin(input);
     payload.issues.push({
       origin,
       code: "too_big",
       maximum: def.maximum,
       inclusive: true,
-      input: input2,
+      input,
       inst,
       continue: !def.abort
     });
@@ -15552,18 +14671,18 @@ var $ZodCheckMinLength = /* @__PURE__ */ $constructor("$ZodCheckMinLength", (ins
   $ZodCheck.init(inst, def);
   (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasLength);
   inst._zod.check = (payload) => {
-    const input2 = payload.value;
-    const units = input2.length;
-    const length = typeof input2 === "string" && units >= def.minimum && units < def.minimum * 2 ? codePointLength(input2) : units;
+    const input = payload.value;
+    const units = input.length;
+    const length = typeof input === "string" && units >= def.minimum && units < def.minimum * 2 ? codePointLength(input) : units;
     if (length >= def.minimum)
       return;
-    const origin = getLengthableOrigin(input2);
+    const origin = getLengthableOrigin(input);
     payload.issues.push({
       origin,
       code: "too_small",
       minimum: def.minimum,
       inclusive: true,
-      input: input2,
+      input,
       inst,
       continue: !def.abort
     });
@@ -15574,12 +14693,12 @@ var $ZodCheckLengthEquals = /* @__PURE__ */ $constructor("$ZodCheckLengthEquals"
   $ZodCheck.init(inst, def);
   (_a3 = inst._zod.def).when ?? (_a3.when = _whenHasLength);
   inst._zod.check = (payload) => {
-    const input2 = payload.value;
-    const units = input2.length;
-    const length = typeof input2 === "string" && units >= def.length && units <= def.length * 2 ? codePointLength(input2) : units;
+    const input = payload.value;
+    const units = input.length;
+    const length = typeof input === "string" && units >= def.length && units <= def.length * 2 ? codePointLength(input) : units;
     if (length === def.length)
       return;
-    const origin = getLengthableOrigin(input2);
+    const origin = getLengthableOrigin(input);
     const tooBig = length > def.length;
     payload.issues.push({
       origin,
@@ -15689,68 +14808,6 @@ var $ZodCheckEndsWith = /* @__PURE__ */ $constructor("$ZodCheckEndsWith", (inst,
       format: "ends_with",
       suffix: def.suffix,
       input: payload.value,
-      inst,
-      continue: !def.abort
-    });
-  };
-});
-function handleCheckPropertyResult(result, payload, property) {
-  if (result.issues.length) {
-    payload.issues.push(...prefixIssues(property, result.issues));
-  }
-}
-var $ZodCheckProperty = /* @__PURE__ */ $constructor("$ZodCheckProperty", (inst, def) => {
-  $ZodCheck.init(inst, def);
-  inst._zod.check = (payload) => {
-    const result = def.schema._zod.run({
-      value: payload.value[def.property],
-      issues: []
-    }, {});
-    if (result instanceof Promise) {
-      return result.then((result2) => handleCheckPropertyResult(result2, payload, def.property));
-    }
-    handleCheckPropertyResult(result, payload, def.property);
-    return;
-  };
-});
-var $ZodCheckProperties = /* @__PURE__ */ $constructor("$ZodCheckProperties", (inst, def) => {
-  $ZodCheck.init(inst, def);
-  hide(inst, Symbol.iterator, function* () {
-    yield inst;
-  });
-  let entries;
-  inst._zod.check = (payload) => {
-    if (payload.value == null) {
-      payload.issues.push({ expected: "object", code: "invalid_type", input: payload.value, inst });
-      return void 0;
-    }
-    entries ?? (entries = Reflect.ownKeys(def.shape).map((key) => [key, def.shape[key]]));
-    const input2 = payload.value;
-    let proms;
-    for (const [key, schema] of entries) {
-      const result = schema._zod.run({ value: input2[key], issues: [] }, {});
-      if (result instanceof Promise) {
-        proms ?? (proms = []);
-        proms.push(result.then((result2) => handleCheckPropertyResult(result2, payload, key)));
-      } else {
-        handleCheckPropertyResult(result, payload, key);
-      }
-    }
-    if (proms)
-      return Promise.all(proms).then(() => void 0);
-    return void 0;
-  };
-});
-var $ZodCheckMimeType = /* @__PURE__ */ $constructor("$ZodCheckMimeType", (inst, def) => {
-  $ZodCheck.init(inst, def);
-  const mimeSet = new Set(def.mime);
-  inst._zod.check = (payload) => {
-    if (mimeSet.has(payload.value.type))
-      return;
-    payload.issues.push({
-      code: "invalid_value",
-      values: def.mime,
-      input: payload.value.type,
       inst,
       continue: !def.abort
     });
@@ -15996,11 +15053,11 @@ var $ZodEmail = /* @__PURE__ */ $constructor("$ZodEmail", (inst, def) => {
 });
 var URL_BAD_FORMAT = 1;
 var URL_UNPARSEABLE = 2;
-function canParseURL(input2) {
+function canParseURL(input) {
   try {
     if (typeof URL !== "undefined" && typeof URL.canParse === "function")
-      return URL.canParse(input2);
-    new URL(input2);
+      return URL.canParse(input);
+    new URL(input);
     return true;
   } catch {
     return false;
@@ -16031,21 +15088,21 @@ var asciiTabOrNewline = /[\t\n\r]/g;
 function stripTabAndNewline(value) {
   return value.replace(asciiTabOrNewline, "");
 }
-function urlHostnameOk(url2, hostname3) {
-  hostname3.lastIndex = 0;
-  return hostname3.test(url2.hostname);
+function urlHostnameOk(url, hostname) {
+  hostname.lastIndex = 0;
+  return hostname.test(url.hostname);
 }
-function urlProtocolOk(url2, protocol) {
+function urlProtocolOk(url, protocol) {
   protocol.lastIndex = 0;
-  return protocol.test(url2.protocol.endsWith(":") ? url2.protocol.slice(0, -1) : url2.protocol);
+  return protocol.test(url.protocol.endsWith(":") ? url.protocol.slice(0, -1) : url.protocol);
 }
 var $ZodURL = /* @__PURE__ */ $constructor("$ZodURL", (inst, def) => {
   $ZodStringFormat.init(inst, def);
   inst._zod.check = (payload) => {
     try {
       const trimmed = payload.value.trim();
-      const url2 = validateURL(trimmed, def);
-      if (url2 === URL_BAD_FORMAT) {
+      const url = validateURL(trimmed, def);
+      if (url === URL_BAD_FORMAT) {
         payload.issues.push({
           code: "invalid_format",
           format: "url",
@@ -16056,7 +15113,7 @@ var $ZodURL = /* @__PURE__ */ $constructor("$ZodURL", (inst, def) => {
         });
         return;
       }
-      if (url2 === URL_UNPARSEABLE) {
+      if (url === URL_UNPARSEABLE) {
         payload.issues.push({
           code: "invalid_format",
           format: "url",
@@ -16066,11 +15123,11 @@ var $ZodURL = /* @__PURE__ */ $constructor("$ZodURL", (inst, def) => {
         });
         return;
       }
-      if (url2 === true) {
+      if (url === true) {
         payload.value = stripTabAndNewline(trimmed);
         return;
       }
-      if (def.hostname && !urlHostnameOk(url2, def.hostname)) {
+      if (def.hostname && !urlHostnameOk(url, def.hostname)) {
         payload.issues.push({
           code: "invalid_format",
           format: "url",
@@ -16081,7 +15138,7 @@ var $ZodURL = /* @__PURE__ */ $constructor("$ZodURL", (inst, def) => {
           continue: !def.abort
         });
       }
-      if (def.protocol && !urlProtocolOk(url2, def.protocol)) {
+      if (def.protocol && !urlProtocolOk(url, def.protocol)) {
         payload.issues.push({
           code: "invalid_format",
           format: "url",
@@ -16092,7 +15149,7 @@ var $ZodURL = /* @__PURE__ */ $constructor("$ZodURL", (inst, def) => {
           continue: !def.abort
         });
       }
-      payload.value = def.normalize ? url2.href : stripTabAndNewline(trimmed);
+      payload.value = def.normalize ? url.href : stripTabAndNewline(trimmed);
       return;
     } catch (_) {
       payload.issues.push({
@@ -16176,10 +15233,6 @@ var $ZodIPv6 = /* @__PURE__ */ $constructor("$ZodIPv6", (inst, def) => {
     }
   };
 });
-var $ZodMAC = /* @__PURE__ */ $constructor("$ZodMAC", (inst, def) => {
-  def.pattern ?? (def.pattern = mac(def.delimiter));
-  $ZodStringFormat.init(inst, def);
-});
 var $ZodCIDRv4 = /* @__PURE__ */ $constructor("$ZodCIDRv4", (inst, def) => {
   def.pattern ?? (def.pattern = cidrv4);
   $ZodStringFormat.init(inst, def);
@@ -16247,8 +15300,8 @@ var base64urlCharset = /^[A-Za-z0-9_-]*$/;
 function isValidBase64URL(data) {
   if (!base64urlCharset.test(data))
     return false;
-  const base643 = data.replace(/[-_]/g, (c) => c === "-" ? "+" : "/");
-  const padded = base643.padEnd(Math.ceil(base643.length / 4) * 4, "=");
+  const base642 = data.replace(/[-_]/g, (c) => c === "-" ? "+" : "/");
+  const padded = base642.padEnd(Math.ceil(base642.length / 4) * 4, "=");
   return isValidBase64(padded);
 }
 var $ZodBase64URL = /* @__PURE__ */ $constructor("$ZodBase64URL", (inst, def) => {
@@ -16269,71 +15322,6 @@ var $ZodBase64URL = /* @__PURE__ */ $constructor("$ZodBase64URL", (inst, def) =>
 var $ZodE164 = /* @__PURE__ */ $constructor("$ZodE164", (inst, def) => {
   def.pattern ?? (def.pattern = e164);
   $ZodStringFormat.init(inst, def);
-});
-var CC_SANITIZE = /[- ]/g;
-function isLuhnAlgo(digits) {
-  let length = digits.length;
-  let bit = 1;
-  let sum = 0;
-  while (length) {
-    const value = digits.charCodeAt(--length) - 48;
-    bit ^= 1;
-    sum += bit ? [0, 2, 4, 6, 8, 1, 3, 5, 7, 9][value] : value;
-  }
-  return sum % 10 === 0;
-}
-function isValidCreditCard(input2) {
-  if (!creditCard.test(input2))
-    return false;
-  return isLuhnAlgo(input2.replace(CC_SANITIZE, ""));
-}
-var $ZodCreditCard = /* @__PURE__ */ $constructor("$ZodCreditCard", (inst, def) => {
-  def.pattern ?? (def.pattern = creditCard);
-  $ZodStringFormat.init(inst, def);
-  inst._zod.check = (payload) => {
-    if (isValidCreditCard(payload.value))
-      return;
-    payload.issues.push({
-      code: "invalid_format",
-      format: "credit_card",
-      input: payload.value,
-      inst,
-      continue: !def.abort
-    });
-  };
-});
-function isIso7064Mod97(iban3) {
-  let remainder = 0;
-  const len = iban3.length;
-  for (let i = 4; i < len; i++) {
-    const code = iban3.charCodeAt(i);
-    remainder = (code >= 65 ? remainder * 100 + (code - 55) : remainder * 10 + (code - 48)) % 97;
-  }
-  for (let i = 0; i < 4; i++) {
-    const code = iban3.charCodeAt(i);
-    remainder = (code >= 65 ? remainder * 100 + (code - 55) : remainder * 10 + (code - 48)) % 97;
-  }
-  return remainder === 1;
-}
-function isValidIBAN(input2) {
-  if (!iban.test(input2))
-    return false;
-  return isIso7064Mod97(input2);
-}
-var $ZodIBAN = /* @__PURE__ */ $constructor("$ZodIBAN", (inst, def) => {
-  def.pattern ?? (def.pattern = iban);
-  $ZodStringFormat.init(inst, def);
-  inst._zod.check = (payload) => {
-    if (isValidIBAN(payload.value))
-      return;
-    payload.issues.push({
-      code: "invalid_format",
-      format: "iban",
-      input: payload.value,
-      inst,
-      continue: !def.abort
-    });
-  };
 });
 function isValidJWT(token, algorithm = null) {
   try {
@@ -16369,20 +15357,6 @@ var $ZodJWT = /* @__PURE__ */ $constructor("$ZodJWT", (inst, def) => {
     });
   };
 });
-var $ZodCustomStringFormat = /* @__PURE__ */ $constructor("$ZodCustomStringFormat", (inst, def) => {
-  $ZodStringFormat.init(inst, def);
-  inst._zod.check = (payload) => {
-    if (def.fn(payload.value))
-      return;
-    payload.issues.push({
-      code: "invalid_format",
-      format: def.format,
-      input: payload.value,
-      inst,
-      continue: !def.abort
-    });
-  };
-});
 var $ZodNumber = /* @__PURE__ */ $constructor("$ZodNumber", (inst, def) => {
   $ZodType.init(inst, def);
   inst._zod.pattern = number;
@@ -16392,15 +15366,15 @@ var $ZodNumber = /* @__PURE__ */ $constructor("$ZodNumber", (inst, def) => {
         payload.value = Number(payload.value);
       } catch (_) {
       }
-    const input2 = payload.value;
-    if (typeof input2 === "number" && !Number.isNaN(input2) && Number.isFinite(input2)) {
+    const input = payload.value;
+    if (typeof input === "number" && !Number.isNaN(input) && Number.isFinite(input)) {
       return payload;
     }
-    const received = typeof input2 === "number" ? Number.isNaN(input2) ? "NaN" : !Number.isFinite(input2) ? String(input2) : void 0 : void 0;
+    const received = typeof input === "number" ? Number.isNaN(input) ? "NaN" : !Number.isFinite(input) ? String(input) : void 0 : void 0;
     payload.issues.push({
       expected: "number",
       code: "invalid_type",
-      input: input2,
+      input,
       inst,
       ...received ? { received } : {}
     });
@@ -16420,94 +15394,17 @@ var $ZodBoolean = /* @__PURE__ */ $constructor("$ZodBoolean", (inst, def) => {
         payload.value = Boolean(payload.value);
       } catch (_) {
       }
-    const input2 = payload.value;
-    if (typeof input2 === "boolean")
+    const input = payload.value;
+    if (typeof input === "boolean")
       return payload;
     payload.issues.push({
       expected: "boolean",
       code: "invalid_type",
-      input: input2,
+      input,
       inst
     });
     return payload;
   };
-});
-var $ZodBigInt = /* @__PURE__ */ $constructor("$ZodBigInt", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.pattern = bigint;
-  inst._zod.parse = (payload, _ctx) => {
-    if (def.coerce)
-      try {
-        payload.value = BigInt(payload.value);
-      } catch (_) {
-      }
-    if (typeof payload.value === "bigint")
-      return payload;
-    payload.issues.push({
-      expected: "bigint",
-      code: "invalid_type",
-      input: payload.value,
-      inst
-    });
-    return payload;
-  };
-});
-var $ZodBigIntFormat = /* @__PURE__ */ $constructor("$ZodBigIntFormat", (inst, def) => {
-  $ZodCheckBigIntFormat.init(inst, def);
-  $ZodBigInt.init(inst, def);
-});
-var $ZodSymbol = /* @__PURE__ */ $constructor("$ZodSymbol", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.parse = (payload, _ctx) => {
-    const input2 = payload.value;
-    if (typeof input2 === "symbol")
-      return payload;
-    payload.issues.push({
-      expected: "symbol",
-      code: "invalid_type",
-      input: input2,
-      inst
-    });
-    return payload;
-  };
-});
-var $ZodUndefined = /* @__PURE__ */ $constructor("$ZodUndefined", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.pattern = _undefined;
-  inst._zod.values = /* @__PURE__ */ new Set([void 0]);
-  inst._zod.parse = (payload, _ctx) => {
-    const input2 = payload.value;
-    if (typeof input2 === "undefined")
-      return payload;
-    payload.issues.push({
-      expected: "undefined",
-      code: "invalid_type",
-      input: input2,
-      inst
-    });
-    return payload;
-  };
-});
-var $ZodNull = /* @__PURE__ */ $constructor("$ZodNull", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.pattern = _null;
-  inst._zod.values = /* @__PURE__ */ new Set([null]);
-  inst._zod.parse = (payload, _ctx) => {
-    const input2 = payload.value;
-    if (input2 === null)
-      return payload;
-    payload.issues.push({
-      expected: "null",
-      code: "invalid_type",
-      input: input2,
-      inst
-    });
-    return payload;
-  };
-});
-var $ZodAny = /* @__PURE__ */ $constructor("$ZodAny", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.parse = (payload) => payload;
 });
 var $ZodUnknown = /* @__PURE__ */ $constructor("$ZodUnknown", (inst, def) => {
   $ZodType.init(inst, def);
@@ -16525,51 +15422,12 @@ var $ZodNever = /* @__PURE__ */ $constructor("$ZodNever", (inst, def) => {
     return payload;
   };
 });
-var $ZodVoid = /* @__PURE__ */ $constructor("$ZodVoid", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.parse = (payload, _ctx) => {
-    const input2 = payload.value;
-    if (typeof input2 === "undefined")
-      return payload;
-    payload.issues.push({
-      expected: "void",
-      code: "invalid_type",
-      input: input2,
-      inst
-    });
-    return payload;
-  };
-});
-var $ZodDate = /* @__PURE__ */ $constructor("$ZodDate", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.parse = (payload, _ctx) => {
-    if (def.coerce) {
-      try {
-        payload.value = new Date(payload.value);
-      } catch (_err) {
-      }
-    }
-    const input2 = payload.value;
-    const isDate = input2 instanceof Date;
-    const isValidDate = isDate && !Number.isNaN(input2.getTime());
-    if (isValidDate)
-      return payload;
-    payload.issues.push({
-      expected: "date",
-      code: "invalid_type",
-      input: input2,
-      ...isDate ? { received: "Invalid Date" } : {},
-      inst
-    });
-    return payload;
-  };
-});
 function capSize(inst, size) {
   const caps = sizeCaps(inst._zod.def.checks);
   if (!caps.length)
     return;
   const cap = Math.min(...caps.map((c) => c[0]));
-  const parse3 = inst._zod.parse;
+  const parse2 = inst._zod.parse;
   inst._zod.parse = (payload, ctx) => {
     const n = size(payload.value);
     if (n > cap && !ctx?.skipChecks && ctx?.direction !== "backward") {
@@ -16583,12 +15441,10 @@ function capSize(inst, size) {
         }
       }
     }
-    return parse3(payload, ctx);
+    return parse2(payload, ctx);
   };
 }
-var arraySize = (input2) => Array.isArray(input2) ? input2.length : -1;
-var mapSize = (input2) => input2 instanceof Map ? input2.size : -1;
-var setSize = (input2) => input2 instanceof Set ? input2.size : -1;
+var arraySize = (input) => Array.isArray(input) ? input.length : -1;
 function handleArrayResult(result, final, index) {
   if (result.issues.length) {
     final.issues.push(...prefixIssues(index, result.issues));
@@ -16600,21 +15456,21 @@ var $ZodArray = /* @__PURE__ */ $constructor("$ZodArray", (inst, def) => {
   const memo2 = globalConfig.memoizer;
   memo2?.attach(inst);
   inst._zod.parse = (payload, ctx) => {
-    const input2 = payload.value;
-    if (!Array.isArray(input2)) {
+    const input = payload.value;
+    if (!Array.isArray(input)) {
       payload.issues.push({
         expected: "array",
         code: "invalid_type",
-        input: input2,
+        input,
         inst
       });
       return payload;
     }
-    payload.value = memo2 ? memo2.alloc(inst, payload, Array(input2.length), ctx) : Array(input2.length);
+    payload.value = memo2 ? memo2.alloc(inst, payload, Array(input.length), ctx) : Array(input.length);
     const proms = [];
     const abortEarly = ctx?.abortEarly;
-    for (let i = 0; i < input2.length; i++) {
-      const item = input2[i];
+    for (let i = 0; i < input.length; i++) {
+      const item = input[i];
       const result = def.element._zod.run({
         value: item,
         issues: []
@@ -16634,8 +15490,8 @@ var $ZodArray = /* @__PURE__ */ $constructor("$ZodArray", (inst, def) => {
   };
   capSize(inst, arraySize);
 });
-function handlePropertyResult(result, final, key, input2, optin, optout) {
-  const isPresent = key in input2;
+function handlePropertyResult(result, final, key, input, optin, optout) {
+  const isPresent = key in input;
   const isOptionalOut = optout === "optional";
   if (!isPresent && isOptionalOut && optin === "optional") {
     return;
@@ -16687,7 +15543,7 @@ function normalizeDef(def) {
     optionalKeys: new Set(okeys)
   };
 }
-function handleCatchall(proms, input2, payload, ctx, def, inst, abortEarly) {
+function handleCatchall(proms, input, payload, ctx, def, inst, abortEarly) {
   const unrecognized = [];
   const keySet = def.keySet;
   const _catchall = def.catchall._zod;
@@ -16695,7 +15551,7 @@ function handleCatchall(proms, input2, payload, ctx, def, inst, abortEarly) {
   const optin = _catchall.optin;
   const optout = _catchall.optout;
   let seen = 0;
-  for (const key in input2) {
+  for (const key in input) {
     if (abortEarly && payload.issues.length !== seen) {
       if (aborted(payload, seen))
         break;
@@ -16712,18 +15568,18 @@ function handleCatchall(proms, input2, payload, ctx, def, inst, abortEarly) {
       unrecognized.push(key);
       continue;
     }
-    const r = _catchall.run({ value: input2[key], issues: [] }, ctx);
+    const r = _catchall.run({ value: input[key], issues: [] }, ctx);
     if (r instanceof Promise) {
-      proms.push(r.then((r2) => handlePropertyResult(r2, payload, key, input2, optin, optout)));
+      proms.push(r.then((r2) => handlePropertyResult(r2, payload, key, input, optin, optout)));
     } else {
-      handlePropertyResult(r, payload, key, input2, optin, optout);
+      handlePropertyResult(r, payload, key, input, optin, optout);
     }
   }
   if (unrecognized.length) {
     payload.issues.push({
       code: "unrecognized_keys",
       keys: unrecognized,
-      input: input2,
+      input,
       inst,
       // Describes the shape of the input, not the validity of the parsed value, so it never aborts. The parse still fails; the schema's own checks just get to run first, and an enclosing intersection can reconcile the key against a sibling operand.
       continue: true
@@ -16774,12 +15630,12 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
   memo2?.attach(inst);
   inst._zod.parse = (payload, ctx) => {
     value ?? (value = _normalized.value);
-    const input2 = payload.value;
-    if (!isObject2(input2)) {
+    const input = payload.value;
+    if (!isObject2(input)) {
       payload.issues.push({
         expected: "object",
         code: "invalid_type",
-        input: input2,
+        input,
         inst
       });
       return payload;
@@ -16800,17 +15656,17 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
       const el = shape[key];
       const optin = el._zod.optin;
       const optout = el._zod.optout;
-      const r = el._zod.run({ value: input2[key], issues: [] }, ctx);
+      const r = el._zod.run({ value: input[key], issues: [] }, ctx);
       if (r instanceof Promise) {
-        proms.push(r.then((r2) => handlePropertyResult(r2, payload, key, input2, optin, optout)));
+        proms.push(r.then((r2) => handlePropertyResult(r2, payload, key, input, optin, optout)));
       } else {
-        handlePropertyResult(r, payload, key, input2, optin, optout);
+        handlePropertyResult(r, payload, key, input, optin, optout);
       }
     }
     if (!catchall) {
       return proms.length ? Promise.all(proms).then(() => payload) : payload;
     }
-    return handleCatchall(proms, input2, payload, ctx, _normalized.value, inst, abortEarly === true);
+    return handleCatchall(proms, input, payload, ctx, _normalized.value, inst, abortEarly === true);
   };
 });
 var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) => {
@@ -16919,12 +15775,12 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
   let value;
   inst._zod.parse = (payload, ctx) => {
     value ?? (value = _normalized.value);
-    const input2 = payload.value;
-    if (!isObject2(input2)) {
+    const input = payload.value;
+    if (!isObject2(input)) {
       payload.issues.push({
         expected: "object",
         code: "invalid_type",
-        input: input2,
+        input,
         inst
       });
       return payload;
@@ -16935,7 +15791,7 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
       payload = fastpass(payload, ctx);
       if (!catchall)
         return payload;
-      return handleCatchall([], input2, payload, ctx, value, inst, ctx?.abortEarly === true);
+      return handleCatchall([], input, payload, ctx, value, inst, ctx?.abortEarly === true);
     }
     return superParse(payload, ctx);
   };
@@ -17005,165 +15861,12 @@ var $ZodUnion = /* @__PURE__ */ $constructor("$ZodUnion", (inst, def) => {
     });
   };
 });
-function handleExclusiveUnionResults(results, final, inst, ctx) {
-  const matches = [];
-  for (let i = 0; i < results.length; i++) {
-    if (results[i].issues.length === 0)
-      matches.push(i);
-  }
-  if (matches.length === 1) {
-    final.value = results[matches[0]].value;
-    return final;
-  }
-  if (matches.length === 0) {
-    final.issues.push({
-      code: "invalid_union",
-      input: final.value,
-      inst,
-      errors: results.map((result) => result.issues.map((iss) => finalizeIssue(iss, ctx, config())))
-    });
-  } else {
-    final.issues.push({
-      code: "invalid_union",
-      input: final.value,
-      inst,
-      errors: [],
-      inclusive: false,
-      matches
-    });
-  }
-  return final;
-}
-var $ZodXor = /* @__PURE__ */ $constructor("$ZodXor", (inst, def) => {
-  $ZodUnion.init(inst, def);
-  def.inclusive = false;
-  const first = def.options.length === 1 ? def.options[0]._zod.run : null;
-  inst._zod.parse = (payload, ctx) => {
-    if (first) {
-      return first(payload, ctx);
-    }
-    let async = false;
-    const results = [];
-    for (const option of def.options) {
-      const result = option._zod.run({
-        value: payload.value,
-        issues: []
-      }, ctx);
-      if (result instanceof Promise) {
-        results.push(result);
-        async = true;
-      } else {
-        results.push(result);
-      }
-    }
-    if (!async)
-      return handleExclusiveUnionResults(results, payload, inst, ctx);
-    return Promise.all(results).then((results2) => {
-      return handleExclusiveUnionResults(results2, payload, inst, ctx);
-    });
-  };
-});
-function getDiscriminatedOption(union2, value) {
-  const internals = union2._zod;
-  let map2 = internals.bag.optionsMap;
-  if (!map2) {
-    map2 = discriminatorMap(internals.def);
-    internals.bag.optionsMap = map2;
-  }
-  const option = map2.get(value);
-  if (option === null)
-    throw new Error(`Ambiguous discriminator value "${String(value)}"`);
-  return option;
-}
-function discriminatorMap(def) {
-  const map2 = /* @__PURE__ */ new Map();
-  for (const option of def.options) {
-    const values = option._zod.propValues?.[def.discriminator];
-    if (!values || values.size === 0)
-      throw new Error(`Invalid discriminated union option at index "${def.options.indexOf(option)}"`);
-    for (const value of values) {
-      if (map2.has(value)) {
-        if (value !== void 0)
-          throw new Error(`Duplicate discriminator value "${String(value)}"`);
-        map2.set(value, null);
-      } else {
-        map2.set(value, option);
-      }
-    }
-  }
-  return map2;
-}
-var $ZodDiscriminatedUnion = /* @__PURE__ */ $constructor("$ZodDiscriminatedUnion", (inst, def) => {
-  def.inclusive = false;
-  $ZodUnion.init(inst, def);
-  const _super = inst._zod.parse;
-  defineLazyInternal(inst, "propValues", (zod) => {
-    const propValues = {};
-    let undefinedCount = 0;
-    for (const option of zod.def.options) {
-      const pv = option._zod.propValues;
-      if (!pv || Object.keys(pv).length === 0)
-        throw new Error(`Invalid discriminated union option at index "${zod.def.options.indexOf(option)}"`);
-      if (pv[zod.def.discriminator]?.has(void 0))
-        undefinedCount++;
-      for (const [k, v] of Object.entries(pv)) {
-        if (!Object.prototype.hasOwnProperty.call(propValues, k)) {
-          assignProp(propValues, k, /* @__PURE__ */ new Set());
-        }
-        for (const val of v) {
-          propValues[k].add(val);
-        }
-      }
-    }
-    if (!zod.def.unionFallback && undefinedCount > 1)
-      propValues[zod.def.discriminator]?.delete(void 0);
-    return propValues;
-  });
-  def.options.forEach((option, i) => {
-    const propShape = rawShape(option._zod.def);
-    if (propShape && !Object.prototype.hasOwnProperty.call(propShape, def.discriminator)) {
-      throw new Error(`Invalid discriminated union option at index "${i}"`);
-    }
-  });
-  const disc = cached(() => discriminatorMap(def));
-  inst._zod.parse = (payload, ctx) => {
-    const input2 = payload.value;
-    if (!isObject(input2)) {
-      payload.issues.push({
-        code: "invalid_type",
-        expected: "object",
-        input: input2,
-        inst
-      });
-      return payload;
-    }
-    const value = input2?.[def.discriminator];
-    const opt = disc.value.get(value);
-    if (opt && (value !== void 0 || ctx.direction !== "backward")) {
-      return opt._zod.run(payload, ctx);
-    }
-    if (def.unionFallback || ctx.direction === "backward") {
-      return _super(payload, ctx);
-    }
-    payload.issues.push({
-      code: "invalid_union",
-      errors: [],
-      note: "No matching discriminator",
-      discriminator: def.discriminator,
-      options: Array.from(disc.value.keys()).filter((value2) => disc.value.get(value2) !== null),
-      input: input2,
-      path: [def.discriminator],
-      inst
-    });
-    return payload;
-  };
-});
 var $ZodIntersection = /* @__PURE__ */ $constructor("$ZodIntersection", (inst, def) => {
   $ZodType.init(inst, def);
   inst._zod.parse = (payload, ctx) => {
-    const input2 = payload.value;
-    const left = def.left._zod.run({ value: input2, issues: [] }, ctx);
-    const right = def.right._zod.run({ value: input2, issues: [] }, ctx);
+    const input = payload.value;
+    const left = def.left._zod.run({ value: input, issues: [] }, ctx);
+    const right = def.right._zod.run({ value: input, issues: [] }, ctx);
     const async = left instanceof Promise || right instanceof Promise;
     if (async) {
       return Promise.all([left, right]).then(([left2, right2]) => {
@@ -17272,140 +15975,17 @@ function handleIntersectionResults(result, left, right) {
   result.value = merged.data;
   return result;
 }
-var $ZodTuple = /* @__PURE__ */ $constructor("$ZodTuple", (inst, def) => {
-  $ZodType.init(inst, def);
-  const items = def.items;
-  const memo2 = globalConfig.memoizer;
-  memo2?.attach(inst);
-  inst._zod.parse = (payload, ctx) => {
-    const input2 = payload.value;
-    if (!Array.isArray(input2)) {
-      payload.issues.push({
-        input: input2,
-        inst,
-        expected: "tuple",
-        code: "invalid_type"
-      });
-      return payload;
-    }
-    payload.value = memo2 ? memo2.alloc(inst, payload, [], ctx) : [];
-    const proms = [];
-    const optinStart = getTupleOptStart(items, "optin");
-    const optoutStart = getTupleOptStart(items, "optout");
-    if (!def.rest) {
-      if (input2.length < optinStart) {
-        payload.issues.push({
-          code: "too_small",
-          minimum: optinStart,
-          inclusive: true,
-          input: input2,
-          inst,
-          origin: "array"
-        });
-        return payload;
-      }
-      if (input2.length > items.length) {
-        payload.issues.push({
-          code: "too_big",
-          maximum: items.length,
-          inclusive: true,
-          input: input2,
-          inst,
-          origin: "array"
-        });
-      }
-    }
-    const itemResults = new Array(items.length);
-    const abortEarly = def.rest ? ctx?.abortEarly : void 0;
-    let itemAborted = false;
-    for (let i = 0; i < items.length; i++) {
-      const r = items[i]._zod.run({ value: input2[i], issues: [] }, ctx);
-      if (r instanceof Promise) {
-        proms.push(r.then((rr) => {
-          itemResults[i] = rr;
-        }));
-      } else {
-        itemResults[i] = r;
-        if (abortEarly && !itemAborted && r.issues.length)
-          itemAborted = aborted(r);
-      }
-    }
-    if (def.rest && !itemAborted) {
-      let i = items.length - 1;
-      const rest = input2.slice(items.length);
-      let seen = payload.issues.length;
-      for (const el of rest) {
-        if (abortEarly && payload.issues.length !== seen) {
-          if (aborted(payload, seen))
-            break;
-          seen = payload.issues.length;
-        }
-        i++;
-        const result = def.rest._zod.run({ value: el, issues: [] }, ctx);
-        if (result instanceof Promise) {
-          proms.push(result.then((r) => handleTupleResult(r, payload, i)));
-        } else {
-          handleTupleResult(result, payload, i);
-        }
-      }
-    }
-    if (proms.length) {
-      return Promise.all(proms).then(() => handleTupleResults(itemResults, payload, items, input2, optoutStart));
-    }
-    return handleTupleResults(itemResults, payload, items, input2, optoutStart);
-  };
-});
-function getTupleOptStart(items, key) {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const omittable = key === "optin" ? items[i]._zod.optin !== void 0 : items[i]._zod.optout === "optional";
-    if (!omittable)
-      return i + 1;
-  }
-  return 0;
-}
-function handleTupleResult(result, final, index) {
-  if (result.issues.length) {
-    final.issues.push(...prefixIssues(index, result.issues));
-  }
-  final.value[index] = result.value;
-}
-function handleTupleResults(itemResults, final, items, input2, optoutStart) {
-  for (let i = 0; i < items.length; i++) {
-    const r = itemResults[i];
-    const isPresent = i < input2.length;
-    if (!isPresent && i >= optoutStart && items[i]._zod.optin === "optional") {
-      final.value.length = i;
-      break;
-    }
-    if (r.issues.length) {
-      if (!isPresent && i >= optoutStart) {
-        final.value.length = i;
-        break;
-      }
-      final.issues.push(...prefixIssues(i, r.issues));
-    }
-    final.value[i] = r.value;
-  }
-  for (let i = final.value.length - 1; i >= input2.length; i--) {
-    if (items[i]._zod.optout === "optional" && final.value[i] === void 0) {
-      final.value.length = i;
-    } else {
-      break;
-    }
-  }
-  return final;
-}
 var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
   $ZodType.init(inst, def);
   const memo2 = globalConfig.memoizer;
   memo2?.attach(inst);
   inst._zod.parse = (payload, ctx) => {
-    const input2 = payload.value;
-    if (!isPlainObject2(input2)) {
+    const input = payload.value;
+    if (!isPlainObject2(input)) {
       payload.issues.push({
         expected: "record",
         code: "invalid_type",
-        input: input2,
+        input,
         inst
       });
       return payload;
@@ -17438,7 +16018,7 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
           const outKey = keyResult.value;
           if (outKey === "__proto__")
             continue;
-          const result = def.valueType._zod.run({ value: input2[key], issues: [] }, ctx);
+          const result = def.valueType._zod.run({ value: input[key], issues: [] }, ctx);
           if (result instanceof Promise) {
             proms.push(result.then((result2) => {
               if (result2.issues.length) {
@@ -17455,12 +16035,12 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
         }
       }
       let unrecognized;
-      for (const key in input2) {
+      for (const key in input) {
         if (!recordKeys.has(key)) {
           if (def.mode === "loose") {
             if (key === "__proto__")
               continue;
-            payload.value[key] = input2[key];
+            payload.value[key] = input[key];
           } else {
             unrecognized = unrecognized ?? [];
             unrecognized.push(key);
@@ -17470,7 +16050,7 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
       if (unrecognized && unrecognized.length > 0) {
         payload.issues.push({
           code: "unrecognized_keys",
-          input: input2,
+          input,
           inst,
           keys: unrecognized,
           continue: true
@@ -17479,10 +16059,10 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
     } else {
       payload.value = memo2 ? memo2.alloc(inst, payload, {}, ctx) : {};
       let unrecognized;
-      for (const key of Reflect.ownKeys(input2)) {
+      for (const key of Reflect.ownKeys(input)) {
         if (key === "__proto__")
           continue;
-        if (!Object.prototype.propertyIsEnumerable.call(input2, key))
+        if (!Object.prototype.propertyIsEnumerable.call(input, key))
           continue;
         let keyResult = def.keyType._zod.run({ value: key, issues: [] }, ctx);
         if (keyResult instanceof Promise) {
@@ -17500,7 +16080,7 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
         }
         if (keyResult.issues.length) {
           if (def.mode === "loose") {
-            payload.value[key] = input2[key];
+            payload.value[key] = input[key];
           } else if (values) {
             unrecognized = unrecognized ?? [];
             unrecognized.push(key);
@@ -17519,7 +16099,7 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
         const outKey = keyResult.value;
         if (outKey === "__proto__")
           continue;
-        const result = def.valueType._zod.run({ value: input2[key], issues: [] }, ctx);
+        const result = def.valueType._zod.run({ value: input[key], issues: [] }, ctx);
         if (result instanceof Promise) {
           proms.push(result.then((result2) => {
             if (result2.issues.length) {
@@ -17537,7 +16117,7 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
       if (unrecognized && unrecognized.length > 0) {
         payload.issues.push({
           code: "unrecognized_keys",
-          input: input2,
+          input,
           inst,
           keys: unrecognized,
           continue: true
@@ -17550,120 +16130,6 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
     return payload;
   };
 });
-var $ZodMap = /* @__PURE__ */ $constructor("$ZodMap", (inst, def) => {
-  $ZodType.init(inst, def);
-  const memo2 = globalConfig.memoizer;
-  memo2?.attach(inst);
-  inst._zod.parse = (payload, ctx) => {
-    const input2 = payload.value;
-    if (!(input2 instanceof Map)) {
-      payload.issues.push({
-        expected: "map",
-        code: "invalid_type",
-        input: input2,
-        inst
-      });
-      return payload;
-    }
-    const proms = [];
-    payload.value = memo2 ? memo2.alloc(inst, payload, /* @__PURE__ */ new Map(), ctx) : /* @__PURE__ */ new Map();
-    const abortEarly = ctx?.abortEarly;
-    let seen = payload.issues.length;
-    for (const [key, value] of input2) {
-      if (abortEarly && payload.issues.length !== seen) {
-        if (aborted(payload, seen))
-          break;
-        seen = payload.issues.length;
-      }
-      const keyResult = def.keyType._zod.run({ value: key, issues: [] }, ctx);
-      const valueResult = def.valueType._zod.run({ value, issues: [] }, ctx);
-      if (keyResult instanceof Promise || valueResult instanceof Promise) {
-        proms.push(Promise.all([keyResult, valueResult]).then(([keyResult2, valueResult2]) => {
-          handleMapResult(keyResult2, valueResult2, payload, key, input2, inst, ctx);
-        }));
-      } else {
-        handleMapResult(keyResult, valueResult, payload, key, input2, inst, ctx);
-      }
-    }
-    if (proms.length)
-      return Promise.all(proms).then(() => payload);
-    return payload;
-  };
-  capSize(inst, mapSize);
-});
-function handleMapResult(keyResult, valueResult, final, key, input2, inst, ctx) {
-  if (keyResult.issues.length) {
-    if (propertyKeyTypes.has(typeof key)) {
-      final.issues.push(...prefixIssues(key, keyResult.issues));
-    } else {
-      final.issues.push({
-        code: "invalid_key",
-        origin: "map",
-        input: input2,
-        inst,
-        issues: keyResult.issues.map((iss) => finalizeIssue(iss, ctx, config()))
-      });
-    }
-  }
-  if (valueResult.issues.length) {
-    if (propertyKeyTypes.has(typeof key)) {
-      final.issues.push(...prefixIssues(key, valueResult.issues));
-    } else {
-      final.issues.push({
-        origin: "map",
-        code: "invalid_element",
-        input: input2,
-        inst,
-        key,
-        issues: valueResult.issues.map((iss) => finalizeIssue(iss, ctx, config()))
-      });
-    }
-  }
-  final.value.set(keyResult.value, valueResult.value);
-}
-var $ZodSet = /* @__PURE__ */ $constructor("$ZodSet", (inst, def) => {
-  $ZodType.init(inst, def);
-  const memo2 = globalConfig.memoizer;
-  memo2?.attach(inst);
-  inst._zod.parse = (payload, ctx) => {
-    const input2 = payload.value;
-    if (!(input2 instanceof Set)) {
-      payload.issues.push({
-        input: input2,
-        inst,
-        expected: "set",
-        code: "invalid_type"
-      });
-      return payload;
-    }
-    const proms = [];
-    payload.value = memo2 ? memo2.alloc(inst, payload, /* @__PURE__ */ new Set(), ctx) : /* @__PURE__ */ new Set();
-    const abortEarly = ctx?.abortEarly;
-    let seen = payload.issues.length;
-    for (const item of input2) {
-      if (abortEarly && payload.issues.length !== seen) {
-        if (aborted(payload, seen))
-          break;
-        seen = payload.issues.length;
-      }
-      const result = def.valueType._zod.run({ value: item, issues: [] }, ctx);
-      if (result instanceof Promise) {
-        proms.push(result.then((result2) => handleSetResult(result2, payload)));
-      } else
-        handleSetResult(result, payload);
-    }
-    if (proms.length)
-      return Promise.all(proms).then(() => payload);
-    return payload;
-  };
-  capSize(inst, setSize);
-});
-function handleSetResult(result, final) {
-  if (result.issues.length) {
-    final.issues.push(...result.issues);
-  }
-  final.value.add(result.value);
-}
 var $ZodEnum = /* @__PURE__ */ $constructor("$ZodEnum", (inst, def) => {
   $ZodType.init(inst, def);
   const values = getEnumValues(def.entries);
@@ -17674,14 +16140,14 @@ var $ZodEnum = /* @__PURE__ */ $constructor("$ZodEnum", (inst, def) => {
     return new RegExp(patternValues.length ? `^(${patternValues.map((o) => escapeRegex(o.toString())).join("|")})$` : "^[^\\s\\S]$");
   });
   inst._zod.parse = (payload, _ctx) => {
-    const input2 = payload.value;
-    if (valuesSet.has(input2)) {
+    const input = payload.value;
+    if (valuesSet.has(input)) {
       return payload;
     }
     payload.issues.push({
       code: "invalid_value",
       values,
-      input: input2,
+      input,
       inst
     });
     return payload;
@@ -17696,29 +16162,14 @@ var $ZodLiteral = /* @__PURE__ */ $constructor("$ZodLiteral", (inst, def) => {
     return new RegExp(vals.length ? `^(${vals.map((o) => typeof o === "string" ? escapeRegex(o) : o ? escapeRegex(o.toString()) : String(o)).join("|")})$` : "^[^\\s\\S]$");
   });
   inst._zod.parse = (payload, _ctx) => {
-    const input2 = payload.value;
-    if (values.has(input2)) {
+    const input = payload.value;
+    if (values.has(input)) {
       return payload;
     }
     payload.issues.push({
       code: "invalid_value",
       values: def.values,
-      input: input2,
-      inst
-    });
-    return payload;
-  };
-});
-var $ZodFile = /* @__PURE__ */ $constructor("$ZodFile", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.parse = (payload, _ctx) => {
-    const input2 = payload.value;
-    if (input2 instanceof File)
-      return payload;
-    payload.issues.push({
-      expected: "file",
-      code: "invalid_type",
-      input: input2,
+      input,
       inst
     });
     return payload;
@@ -17734,9 +16185,9 @@ var $ZodTransform = /* @__PURE__ */ $constructor("$ZodTransform", (inst, def) =>
     }
     const _out = def.transform(payload.value, payload);
     if (ctx.async) {
-      const output2 = _out instanceof Promise ? _out : Promise.resolve(_out);
-      return output2.then((output3) => {
-        payload.value = output3;
+      const output = _out instanceof Promise ? _out : Promise.resolve(_out);
+      return output.then((output2) => {
+        payload.value = output2;
         return payload;
       });
     }
@@ -17864,23 +16315,6 @@ function handleNonOptionalResult(payload, inst) {
   }
   return payload;
 }
-var $ZodSuccess = /* @__PURE__ */ $constructor("$ZodSuccess", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.parse = (payload, ctx) => {
-    if (ctx.direction === "backward") {
-      throw new $ZodEncodeError("ZodSuccess");
-    }
-    const result = def.innerType._zod.run(payload, ctx);
-    if (result instanceof Promise) {
-      return result.then((result2) => {
-        payload.value = result2.issues.length === 0;
-        return payload;
-      });
-    }
-    payload.value = result.issues.length === 0;
-    return payload;
-  };
-});
 function handleCatchResult(payload, result, def, ctx) {
   if (!result.issues.length) {
     payload.value = result.value;
@@ -17914,21 +16348,6 @@ var $ZodCatch = /* @__PURE__ */ $constructor("$ZodCatch", (inst, def) => {
     return handleCatchResult(payload, result, def, ctx);
   };
 });
-var $ZodNaN = /* @__PURE__ */ $constructor("$ZodNaN", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.parse = (payload, _ctx) => {
-    if (typeof payload.value !== "number" || !Number.isNaN(payload.value)) {
-      payload.issues.push({
-        input: payload.value,
-        inst,
-        expected: "nan",
-        code: "invalid_type"
-      });
-      return payload;
-    }
-    return payload;
-  };
-});
 var $ZodPipe = /* @__PURE__ */ $constructor("$ZodPipe", (inst, def) => {
   $ZodType.init(inst, def);
   defineLazyInternal(inst, "values", (zod) => zod.def.in._zod.values);
@@ -17957,59 +16376,6 @@ function handlePipeResult(left, next, ctx) {
   }
   return next._zod.run({ value: left.value, issues: left.issues }, ctx);
 }
-var $ZodCodec = /* @__PURE__ */ $constructor("$ZodCodec", (inst, def) => {
-  $ZodType.init(inst, def);
-  defineLazyInternal(inst, "values", (zod) => zod.def.in._zod.values);
-  defineLazyInternal(inst, "optin", (zod) => zod.def.in._zod.optin);
-  defineLazyInternal(inst, "optout", (zod) => zod.def.out._zod.optout);
-  defineLazyInternal(inst, "propValues", (zod) => zod.def.in._zod.propValues);
-  inst._zod.parse = (payload, ctx) => {
-    const direction2 = ctx.direction || "forward";
-    if (direction2 === "forward") {
-      const left = def.in._zod.run(payload, ctx);
-      if (left instanceof Promise) {
-        return left.then((left2) => handleCodecAResult(left2, def, ctx));
-      }
-      return handleCodecAResult(left, def, ctx);
-    } else {
-      const right = def.out._zod.run(payload, ctx);
-      if (right instanceof Promise) {
-        return right.then((right2) => handleCodecAResult(right2, def, ctx));
-      }
-      return handleCodecAResult(right, def, ctx);
-    }
-  };
-});
-function handleCodecAResult(result, def, ctx) {
-  if (result.issues.length) {
-    result.aborted = true;
-    return result;
-  }
-  const direction2 = ctx.direction || "forward";
-  if (direction2 === "forward") {
-    const transformed = def.transform(result.value, result);
-    if (transformed instanceof Promise) {
-      return transformed.then((value) => handleCodecTxResult(result, value, def.out, ctx));
-    }
-    return handleCodecTxResult(result, transformed, def.out, ctx);
-  } else {
-    const transformed = def.reverseTransform(result.value, result);
-    if (transformed instanceof Promise) {
-      return transformed.then((value) => handleCodecTxResult(result, value, def.in, ctx));
-    }
-    return handleCodecTxResult(result, transformed, def.in, ctx);
-  }
-}
-function handleCodecTxResult(left, value, nextSchema, ctx) {
-  if (left.issues.length) {
-    left.aborted = true;
-    return left;
-  }
-  return nextSchema._zod.run({ value, issues: left.issues }, ctx);
-}
-var $ZodPreprocess = /* @__PURE__ */ $constructor("$ZodPreprocess", (inst, def) => {
-  $ZodPipe.init(inst, def);
-});
 var $ZodReadonly = /* @__PURE__ */ $constructor("$ZodReadonly", (inst, def) => {
   $ZodType.init(inst, def);
   defineLazyInternal(inst, "propValues", (zod) => zod.def.innerType._zod.propValues);
@@ -18032,193 +16398,6 @@ function handleReadonlyResult(payload) {
     payload.value = Object.freeze(payload.value);
   return payload;
 }
-function leafPattern(schema) {
-  const def = schema._zod.def;
-  let pattern = def.pattern;
-  let isInt = !!def.format?.includes("int");
-  let minimum;
-  let maximum;
-  for (const ch of def.checks ?? []) {
-    const d = ch._zod.def;
-    if (d.pattern)
-      pattern = d.pattern;
-    isInt || (isInt = !!d.format?.includes("int"));
-    const lo = d.minimum ?? d.length;
-    const hi = d.maximum ?? d.length;
-    if (lo !== void 0 && (minimum === void 0 || lo > minimum))
-      minimum = lo;
-    if (hi !== void 0 && (maximum === void 0 || hi < maximum))
-      maximum = hi;
-  }
-  if (pattern)
-    return pattern.source;
-  if (minimum !== void 0 && maximum !== void 0 && minimum > maximum)
-    return "(?!)";
-  if (minimum !== void 0 || maximum !== void 0)
-    return string({ minimum, maximum }).source;
-  const own2 = schema._zod.pattern;
-  return (isInt && own2 === number ? integer : own2)?.source;
-}
-function partPattern(schema) {
-  const def = schema._zod.def;
-  const own2 = schema._zod.pattern?.source;
-  const inner = def.innerType ?? schema._zod.innerType;
-  if (inner) {
-    const before = inner._zod.pattern?.source;
-    const after = partPattern(inner);
-    if (own2 && before && after && after !== before) {
-      return own2.replace(cleanRegex(before), () => cleanRegex(after));
-    }
-    return own2;
-  }
-  if (def.options) {
-    const sources = def.options.map(partPattern);
-    if (sources.every(Boolean))
-      return `^(${sources.map((s) => cleanRegex(s)).join("|")})$`;
-  }
-  return leafPattern(schema);
-}
-var $ZodTemplateLiteral = /* @__PURE__ */ $constructor("$ZodTemplateLiteral", (inst, def) => {
-  $ZodType.init(inst, def);
-  const regexParts = [];
-  for (const part of def.parts) {
-    if (typeof part === "object" && part !== null) {
-      const source = partPattern(part);
-      if (!source) {
-        throw new Error(`Invalid template literal part, no pattern found: ${[...part._zod.traits].shift()}`);
-      }
-      regexParts.push(cleanRegex(source));
-    } else if (part === null || primitiveTypes.has(typeof part)) {
-      regexParts.push(escapeRegex(`${part}`));
-    } else {
-      throw new Error(`Invalid template literal part: ${part}`);
-    }
-  }
-  inst._zod.pattern = new RegExp(`^${regexParts.join("")}$`);
-  inst._zod.parse = (payload, _ctx) => {
-    if (typeof payload.value !== "string") {
-      payload.issues.push({
-        input: payload.value,
-        inst,
-        expected: "string",
-        code: "invalid_type"
-      });
-      return payload;
-    }
-    inst._zod.pattern.lastIndex = 0;
-    if (!inst._zod.pattern.test(payload.value)) {
-      payload.issues.push({
-        input: payload.value,
-        inst,
-        code: "invalid_format",
-        format: def.format ?? "template_literal",
-        pattern: inst._zod.pattern.source
-      });
-      return payload;
-    }
-    return payload;
-  };
-});
-var $ZodFunction = /* @__PURE__ */ $constructor("$ZodFunction", (inst, def) => {
-  $ZodType.init(inst, def);
-  Object.defineProperty(inst, "_def", { value: def });
-  inst._zod.def = def;
-  inst.implement = (func) => {
-    if (typeof func !== "function") {
-      throw new Error("implement() must be called with a function");
-    }
-    return Object.defineProperty(function(...args) {
-      const parsedArgs = inst._def.input ? parse(inst._def.input, args) : args;
-      const result = Reflect.apply(func, this, parsedArgs);
-      if (inst._def.output) {
-        return parse(inst._def.output, result);
-      }
-      return result;
-    }, "_zod", { value: inst._zod, enumerable: false });
-  };
-  inst.implementAsync = (func) => {
-    if (typeof func !== "function") {
-      throw new Error("implementAsync() must be called with a function");
-    }
-    return Object.defineProperty(async function(...args) {
-      const parsedArgs = inst._def.input ? await parseAsync(inst._def.input, args) : args;
-      const result = await Reflect.apply(func, this, parsedArgs);
-      if (inst._def.output) {
-        return await parseAsync(inst._def.output, result);
-      }
-      return result;
-    }, "_zod", { value: inst._zod, enumerable: false });
-  };
-  inst._zod.parse = (payload, _ctx) => {
-    if (typeof payload.value !== "function") {
-      payload.issues.push({
-        code: "invalid_type",
-        expected: "function",
-        input: payload.value,
-        inst
-      });
-      return payload;
-    }
-    const hasPromiseOutput = inst._def.output && inst._def.output._zod.def.type === "promise";
-    if (hasPromiseOutput) {
-      payload.value = inst.implementAsync(payload.value);
-    } else {
-      payload.value = inst.implement(payload.value);
-    }
-    return payload;
-  };
-  inst.input = (...args) => {
-    const F = inst.constructor;
-    if (Array.isArray(args[0])) {
-      return new F({
-        type: "function",
-        input: new $ZodTuple({
-          type: "tuple",
-          items: args[0],
-          rest: args[1]
-        }),
-        output: inst._def.output
-      });
-    }
-    return new F({
-      type: "function",
-      input: args[0],
-      output: inst._def.output
-    });
-  };
-  inst.output = (output2) => {
-    const F = inst.constructor;
-    return new F({
-      type: "function",
-      input: inst._def.input,
-      output: output2
-    });
-  };
-  return inst;
-});
-var $ZodPromise = /* @__PURE__ */ $constructor("$ZodPromise", (inst, def) => {
-  $ZodType.init(inst, def);
-  inst._zod.parse = (payload, ctx) => {
-    return Promise.resolve(payload.value).then((inner) => def.innerType._zod.run({ value: inner, issues: [] }, ctx));
-  };
-});
-var $ZodLazy = /* @__PURE__ */ $constructor("$ZodLazy", (inst, def) => {
-  $ZodType.init(inst, def);
-  defineLazy(inst._zod, "innerType", () => {
-    const d = def;
-    if (!d._cachedInner)
-      d._cachedInner = def.getter();
-    return d._cachedInner;
-  });
-  defineLazyInternal(inst, "pattern", (zod) => zod.innerType?._zod?.pattern);
-  defineLazyInternal(inst, "propValues", (zod) => zod.innerType?._zod?.propValues);
-  defineLazyInternal(inst, "optin", (zod) => zod.innerType?._zod?.optin ?? void 0);
-  defineLazyInternal(inst, "optout", (zod) => zod.innerType?._zod?.optout ?? void 0);
-  inst._zod.parse = (payload, ctx) => {
-    const inner = inst._zod.innerType;
-    return inner._zod.run(payload, ctx);
-  };
-});
 var $ZodCustom = /* @__PURE__ */ $constructor("$ZodCustom", (inst, def) => {
   $ZodCheck.init(inst, def);
   $ZodType.init(inst, def);
@@ -18226,20 +16405,20 @@ var $ZodCustom = /* @__PURE__ */ $constructor("$ZodCustom", (inst, def) => {
     return payload;
   };
   inst._zod.check = (payload) => {
-    const input2 = payload.value;
-    const r = def.fn(input2);
+    const input = payload.value;
+    const r = def.fn(input);
     if (r instanceof Promise) {
-      return r.then((r2) => handleRefineResult(r2, payload, input2, inst));
+      return r.then((r2) => handleRefineResult(r2, payload, input, inst));
     }
-    handleRefineResult(r, payload, input2, inst);
+    handleRefineResult(r, payload, input, inst);
     return;
   };
 });
-function handleRefineResult(result, payload, input2, inst) {
+function handleRefineResult(result, payload, input, inst) {
   if (!result) {
     const _iss = {
       code: "custom",
-      input: input2,
+      input,
       inst,
       // incorporates params.error into issue reporting
       path: [...inst._zod.def.path ?? []],
@@ -18280,7 +16459,7 @@ function isRecursive(inst, stack, resolve4) {
     return PROVEN;
   stack.add(inst);
   let result = NONE;
-  const check2 = (child) => {
+  const check = (child) => {
     if (result !== PROVEN && child?._zod) {
       const answer = isRecursive(child, stack, resolve4);
       if (answer > result)
@@ -18309,32 +16488,32 @@ function isRecursive(inst, stack, resolve4) {
     case "object": {
       const raw = rawShape(def);
       merge2(raw ? shape(raw, true) : ASSUMED);
-      check2(def.catchall);
+      check(def.catchall);
       break;
     }
     case "array":
-      check2(def.element);
+      check(def.element);
       break;
     case "tuple":
       for (const el of def.items)
-        check2(el);
-      check2(def.rest);
+        check(el);
+      check(def.rest);
       break;
     case "record":
     case "map":
-      check2(def.keyType);
-      check2(def.valueType);
+      check(def.keyType);
+      check(def.valueType);
       break;
     case "set":
-      check2(def.valueType);
+      check(def.valueType);
       break;
     case "union":
       for (const el of def.options)
-        check2(el);
+        check(el);
       break;
     case "intersection":
-      check2(def.left);
-      check2(def.right);
+      check(def.left);
+      check(def.right);
       break;
     case "optional":
     case "nullable":
@@ -18345,15 +16524,15 @@ function isRecursive(inst, stack, resolve4) {
     case "nonoptional":
     case "promise":
     case "success":
-      check2(def.innerType);
+      check(def.innerType);
       break;
     case "pipe":
-      check2(def.in);
-      check2(def.out);
+      check(def.in);
+      check(def.out);
       break;
     case "function":
-      check2(def.input);
-      check2(def.output);
+      check(def.input);
+      check(def.output);
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
@@ -18394,10 +16573,10 @@ function isRecursive(inst, stack, resolve4) {
         if (!value || typeof value !== "object")
           continue;
         if (value._zod)
-          check2(value);
+          check(value);
         else if (Array.isArray(value))
           for (const el of value)
-            check2(el);
+            check(el);
       }
     }
   }
@@ -18408,9 +16587,6 @@ function settle(inst, answer) {
   if (answer !== ASSUMED)
     recursive.set(inst, answer === PROVEN);
   return answer;
-}
-function isRecursiveSchema(inst) {
-  return isRecursive(inst, /* @__PURE__ */ new Set(), true) !== NONE;
 }
 function bucketFor(state, inst) {
   let bucket = state.buckets.get(inst);
@@ -18471,8 +16647,8 @@ var memo = {
           else
             rechecked = true;
         }
-        const input2 = payload.value;
-        if (!isRef(input2))
+        const input = payload.value;
+        if (!isRef(input))
           return base(payload, ctx);
         let state = ctx[STATE];
         if (!state) {
@@ -18487,7 +16663,7 @@ var memo = {
           lastCtx = ctx;
           lastBucket = bucket;
         }
-        const hit = bucket.get(input2);
+        const hit = bucket.get(input);
         if (hit) {
           payload.value = hit.value;
           if (hit.issues) {
@@ -18530,1420 +16706,8 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/index.js
-var locales_exports = {};
-__export(locales_exports, {
-  ar: () => ar_default,
-  az: () => az_default,
-  be: () => be_default,
-  bg: () => bg_default,
-  bn: () => bn_default,
-  ca: () => ca_default,
-  ckb: () => ckb_default,
-  cs: () => cs_default,
-  da: () => da_default,
-  de: () => de_default,
-  el: () => el_default,
-  en: () => en_default,
-  eo: () => eo_default,
-  es: () => es_default,
-  fa: () => fa_default,
-  fi: () => fi_default,
-  fr: () => fr_default,
-  frCA: () => fr_CA_default,
-  gu: () => gu_default,
-  he: () => he_default,
-  hi: () => hi_default,
-  hr: () => hr_default,
-  hu: () => hu_default,
-  hy: () => hy_default,
-  id: () => id_default,
-  is: () => is_default,
-  it: () => it_default,
-  ja: () => ja_default,
-  ka: () => ka_default,
-  kh: () => kh_default,
-  km: () => km_default,
-  kn: () => kn_default,
-  ko: () => ko_default,
-  lt: () => lt_default,
-  mk: () => mk_default,
-  ms: () => ms_default,
-  ne: () => ne_default,
-  nl: () => nl_default,
-  nn: () => nn_default,
-  no: () => no_default,
-  ota: () => ota_default,
-  pl: () => pl_default,
-  ps: () => ps_default,
-  pt: () => pt_default,
-  ptBR: () => pt_BR_default,
-  ro: () => ro_default,
-  ru: () => ru_default,
-  sk: () => sk_default,
-  sl: () => sl_default,
-  sv: () => sv_default,
-  ta: () => ta_default,
-  tg: () => tg_default,
-  th: () => th_default,
-  tk: () => tk_default,
-  tr: () => tr_default,
-  ua: () => ua_default,
-  uk: () => uk_default,
-  ur: () => ur_default,
-  uz: () => uz_default,
-  vi: () => vi_default,
-  yo: () => yo_default,
-  zhCN: () => zh_CN_default,
-  zhTW: () => zh_TW_default
-});
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ar.js
-var error = () => {
-  const Sizable = {
-    string: { unit: "حرف", verb: "أن يحوي" },
-    file: { unit: "بايت", verb: "أن يحوي" },
-    array: { unit: "عنصر", verb: "أن يحوي" },
-    set: { unit: "عنصر", verb: "أن يحوي" },
-    map: { unit: "عنصر", verb: "أن يحوي" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "مدخل",
-    email: "بريد إلكتروني",
-    url: "رابط",
-    emoji: "إيموجي",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "تاريخ ووقت بمعيار ISO",
-    date: "تاريخ بمعيار ISO",
-    time: "وقت بمعيار ISO",
-    duration: "مدة بمعيار ISO",
-    ipv4: "عنوان IPv4",
-    ipv6: "عنوان IPv6",
-    mac: "عنوان MAC",
-    cidrv4: "مدى عناوين بصيغة IPv4",
-    cidrv6: "مدى عناوين بصيغة IPv6",
-    base64: "نَص بترميز base64-encoded",
-    base64url: "نَص بترميز base64url-encoded",
-    json_string: "نَص على هيئة JSON",
-    e164: "رقم هاتف بمعيار E.164",
-    credit_card: "رقم بطاقة الائتمان",
-    currency_code: "رمز العملة",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "مدخل"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `مدخلات غير مقبولة: يفترض إدخال instanceof ${issue3.expected}، ولكن تم إدخال ${received}`;
-        }
-        return `مدخلات غير مقبولة: يفترض إدخال ${expected}، ولكن تم إدخال ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `مدخلات غير مقبولة: يفترض إدخال ${stringifyPrimitive(issue3.values[0])}`;
-        return `اختيار غير مقبول: يتوقع انتقاء أحد هذه الخيارات: ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return ` أكبر من اللازم: يفترض أن تكون ${issue3.origin ?? "القيمة"} ${adj} ${issue3.maximum.toString()} ${sizing.unit ?? "عنصر"}`;
-        return `أكبر من اللازم: يفترض أن تكون ${issue3.origin ?? "القيمة"} ${adj} ${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `أصغر من اللازم: يفترض لـ ${issue3.origin} أن يكون ${adj} ${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `أصغر من اللازم: يفترض لـ ${issue3.origin} أن يكون ${adj} ${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `نَص غير مقبول: يجب أن يبدأ بـ "${issue3.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `نَص غير مقبول: يجب أن ينتهي بـ "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `نَص غير مقبول: يجب أن يتضمَّن "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `نَص غير مقبول: يجب أن يطابق النمط ${_issue.pattern}`;
-        return `${FormatDictionary[_issue.format] ?? issue3.format} غير مقبول`;
-      }
-      case "not_multiple_of":
-        return `رقم غير مقبول: يجب أن يكون من مضاعفات ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `معرف${issue3.keys.length > 1 ? "ات" : ""} غريب${issue3.keys.length > 1 ? "ة" : ""}: ${joinValues(issue3.keys, "، ")}`;
-      case "invalid_key":
-        return `معرف غير مقبول في ${issue3.origin}`;
-      case "invalid_union":
-        return "مدخل غير مقبول";
-      case "invalid_element":
-        return `مدخل غير مقبول في ${issue3.origin}`;
-      default:
-        return "مدخل غير مقبول";
-    }
-  };
-};
-function ar_default() {
-  return {
-    localeError: error()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/az.js
-var error2 = () => {
-  const Sizable = {
-    string: { unit: "simvol", verb: "olmalıdır" },
-    file: { unit: "bayt", verb: "olmalıdır" },
-    array: { unit: "element", verb: "olmalıdır" },
-    set: { unit: "element", verb: "olmalıdır" },
-    map: { unit: "element", verb: "olmalıdır" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "input",
-    email: "email address",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO datetime",
-    date: "ISO date",
-    time: "ISO time",
-    duration: "ISO duration",
-    ipv4: "IPv4 address",
-    ipv6: "IPv6 address",
-    mac: "MAC address",
-    cidrv4: "IPv4 range",
-    cidrv6: "IPv6 range",
-    base64: "base64-encoded string",
-    base64url: "base64url-encoded string",
-    json_string: "JSON string",
-    e164: "E.164 number",
-    credit_card: "kredit kartı nömrəsi",
-    currency_code: "valyuta kodu",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "input"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Yanlış dəyər: gözlənilən instanceof ${issue3.expected}, daxil olan ${received}`;
-        }
-        return `Yanlış dəyər: gözlənilən ${expected}, daxil olan ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Yanlış dəyər: gözlənilən ${stringifyPrimitive(issue3.values[0])}`;
-        return `Yanlış seçim: aşağıdakılardan biri olmalıdır: ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Çox böyük: gözlənilən ${issue3.origin ?? "dəyər"} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "element"}`;
-        return `Çox böyük: gözlənilən ${issue3.origin ?? "dəyər"} ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Çox kiçik: gözlənilən ${issue3.origin} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        return `Çox kiçik: gözlənilən ${issue3.origin} ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Yanlış mətn: "${_issue.prefix}" ilə başlamalıdır`;
-        if (_issue.format === "ends_with")
-          return `Yanlış mətn: "${_issue.suffix}" ilə bitməlidir`;
-        if (_issue.format === "includes")
-          return `Yanlış mətn: "${_issue.includes}" daxil olmalıdır`;
-        if (_issue.format === "regex")
-          return `Yanlış mətn: ${_issue.pattern} şablonuna uyğun olmalıdır`;
-        return `Yanlış ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Yanlış ədəd: ${issue3.divisor} ilə bölünə bilən olmalıdır`;
-      case "unrecognized_keys":
-        return `Tanınmayan açar${issue3.keys.length > 1 ? "lar" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `${issue3.origin} daxilində yanlış açar`;
-      case "invalid_union":
-        return "Yanlış dəyər";
-      case "invalid_element":
-        return `${issue3.origin} daxilində yanlış dəyər`;
-      default:
-        return `Yanlış dəyər`;
-    }
-  };
-};
-function az_default() {
-  return {
-    localeError: error2()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/be.js
-function getBelarusianPlural(count, one, few, many) {
-  const absCount = Math.abs(count);
-  const lastDigit = absCount % 10;
-  const lastTwoDigits = absCount % 100;
-  if (lastTwoDigits >= 11 && lastTwoDigits <= 19) {
-    return many;
-  }
-  if (lastDigit === 1) {
-    return one;
-  }
-  if (lastDigit >= 2 && lastDigit <= 4) {
-    return few;
-  }
-  return many;
-}
-var error3 = () => {
-  const Sizable = {
-    string: {
-      unit: {
-        one: "сімвал",
-        few: "сімвалы",
-        many: "сімвалаў"
-      },
-      verb: "мець"
-    },
-    array: {
-      unit: {
-        one: "элемент",
-        few: "элементы",
-        many: "элементаў"
-      },
-      verb: "мець"
-    },
-    set: {
-      unit: {
-        one: "элемент",
-        few: "элементы",
-        many: "элементаў"
-      },
-      verb: "мець"
-    },
-    map: {
-      unit: {
-        one: "элемент",
-        few: "элементы",
-        many: "элементаў"
-      },
-      verb: "мець"
-    },
-    file: {
-      unit: {
-        one: "байт",
-        few: "байты",
-        many: "байтаў"
-      },
-      verb: "мець"
-    }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "увод",
-    email: "email адрас",
-    url: "URL",
-    emoji: "эмодзі",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO дата і час",
-    date: "ISO дата",
-    time: "ISO час",
-    duration: "ISO працягласць",
-    ipv4: "IPv4 адрас",
-    ipv6: "IPv6 адрас",
-    mac: "MAC адрас",
-    cidrv4: "IPv4 дыяпазон",
-    cidrv6: "IPv6 дыяпазон",
-    base64: "радок у фармаце base64",
-    base64url: "радок у фармаце base64url",
-    json_string: "JSON радок",
-    e164: "нумар E.164",
-    credit_card: "нумар крэдытнай карты",
-    currency_code: "код валюты",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "увод"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "лік",
-    array: "масіў"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Няправільны ўвод: чакаўся instanceof ${issue3.expected}, атрымана ${received}`;
-        }
-        return `Няправільны ўвод: чакаўся ${expected}, атрымана ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Няправільны ўвод: чакалася ${stringifyPrimitive(issue3.values[0])}`;
-        return `Няправільны варыянт: чакаўся адзін з ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          const maxValue = Number(issue3.maximum);
-          const unit = getBelarusianPlural(maxValue, sizing.unit.one, sizing.unit.few, sizing.unit.many);
-          return `Занадта вялікі: чакалася, што ${issue3.origin ?? "значэнне"} павінна ${sizing.verb} ${adj}${issue3.maximum.toString()} ${unit}`;
-        }
-        return `Занадта вялікі: чакалася, што ${issue3.origin ?? "значэнне"} павінна быць ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          const minValue = Number(issue3.minimum);
-          const unit = getBelarusianPlural(minValue, sizing.unit.one, sizing.unit.few, sizing.unit.many);
-          return `Занадта малы: чакалася, што ${issue3.origin} павінна ${sizing.verb} ${adj}${issue3.minimum.toString()} ${unit}`;
-        }
-        return `Занадта малы: чакалася, што ${issue3.origin} павінна быць ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Няправільны радок: павінен пачынацца з "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Няправільны радок: павінен заканчвацца на "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Няправільны радок: павінен змяшчаць "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Няправільны радок: павінен адпавядаць шаблону ${_issue.pattern}`;
-        return `Няправільны ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Няправільны лік: павінен быць кратным ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Нераспазнаны ${issue3.keys.length > 1 ? "ключы" : "ключ"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Няправільны ключ у ${issue3.origin}`;
-      case "invalid_union":
-        return "Няправільны ўвод";
-      case "invalid_element":
-        return `Няправільнае значэнне ў ${issue3.origin}`;
-      default:
-        return `Няправільны ўвод`;
-    }
-  };
-};
-function be_default() {
-  return {
-    localeError: error3()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/bg.js
-var error4 = () => {
-  const Sizable = {
-    string: { unit: "символа", verb: "да съдържа" },
-    file: { unit: "байта", verb: "да съдържа" },
-    array: { unit: "елемента", verb: "да съдържа" },
-    set: { unit: "елемента", verb: "да съдържа" },
-    map: { unit: "елемента", verb: "да съдържа" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "вход",
-    email: "имейл адрес",
-    url: "URL",
-    emoji: "емоджи",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO време",
-    date: "ISO дата",
-    time: "ISO време",
-    duration: "ISO продължителност",
-    ipv4: "IPv4 адрес",
-    ipv6: "IPv6 адрес",
-    mac: "MAC адрес",
-    cidrv4: "IPv4 диапазон",
-    cidrv6: "IPv6 диапазон",
-    base64: "base64-кодиран низ",
-    base64url: "base64url-кодиран низ",
-    json_string: "JSON низ",
-    e164: "E.164 номер",
-    credit_card: "номер на кредитна карта",
-    currency_code: "код на валута",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "вход"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "число",
-    array: "масив"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Невалиден вход: очакван instanceof ${issue3.expected}, получен ${received}`;
-        }
-        return `Невалиден вход: очакван ${expected}, получен ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Невалиден вход: очакван ${stringifyPrimitive(issue3.values[0])}`;
-        return `Невалидна опция: очаквано едно от ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Твърде голямо: очаква се ${issue3.origin ?? "стойност"} да съдържа ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "елемента"}`;
-        return `Твърде голямо: очаква се ${issue3.origin ?? "стойност"} да бъде ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Твърде малко: очаква се ${issue3.origin} да съдържа ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Твърде малко: очаква се ${issue3.origin} да бъде ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Невалиден низ: трябва да започва с "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Невалиден низ: трябва да завършва с "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Невалиден низ: трябва да включва "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Невалиден низ: трябва да съвпада с ${_issue.pattern}`;
-        let invalid_adj = "Невалиден";
-        if (_issue.format === "emoji")
-          invalid_adj = "Невалидно";
-        if (_issue.format === "datetime")
-          invalid_adj = "Невалидно";
-        if (_issue.format === "date")
-          invalid_adj = "Невалидна";
-        if (_issue.format === "time")
-          invalid_adj = "Невалидно";
-        if (_issue.format === "duration")
-          invalid_adj = "Невалидна";
-        return `${invalid_adj} ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Невалидно число: трябва да бъде кратно на ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Неразпознат${issue3.keys.length > 1 ? "и" : ""} ключ${issue3.keys.length > 1 ? "ове" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Невалиден ключ в ${issue3.origin}`;
-      case "invalid_union":
-        return "Невалиден вход";
-      case "invalid_element":
-        return `Невалидна стойност в ${issue3.origin}`;
-      default:
-        return `Невалиден вход`;
-    }
-  };
-};
-function bg_default() {
-  return {
-    localeError: error4()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/bn.js
-var error5 = () => {
-  const Sizable = {
-    string: { unit: "অক্ষর", verb: "থাকতে হবে" },
-    file: { unit: "বাইট", verb: "থাকতে হবে" },
-    array: { unit: "আইটেম", verb: "থাকতে হবে" },
-    set: { unit: "আইটেম", verb: "থাকতে হবে" },
-    map: { unit: "এন্ট্রি", verb: "থাকতে হবে" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ইনপুট",
-    email: "ইমেইল ঠিকানা",
-    url: "URL",
-    emoji: "ইমোজি",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO তারিখ ও সময়",
-    date: "ISO তারিখ",
-    time: "ISO সময়",
-    duration: "ISO সময়কাল",
-    ipv4: "IPv4 ঠিকানা",
-    ipv6: "IPv6 ঠিকানা",
-    mac: "MAC ঠিকানা",
-    cidrv4: "IPv4 রেঞ্জ",
-    cidrv6: "IPv6 রেঞ্জ",
-    base64: "base64-এনকোডেড স্ট্রিং",
-    base64url: "base64url-এনকোডেড স্ট্রিং",
-    json_string: "JSON স্ট্রিং",
-    e164: "E.164 নম্বর",
-    credit_card: "ক্রেডিট কার্ড নম্বর",
-    currency_code: "মুদ্রা কোড",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "ইনপুট"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        return `অবৈধ ইনপুট: প্রত্যাশিত ${expected}, প্রাপ্ত ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `অবৈধ ইনপুট: প্রত্যাশিত ${stringifyPrimitive(issue3.values[0])}`;
-        return `অবৈধ অপশন: ${joinValues(issue3.values, " | ")} এর মধ্যে একটি প্রত্যাশিত`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `অনেক বড়: ${issue3.origin ?? "মান"} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "এলিমেন্ট"} হতে হবে`;
-        return `অনেক বড়: ${issue3.origin ?? "মান"} ${adj}${issue3.maximum.toString()} হতে হবে`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `অনেক ছোট: ${issue3.origin} ${adj}${issue3.minimum.toString()} ${sizing.unit} হতে হবে`;
-        }
-        return `অনেক ছোট: ${issue3.origin} ${adj}${issue3.minimum.toString()} হতে হবে`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `অবৈধ স্ট্রিং: "${_issue.prefix}" দিয়ে শুরু হতে হবে`;
-        }
-        if (_issue.format === "ends_with")
-          return `অবৈধ স্ট্রিং: "${_issue.suffix}" দিয়ে শেষ হতে হবে`;
-        if (_issue.format === "includes")
-          return `অবৈধ স্ট্রিং: "${_issue.includes}" অন্তর্ভুক্ত থাকতে হবে`;
-        if (_issue.format === "regex")
-          return `অবৈধ স্ট্রিং: ${_issue.pattern} প্যাটার্ন মিলতে হবে`;
-        return `অবৈধ ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `অবৈধ নম্বর: ${issue3.divisor} এর গুণিতক হতে হবে`;
-      case "unrecognized_keys":
-        return `অচেনা কী${issue3.keys.length > 1 ? "গুলো" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `${issue3.origin} এ অবৈধ কী`;
-      case "invalid_union":
-        if (issue3.options && Array.isArray(issue3.options) && issue3.options.length > 0) {
-          const opts = issue3.options.map((o) => `'${o}'`).join(" | ");
-          return `অবৈধ ডিসক্রিমিনেটর মান। প্রত্যাশিত ${opts}`;
-        }
-        return "অবৈধ ইনপুট";
-      case "invalid_element":
-        return `${issue3.origin} এ অবৈধ মান`;
-      default:
-        return "অবৈধ ইনপুট";
-    }
-  };
-};
-function bn_default() {
-  return {
-    localeError: error5()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ca.js
-var error6 = () => {
-  const Sizable = {
-    string: { unit: "caràcters", verb: "contenir" },
-    file: { unit: "bytes", verb: "contenir" },
-    array: { unit: "elements", verb: "contenir" },
-    set: { unit: "elements", verb: "contenir" },
-    map: { unit: "elements", verb: "contenir" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "entrada",
-    email: "adreça electrònica",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "data i hora ISO",
-    date: "data ISO",
-    time: "hora ISO",
-    duration: "durada ISO",
-    ipv4: "adreça IPv4",
-    ipv6: "adreça IPv6",
-    mac: "adreça MAC",
-    cidrv4: "rang IPv4",
-    cidrv6: "rang IPv6",
-    base64: "cadena codificada en base64",
-    base64url: "cadena codificada en base64url",
-    json_string: "cadena JSON",
-    e164: "número E.164",
-    credit_card: "número de targeta de crèdit",
-    currency_code: "codi de moneda",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "entrada"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Tipus invàlid: s'esperava instanceof ${issue3.expected}, s'ha rebut ${received}`;
-        }
-        return `Tipus invàlid: s'esperava ${expected}, s'ha rebut ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Valor invàlid: s'esperava ${stringifyPrimitive(issue3.values[0])}`;
-        return `Opció invàlida: s'esperava una de ${joinValues(issue3.values, " o ")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "com a màxim" : "menys de";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Massa gran: s'esperava que ${issue3.origin ?? "el valor"} contingués ${adj} ${issue3.maximum.toString()} ${sizing.unit ?? "elements"}`;
-        return `Massa gran: s'esperava que ${issue3.origin ?? "el valor"} fos ${adj} ${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? "com a mínim" : "més de";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Massa petit: s'esperava que ${issue3.origin} contingués ${adj} ${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Massa petit: s'esperava que ${issue3.origin} fos ${adj} ${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Format invàlid: ha de començar amb "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Format invàlid: ha d'acabar amb "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Format invàlid: ha d'incloure "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Format invàlid: ha de coincidir amb el patró ${_issue.pattern}`;
-        return `Format invàlid per a ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Número invàlid: ha de ser múltiple de ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Clau${issue3.keys.length > 1 ? "s" : ""} no reconeguda${issue3.keys.length > 1 ? "s" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Clau invàlida a ${issue3.origin}`;
-      case "invalid_union":
-        return "Entrada invàlida";
-      // Could also be "Tipus d'unió invàlid" but "Entrada invàlida" is more general
-      case "invalid_element":
-        return `Element invàlid a ${issue3.origin}`;
-      default:
-        return `Entrada invàlida`;
-    }
-  };
-};
-function ca_default() {
-  return {
-    localeError: error6()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ckb.js
-var error7 = () => {
-  const Sizable = {
-    string: { unit: "پیت", verb: "بێت" },
-    file: { unit: "بایت", verb: "بێت" },
-    array: { unit: "دانە", verb: "بێت" },
-    set: { unit: "دانە", verb: "بێت" },
-    map: { unit: "دانە", verb: "بێت" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "regex",
-    email: "ئیمەیڵ",
-    url: "بەستەر (URL)",
-    emoji: "ئیمۆجی",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ڕێکەوت و کات",
-    date: "ڕێکەوت",
-    time: "کات",
-    duration: "ماوە",
-    ipv4: "ناونیشانی IPv4",
-    ipv6: "ناونیشانی IPv6",
-    mac: "ناونیشانی MAC",
-    cidrv4: "مەودای IPv4",
-    cidrv6: "مەودای IPv6",
-    base64: "دەقی base64",
-    base64url: "دەقی base64url",
-    json_string: "دەقی JSON",
-    e164: "ژمارەی E.164",
-    credit_card: "ژمارەی کارتی کرێدیت",
-    currency_code: "کۆدی دراو",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "تێکردە"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    string: "نووسین",
-    number: "ژمارە",
-    boolean: "boolean",
-    array: "array",
-    object: "object",
-    date: "ڕێکەوت",
-    integer: "ژمارە",
-    float: "ژمارە",
-    null: "null",
-    undefined: "undefined",
-    function: "function",
-    symbol: "symbol",
-    unknown: "unknown",
-    promise: "promise",
-    void: "void",
-    never: "never",
-    map: "map",
-    set: "set"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        const postfix = ["ا", "و", "ۆ", "وو", "ە", "ی", "ێ"].some((p) => received.endsWith(p)) ? "یە" : "ە";
-        const isEnglish = /^[a-zA-Z]+$/.test(received);
-        if (receivedType === "null" || receivedType === "undefined")
-          return `داواکراوە`;
-        return `چاوەڕوانکراوە ${expected} بێت، بەڵام ${received}${isEnglish ? "" : postfix}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `بەهاکە نادرووستە: چاوەڕوانکراوە ${stringifyPrimitive(issue3.values[0])} بێت`;
-        return `هەڵبژاردەی نادروست: چاوەڕوانکراوە یەکێک بێت لە ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `پێویستە بە لایەنی زۆرەوە ${issue3.maximum.toString()} ${sizing.unit} ${sizing.verb}`;
-        return `پێویستە بە لایەنی زۆرەوە ${issue3.maximum.toString()} بێت`;
-      }
-      case "too_small": {
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `پێویستە بە لایەنی کەمەوە ${issue3.minimum.toString()} ${sizing.unit} ${sizing.verb}`;
-        return `پێویستە بە لایەنی کەمەوە ${issue3.minimum.toString()} بێت`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `دەقی نادروست: پێویستە دەستپێبکات بە "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `دەقی نادروست: پێویستە کۆتاییبێت بە "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `دەقی نادروست: پێویستە "${_issue.includes}" لەخۆبگرێت`;
-        if (_issue.format === "regex")
-          return `دەقی نادروست: پێویستە لەگەڵ پاتێرنی ${_issue.pattern} بگونجێت`;
-        return `بەهای ${FormatDictionary[_issue.format] ?? issue3.format} نادروستە`;
-      }
-      case "not_multiple_of":
-        return `ژمارەی نادروست: دەبێت چەند هێندە بێت بۆ ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `کلیلی نەناسراو: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `کلیلی نادروست لە ${issue3.origin}`;
-      case "invalid_union":
-        if (issue3.options && Array.isArray(issue3.options) && issue3.options.length > 0) {
-          const opts = issue3.options.map((o) => `'${o}'`).join(" | ");
-          return `بەهای نەناسراو هەیە. بەهای چاوەڕوانکراو: ${opts}`;
-        }
-        return "یەکگرتنی نادروست";
-      case "invalid_element":
-        return `${issue3.origin} بەهاکە نادروستە`;
-      default:
-        return `تێکردەی نادروست`;
-    }
-  };
-};
-function ckb_default() {
-  return {
-    localeError: error7()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/cs.js
-var error8 = () => {
-  const Sizable = {
-    string: { unit: "znaků", verb: "mít" },
-    file: { unit: "bajtů", verb: "mít" },
-    array: { unit: "prvků", verb: "mít" },
-    set: { unit: "prvků", verb: "mít" },
-    map: { unit: "prvků", verb: "mít" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "regulární výraz",
-    email: "e-mailová adresa",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "datum a čas ve formátu ISO",
-    date: "datum ve formátu ISO",
-    time: "čas ve formátu ISO",
-    duration: "doba trvání ISO",
-    ipv4: "IPv4 adresa",
-    ipv6: "IPv6 adresa",
-    mac: "MAC adresa",
-    cidrv4: "rozsah IPv4",
-    cidrv6: "rozsah IPv6",
-    base64: "řetězec zakódovaný ve formátu base64",
-    base64url: "řetězec zakódovaný ve formátu base64url",
-    json_string: "řetězec ve formátu JSON",
-    e164: "číslo E.164",
-    credit_card: "číslo kreditní karty",
-    currency_code: "kód měny",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "vstup"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "číslo",
-    string: "řetězec",
-    function: "funkce",
-    array: "pole"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Neplatný vstup: očekáváno instanceof ${issue3.expected}, obdrženo ${received}`;
-        }
-        return `Neplatný vstup: očekáváno ${expected}, obdrženo ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Neplatný vstup: očekáváno ${stringifyPrimitive(issue3.values[0])}`;
-        return `Neplatná možnost: očekávána jedna z hodnot ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Hodnota je příliš velká: ${issue3.origin ?? "hodnota"} musí mít ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "prvků"}`;
-        }
-        return `Hodnota je příliš velká: ${issue3.origin ?? "hodnota"} musí být ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Hodnota je příliš malá: ${issue3.origin ?? "hodnota"} musí mít ${adj}${issue3.minimum.toString()} ${sizing.unit ?? "prvků"}`;
-        }
-        return `Hodnota je příliš malá: ${issue3.origin ?? "hodnota"} musí být ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Neplatný řetězec: musí začínat na "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Neplatný řetězec: musí končit na "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Neplatný řetězec: musí obsahovat "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Neplatný řetězec: musí odpovídat vzoru ${_issue.pattern}`;
-        return `Neplatný formát ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Neplatné číslo: musí být násobkem ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Neznámé klíče: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Neplatný klíč v ${issue3.origin}`;
-      case "invalid_union":
-        return "Neplatný vstup";
-      case "invalid_element":
-        return `Neplatná hodnota v ${issue3.origin}`;
-      default:
-        return `Neplatný vstup`;
-    }
-  };
-};
-function cs_default() {
-  return {
-    localeError: error8()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/da.js
-var error9 = () => {
-  const Sizable = {
-    string: { unit: "tegn", verb: "havde" },
-    file: { unit: "bytes", verb: "havde" },
-    array: { unit: "elementer", verb: "indeholdt" },
-    set: { unit: "elementer", verb: "indeholdt" },
-    map: { unit: "elementer", verb: "indeholdt" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "input",
-    email: "e-mailadresse",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO dato- og klokkeslæt",
-    date: "ISO-dato",
-    time: "ISO-klokkeslæt",
-    duration: "ISO-varighed",
-    ipv4: "IPv4-adresse",
-    ipv6: "IPv6-adresse",
-    mac: "MAC-adresse",
-    cidrv4: "IPv4-spektrum",
-    cidrv6: "IPv6-spektrum",
-    base64: "base64-kodet streng",
-    base64url: "base64url-kodet streng",
-    json_string: "JSON-streng",
-    e164: "E.164-nummer",
-    credit_card: "kreditkortnummer",
-    currency_code: "valutakode",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "input"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    string: "streng",
-    number: "tal",
-    boolean: "boolean",
-    array: "liste",
-    object: "objekt",
-    set: "sæt",
-    file: "fil"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Ugyldigt input: forventede instanceof ${issue3.expected}, fik ${received}`;
-        }
-        return `Ugyldigt input: forventede ${expected}, fik ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Ugyldig værdi: forventede ${stringifyPrimitive(issue3.values[0])}`;
-        return `Ugyldigt valg: forventede en af følgende ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        const origin = TypeDictionary[issue3.origin] ?? issue3.origin;
-        if (sizing)
-          return `For stor: forventede ${origin ?? "value"} ${sizing.verb} ${adj} ${issue3.maximum.toString()} ${sizing.unit ?? "elementer"}`;
-        return `For stor: forventede ${origin ?? "value"} havde ${adj} ${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        const origin = TypeDictionary[issue3.origin] ?? issue3.origin;
-        if (sizing) {
-          return `For lille: forventede ${origin} ${sizing.verb} ${adj} ${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `For lille: forventede ${origin} havde ${adj} ${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Ugyldig streng: skal starte med "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Ugyldig streng: skal ende med "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Ugyldig streng: skal indeholde "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Ugyldig streng: skal matche mønsteret ${_issue.pattern}`;
-        return `Ugyldig ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Ugyldigt tal: skal være deleligt med ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `${issue3.keys.length > 1 ? "Ukendte nøgler" : "Ukendt nøgle"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Ugyldig nøgle i ${issue3.origin}`;
-      case "invalid_union":
-        return "Ugyldigt input: matcher ingen af de tilladte typer";
-      case "invalid_element":
-        return `Ugyldig værdi i ${issue3.origin}`;
-      default:
-        return `Ugyldigt input`;
-    }
-  };
-};
-function da_default() {
-  return {
-    localeError: error9()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/de.js
-var error10 = () => {
-  const Sizable = {
-    string: { unit: "Zeichen", verb: "zu haben" },
-    file: { unit: "Bytes", verb: "zu haben" },
-    array: { unit: "Elemente", verb: "zu haben" },
-    set: { unit: "Elemente", verb: "zu haben" },
-    map: { unit: "Elemente", verb: "zu haben" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "Eingabe",
-    email: "E-Mail-Adresse",
-    url: "URL",
-    emoji: "Emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO-Datum und -Uhrzeit",
-    date: "ISO-Datum",
-    time: "ISO-Uhrzeit",
-    duration: "ISO-Dauer",
-    ipv4: "IPv4-Adresse",
-    ipv6: "IPv6-Adresse",
-    mac: "MAC-Adresse",
-    cidrv4: "IPv4-Bereich",
-    cidrv6: "IPv6-Bereich",
-    base64: "Base64-codierter String",
-    base64url: "Base64-URL-codierter String",
-    json_string: "JSON-String",
-    e164: "E.164-Nummer",
-    credit_card: "Kreditkartennummer",
-    currency_code: "Währungscode",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "Eingabe"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "Zahl",
-    array: "Array"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Ungültige Eingabe: erwartet instanceof ${issue3.expected}, erhalten ${received}`;
-        }
-        return `Ungültige Eingabe: erwartet ${expected}, erhalten ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Ungültige Eingabe: erwartet ${stringifyPrimitive(issue3.values[0])}`;
-        return `Ungültige Option: erwartet eine von ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Zu groß: erwartet, dass ${issue3.origin ?? "Wert"} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "Elemente"} hat`;
-        return `Zu groß: erwartet, dass ${issue3.origin ?? "Wert"} ${adj}${issue3.maximum.toString()} ist`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Zu klein: erwartet, dass ${issue3.origin} ${adj}${issue3.minimum.toString()} ${sizing.unit} hat`;
-        }
-        return `Zu klein: erwartet, dass ${issue3.origin} ${adj}${issue3.minimum.toString()} ist`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Ungültiger String: muss mit "${_issue.prefix}" beginnen`;
-        if (_issue.format === "ends_with")
-          return `Ungültiger String: muss mit "${_issue.suffix}" enden`;
-        if (_issue.format === "includes")
-          return `Ungültiger String: muss "${_issue.includes}" enthalten`;
-        if (_issue.format === "regex")
-          return `Ungültiger String: muss dem Muster ${_issue.pattern} entsprechen`;
-        return `Ungültig: ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Ungültige Zahl: muss ein Vielfaches von ${issue3.divisor} sein`;
-      case "unrecognized_keys":
-        return `${issue3.keys.length > 1 ? "Unbekannte Schlüssel" : "Unbekannter Schlüssel"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Ungültiger Schlüssel in ${issue3.origin}`;
-      case "invalid_union":
-        return "Ungültige Eingabe";
-      case "invalid_element":
-        return `Ungültiger Wert in ${issue3.origin}`;
-      default:
-        return `Ungültige Eingabe`;
-    }
-  };
-};
-function de_default() {
-  return {
-    localeError: error10()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/el.js
-var error11 = () => {
-  const Sizable = {
-    string: { unit: "χαρακτήρες", verb: "να έχει" },
-    file: { unit: "bytes", verb: "να έχει" },
-    array: { unit: "στοιχεία", verb: "να έχει" },
-    set: { unit: "στοιχεία", verb: "να έχει" },
-    map: { unit: "καταχωρήσεις", verb: "να έχει" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "είσοδος",
-    email: "διεύθυνση email",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO ημερομηνία και ώρα",
-    date: "ISO ημερομηνία",
-    time: "ISO ώρα",
-    duration: "ISO διάρκεια",
-    ipv4: "διεύθυνση IPv4",
-    ipv6: "διεύθυνση IPv6",
-    mac: "διεύθυνση MAC",
-    cidrv4: "εύρος IPv4",
-    cidrv6: "εύρος IPv6",
-    base64: "συμβολοσειρά κωδικοποιημένη σε base64",
-    base64url: "συμβολοσειρά κωδικοποιημένη σε base64url",
-    json_string: "συμβολοσειρά JSON",
-    e164: "αριθμός E.164",
-    credit_card: "αριθμός πιστωτικής κάρτας",
-    currency_code: "κωδικός νομίσματος",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "είσοδος"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (typeof issue3.expected === "string" && /^[A-Z]/.test(issue3.expected)) {
-          return `Μη έγκυρη είσοδος: αναμενόταν instanceof ${issue3.expected}, λήφθηκε ${received}`;
-        }
-        return `Μη έγκυρη είσοδος: αναμενόταν ${expected}, λήφθηκε ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Μη έγκυρη είσοδος: αναμενόταν ${stringifyPrimitive(issue3.values[0])}`;
-        return `Μη έγκυρη επιλογή: αναμενόταν ένα από ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Πολύ μεγάλο: αναμενόταν ${issue3.origin ?? "τιμή"} να έχει ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "στοιχεία"}`;
-        return `Πολύ μεγάλο: αναμενόταν ${issue3.origin ?? "τιμή"} να είναι ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Πολύ μικρό: αναμενόταν ${issue3.origin} να έχει ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Πολύ μικρό: αναμενόταν ${issue3.origin} να είναι ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Μη έγκυρη συμβολοσειρά: πρέπει να ξεκινά με "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Μη έγκυρη συμβολοσειρά: πρέπει να τελειώνει με "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Μη έγκυρη συμβολοσειρά: πρέπει να περιέχει "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Μη έγκυρη συμβολοσειρά: πρέπει να ταιριάζει με το μοτίβο ${_issue.pattern}`;
-        return `Μη έγκυρο: ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Μη έγκυρος αριθμός: πρέπει να είναι πολλαπλάσιο του ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Άγνωστ${issue3.keys.length > 1 ? "α" : "ο"} κλειδ${issue3.keys.length > 1 ? "ιά" : "ί"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Μη έγκυρο κλειδί στο ${issue3.origin}`;
-      case "invalid_union":
-        return "Μη έγκυρη είσοδος";
-      case "invalid_element":
-        return `Μη έγκυρη τιμή στο ${issue3.origin}`;
-      default:
-        return `Μη έγκυρη είσοδος`;
-    }
-  };
-};
-function el_default() {
-  return {
-    localeError: error11()
-  };
-}
-
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/en.js
-var error12 = () => {
+var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
     file: { unit: "bytes", verb: "to have" },
@@ -19993,9 +16757,9 @@ var error12 = () => {
     nan: "NaN"
     // All other type names omitted - they fall back to raw values via ?? operator
   };
-  function getTypeName(type, input2) {
-    if (type === "number" && typeof input2 === "number" && !Number.isFinite(input2)) {
-      return String(input2);
+  function getTypeName(type, input) {
+    if (type === "number" && typeof input === "number" && !Number.isFinite(input)) {
+      return String(input);
     }
     return TypeDictionary[type] ?? type;
   }
@@ -20063,6054 +16827,22 @@ var error12 = () => {
 };
 function en_default() {
   return {
-    localeError: error12()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/eo.js
-var error13 = () => {
-  const Sizable = {
-    string: { unit: "karaktrojn", verb: "havi" },
-    file: { unit: "bajtojn", verb: "havi" },
-    array: { unit: "elementojn", verb: "havi" },
-    set: { unit: "elementojn", verb: "havi" },
-    map: { unit: "elementojn", verb: "havi" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "enigo",
-    email: "retadreso",
-    url: "URL",
-    emoji: "emoĝio",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO-datotempo",
-    date: "ISO-dato",
-    time: "ISO-tempo",
-    duration: "ISO-daŭro",
-    ipv4: "IPv4-adreso",
-    ipv6: "IPv6-adreso",
-    mac: "MAC-adreso",
-    cidrv4: "IPv4-rango",
-    cidrv6: "IPv6-rango",
-    base64: "64-ume kodita karaktraro",
-    base64url: "URL-64-ume kodita karaktraro",
-    json_string: "JSON-karaktraro",
-    e164: "E.164-nombro",
-    credit_card: "kreditkarta numero",
-    currency_code: "valuta kodo",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "enigo"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "nombro",
-    array: "tabelo",
-    null: "senvalora"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Nevalida enigo: atendiĝis instanceof ${issue3.expected}, riceviĝis ${received}`;
-        }
-        return `Nevalida enigo: atendiĝis ${expected}, riceviĝis ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Nevalida enigo: atendiĝis ${stringifyPrimitive(issue3.values[0])}`;
-        return `Nevalida opcio: atendiĝis unu el ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Tro granda: atendiĝis ke ${issue3.origin ?? "valoro"} havu ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elementojn"}`;
-        return `Tro granda: atendiĝis ke ${issue3.origin ?? "valoro"} havu ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Tro malgranda: atendiĝis ke ${issue3.origin} havu ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Tro malgranda: atendiĝis ke ${issue3.origin} estu ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Nevalida karaktraro: devas komenciĝi per "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Nevalida karaktraro: devas finiĝi per "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Nevalida karaktraro: devas inkluzivi "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Nevalida karaktraro: devas kongrui kun la modelo ${_issue.pattern}`;
-        return `Nevalida ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Nevalida nombro: devas esti oblo de ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Nekonata${issue3.keys.length > 1 ? "j" : ""} ŝlosilo${issue3.keys.length > 1 ? "j" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Nevalida ŝlosilo en ${issue3.origin}`;
-      case "invalid_union":
-        return "Nevalida enigo";
-      case "invalid_element":
-        return `Nevalida valoro en ${issue3.origin}`;
-      default:
-        return `Nevalida enigo`;
-    }
-  };
-};
-function eo_default() {
-  return {
-    localeError: error13()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/es.js
-var error14 = () => {
-  const Sizable = {
-    string: { unit: "caracteres", verb: "tener" },
-    file: { unit: "bytes", verb: "tener" },
-    array: { unit: "elementos", verb: "tener" },
-    set: { unit: "elementos", verb: "tener" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "entrada",
-    email: "dirección de correo electrónico",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "fecha y hora ISO",
-    date: "fecha ISO",
-    time: "hora ISO",
-    duration: "duración ISO",
-    ipv4: "dirección IPv4",
-    ipv6: "dirección IPv6",
-    mac: "dirección MAC",
-    cidrv4: "rango IPv4",
-    cidrv6: "rango IPv6",
-    base64: "cadena codificada en base64",
-    base64url: "URL codificada en base64",
-    json_string: "cadena JSON",
-    e164: "número E.164",
-    credit_card: "número de tarjeta de crédito",
-    currency_code: "código de moneda",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "entrada"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    string: "texto",
-    number: "número",
-    boolean: "booleano",
-    array: "arreglo",
-    object: "objeto",
-    set: "conjunto",
-    file: "archivo",
-    date: "fecha",
-    bigint: "número grande",
-    symbol: "símbolo",
-    undefined: "indefinido",
-    null: "nulo",
-    function: "función",
-    map: "mapa",
-    record: "registro",
-    tuple: "tupla",
-    enum: "enumeración",
-    union: "unión",
-    literal: "literal",
-    promise: "promesa",
-    void: "vacío",
-    never: "nunca",
-    unknown: "desconocido",
-    any: "cualquiera"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Entrada inválida: se esperaba instanceof ${issue3.expected}, recibido ${received}`;
-        }
-        return `Entrada inválida: se esperaba ${expected}, recibido ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Entrada inválida: se esperaba ${stringifyPrimitive(issue3.values[0])}`;
-        return `Opción inválida: se esperaba una de ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        const origin = TypeDictionary[issue3.origin] ?? issue3.origin;
-        if (sizing)
-          return `Demasiado grande: se esperaba que ${origin ?? "valor"} tuviera ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elementos"}`;
-        return `Demasiado grande: se esperaba que ${origin ?? "valor"} fuera ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        const origin = TypeDictionary[issue3.origin] ?? issue3.origin;
-        if (sizing) {
-          return `Demasiado pequeño: se esperaba que ${origin} tuviera ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Demasiado pequeño: se esperaba que ${origin} fuera ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Cadena inválida: debe comenzar con "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Cadena inválida: debe terminar en "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Cadena inválida: debe incluir "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Cadena inválida: debe coincidir con el patrón ${_issue.pattern}`;
-        return `Inválido ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Número inválido: debe ser múltiplo de ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Llave${issue3.keys.length > 1 ? "s" : ""} desconocida${issue3.keys.length > 1 ? "s" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Llave inválida en ${TypeDictionary[issue3.origin] ?? issue3.origin}`;
-      case "invalid_union":
-        return "Entrada inválida";
-      case "invalid_element":
-        return `Valor inválido en ${TypeDictionary[issue3.origin] ?? issue3.origin}`;
-      default:
-        return `Entrada inválida`;
-    }
-  };
-};
-function es_default() {
-  return {
-    localeError: error14()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/fa.js
-var error15 = () => {
-  const Sizable = {
-    string: { unit: "کاراکتر", verb: "داشته باشد" },
-    file: { unit: "بایت", verb: "داشته باشد" },
-    array: { unit: "آیتم", verb: "داشته باشد" },
-    set: { unit: "آیتم", verb: "داشته باشد" },
-    map: { unit: "آیتم", verb: "داشته باشد" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ورودی",
-    email: "آدرس ایمیل",
-    url: "URL",
-    emoji: "ایموجی",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "تاریخ و زمان ایزو",
-    date: "تاریخ ایزو",
-    time: "زمان ایزو",
-    duration: "مدت زمان ایزو",
-    ipv4: "IPv4 آدرس",
-    ipv6: "IPv6 آدرس",
-    mac: "MAC آدرس",
-    cidrv4: "IPv4 دامنه",
-    cidrv6: "IPv6 دامنه",
-    base64: "base64-encoded رشته",
-    base64url: "base64url-encoded رشته",
-    json_string: "JSON رشته",
-    e164: "E.164 عدد",
-    credit_card: "شماره کارت اعتباری",
-    currency_code: "کد ارز",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "ورودی"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "عدد",
-    array: "آرایه"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `ورودی نامعتبر: می‌بایست instanceof ${issue3.expected} می‌بود، ${received} دریافت شد`;
-        }
-        return `ورودی نامعتبر: می‌بایست ${expected} می‌بود، ${received} دریافت شد`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1) {
-          return `ورودی نامعتبر: می‌بایست ${stringifyPrimitive(issue3.values[0])} می‌بود`;
-        }
-        return `گزینه نامعتبر: می‌بایست یکی از ${joinValues(issue3.values, "|")} می‌بود`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `خیلی بزرگ: ${issue3.origin ?? "مقدار"} باید ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "عنصر"} باشد`;
-        }
-        return `خیلی بزرگ: ${issue3.origin ?? "مقدار"} باید ${adj}${issue3.maximum.toString()} باشد`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `خیلی کوچک: ${issue3.origin} باید ${adj}${issue3.minimum.toString()} ${sizing.unit} باشد`;
-        }
-        return `خیلی کوچک: ${issue3.origin} باید ${adj}${issue3.minimum.toString()} باشد`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `رشته نامعتبر: باید با "${_issue.prefix}" شروع شود`;
-        }
-        if (_issue.format === "ends_with") {
-          return `رشته نامعتبر: باید با "${_issue.suffix}" تمام شود`;
-        }
-        if (_issue.format === "includes") {
-          return `رشته نامعتبر: باید شامل "${_issue.includes}" باشد`;
-        }
-        if (_issue.format === "regex") {
-          return `رشته نامعتبر: باید با الگوی ${_issue.pattern} مطابقت داشته باشد`;
-        }
-        return `${FormatDictionary[_issue.format] ?? issue3.format} نامعتبر`;
-      }
-      case "not_multiple_of":
-        return `عدد نامعتبر: باید مضرب ${issue3.divisor} باشد`;
-      case "unrecognized_keys":
-        return `کلید${issue3.keys.length > 1 ? "های" : ""} ناشناس: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `کلید ناشناس در ${issue3.origin}`;
-      case "invalid_union":
-        return `ورودی نامعتبر`;
-      case "invalid_element":
-        return `مقدار نامعتبر در ${issue3.origin}`;
-      default:
-        return `ورودی نامعتبر`;
-    }
-  };
-};
-function fa_default() {
-  return {
-    localeError: error15()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/fi.js
-var error16 = () => {
-  const Sizable = {
-    string: { unit: "merkkiä", subject: "merkkijonon" },
-    file: { unit: "tavua", subject: "tiedoston" },
-    array: { unit: "alkiota", subject: "listan" },
-    set: { unit: "alkiota", subject: "joukon" },
-    map: { unit: "alkiota", subject: "kuvauksen" },
-    number: { unit: "", subject: "luvun" },
-    bigint: { unit: "", subject: "suuren kokonaisluvun" },
-    int: { unit: "", subject: "kokonaisluvun" },
-    date: { unit: "", subject: "päivämäärän" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "säännöllinen lauseke",
-    email: "sähköpostiosoite",
-    url: "URL-osoite",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO-aikaleima",
-    date: "ISO-päivämäärä",
-    time: "ISO-aika",
-    duration: "ISO-kesto",
-    ipv4: "IPv4-osoite",
-    ipv6: "IPv6-osoite",
-    mac: "MAC-osoite",
-    cidrv4: "IPv4-alue",
-    cidrv6: "IPv6-alue",
-    base64: "base64-koodattu merkkijono",
-    base64url: "base64url-koodattu merkkijono",
-    json_string: "JSON-merkkijono",
-    e164: "E.164-luku",
-    credit_card: "luottokortin numero",
-    currency_code: "valuuttakoodi",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "templaattimerkkijono"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Virheellinen tyyppi: odotettiin instanceof ${issue3.expected}, oli ${received}`;
-        }
-        return `Virheellinen tyyppi: odotettiin ${expected}, oli ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Virheellinen syöte: täytyy olla ${stringifyPrimitive(issue3.values[0])}`;
-        return `Virheellinen valinta: täytyy olla yksi seuraavista: ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Liian suuri: ${sizing.subject} täytyy olla ${adj}${issue3.maximum.toString()} ${sizing.unit}`.trim();
-        }
-        return `Liian suuri: arvon täytyy olla ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Liian pieni: ${sizing.subject} täytyy olla ${adj}${issue3.minimum.toString()} ${sizing.unit}`.trim();
-        }
-        return `Liian pieni: arvon täytyy olla ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Virheellinen syöte: täytyy alkaa "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Virheellinen syöte: täytyy loppua "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Virheellinen syöte: täytyy sisältää "${_issue.includes}"`;
-        if (_issue.format === "regex") {
-          return `Virheellinen syöte: täytyy vastata säännöllistä lauseketta ${_issue.pattern}`;
-        }
-        return `Virheellinen ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Virheellinen luku: täytyy olla luvun ${issue3.divisor} monikerta`;
-      case "unrecognized_keys":
-        return `${issue3.keys.length > 1 ? "Tuntemattomat avaimet" : "Tuntematon avain"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return "Virheellinen avain tietueessa";
-      case "invalid_union":
-        return "Virheellinen unioni";
-      case "invalid_element":
-        return "Virheellinen arvo joukossa";
-      default:
-        return `Virheellinen syöte`;
-    }
-  };
-};
-function fi_default() {
-  return {
-    localeError: error16()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/fr.js
-var error17 = () => {
-  const Sizable = {
-    string: { unit: "caractères", verb: "avoir" },
-    file: { unit: "octets", verb: "avoir" },
-    array: { unit: "éléments", verb: "avoir" },
-    set: { unit: "éléments", verb: "avoir" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "expression régulière",
-    email: "adresse e-mail",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "date et heure ISO",
-    date: "date ISO",
-    time: "heure ISO",
-    duration: "durée ISO",
-    ipv4: "adresse IPv4",
-    ipv6: "adresse IPv6",
-    mac: "adresse MAC",
-    cidrv4: "plage IPv4",
-    cidrv6: "plage IPv6",
-    base64: "chaîne de caractères encodée en base64",
-    base64url: "chaîne de caractères encodée en base64url",
-    json_string: "chaîne de caractères JSON",
-    e164: "numéro au format E.164",
-    credit_card: "numéro de carte de crédit",
-    currency_code: "code de devise",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "entrée"
-  };
-  const TypeDictionary = {
-    string: "chaîne de caractères",
-    number: "nombre",
-    int: "entier",
-    boolean: "booléen",
-    bigint: "grand entier",
-    symbol: "symbole",
-    undefined: "indéfini",
-    null: "null",
-    never: "jamais",
-    void: "vide",
-    date: "date",
-    array: "tableau",
-    object: "objet",
-    tuple: "tuple",
-    record: "record",
-    map: "map",
-    set: "ensemble",
-    file: "fichier",
-    nonoptional: "non optionnel",
-    nan: "NaN",
-    function: "fonction"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Entrée invalide : instance de ${issue3.expected} attendu, ${received} reçu`;
-        }
-        return `Entrée invalide : ${expected} attendu, ${received} reçu`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Entrée invalide : ${stringifyPrimitive(issue3.values[0])} attendu`;
-        return `Option invalide : une valeur parmi ${joinValues(issue3.values, "|")} attendue`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Trop grand : ${TypeDictionary[issue3.origin] ?? "valeur"} doit ${sizing.verb} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "élément(s)"}`;
-        return `Trop grand : ${TypeDictionary[issue3.origin] ?? "valeur"} doit être ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Trop petit : ${TypeDictionary[issue3.origin] ?? "valeur"} doit ${sizing.verb} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        return `Trop petit : ${TypeDictionary[issue3.origin] ?? "valeur"} doit être ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Chaîne de caractères invalide : doit commencer par "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Chaîne de caractères invalide : doit se terminer par "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Chaîne de caractères invalide : doit inclure "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Chaîne de caractères invalide : doit correspondre au motif ${_issue.pattern}`;
-        return `${FormatDictionary[_issue.format] ?? issue3.format} invalide`;
-      }
-      case "not_multiple_of":
-        return `Nombre invalide : doit être un multiple de ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Clé${issue3.keys.length > 1 ? "s" : ""} non reconnue${issue3.keys.length > 1 ? "s" : ""} : ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Clé invalide dans ${issue3.origin}`;
-      case "invalid_union":
-        return "Entrée invalide";
-      case "invalid_element":
-        return `Valeur invalide dans ${issue3.origin}`;
-      default:
-        return `Entrée invalide`;
-    }
-  };
-};
-function fr_default() {
-  return {
-    localeError: error17()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/fr-CA.js
-var error18 = () => {
-  const Sizable = {
-    string: { unit: "caractères", verb: "avoir" },
-    file: { unit: "octets", verb: "avoir" },
-    array: { unit: "éléments", verb: "avoir" },
-    set: { unit: "éléments", verb: "avoir" },
-    map: { unit: "éléments", verb: "avoir" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "entrée",
-    email: "adresse courriel",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "date-heure ISO",
-    date: "date ISO",
-    time: "heure ISO",
-    duration: "durée ISO",
-    ipv4: "adresse IPv4",
-    ipv6: "adresse IPv6",
-    mac: "adresse MAC",
-    cidrv4: "plage IPv4",
-    cidrv6: "plage IPv6",
-    base64: "chaîne encodée en base64",
-    base64url: "chaîne encodée en base64url",
-    json_string: "chaîne JSON",
-    e164: "numéro E.164",
-    credit_card: "numéro de carte de crédit",
-    currency_code: "code de devise",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "entrée"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Entrée invalide : attendu instanceof ${issue3.expected}, reçu ${received}`;
-        }
-        return `Entrée invalide : attendu ${expected}, reçu ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Entrée invalide : attendu ${stringifyPrimitive(issue3.values[0])}`;
-        return `Option invalide : attendu l'une des valeurs suivantes ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "≤" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Trop grand : attendu que ${issue3.origin ?? "la valeur"} ait ${adj}${issue3.maximum.toString()} ${sizing.unit}`;
-        return `Trop grand : attendu que ${issue3.origin ?? "la valeur"} soit ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? "≥" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Trop petit : attendu que ${issue3.origin} ait ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Trop petit : attendu que ${issue3.origin} soit ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Chaîne invalide : doit commencer par "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Chaîne invalide : doit se terminer par "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Chaîne invalide : doit inclure "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Chaîne invalide : doit correspondre au motif ${_issue.pattern}`;
-        return `${FormatDictionary[_issue.format] ?? issue3.format} invalide`;
-      }
-      case "not_multiple_of":
-        return `Nombre invalide : doit être un multiple de ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Clé${issue3.keys.length > 1 ? "s" : ""} non reconnue${issue3.keys.length > 1 ? "s" : ""} : ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Clé invalide dans ${issue3.origin}`;
-      case "invalid_union":
-        return "Entrée invalide";
-      case "invalid_element":
-        return `Valeur invalide dans ${issue3.origin}`;
-      default:
-        return `Entrée invalide`;
-    }
-  };
-};
-function fr_CA_default() {
-  return {
-    localeError: error18()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/gu.js
-var error19 = () => {
-  const Sizable = {
-    string: { unit: "અક્ષર", verb: "હોવા જોઈએ" },
-    file: { unit: "બાયટ", verb: "હોવા જોઈએ" },
-    array: { unit: "આઇટમ", verb: "હોવા જોઈએ" },
-    set: { unit: "આઇટમ", verb: "હોવા જોઈએ" },
-    map: { unit: "એન્ટ્રી", verb: "હોવા જોઈએ" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ઇનપુટ",
-    email: "ઈમેઇલ એડ્રેસ",
-    url: "URL",
-    emoji: "ઇમોજી",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO તારીખ અને સમય",
-    date: "ISO તારીખ",
-    time: "ISO સમય",
-    duration: "ISO અવધિ",
-    ipv4: "IPv4 એડ્રેસ",
-    ipv6: "IPv6 એડ્રેસ",
-    mac: "MAC એડ્રેસ",
-    cidrv4: "IPv4 શ્રેણી",
-    cidrv6: "IPv6 શ્રેણી",
-    base64: "base64-એન્કોડેડ સ્ટ્રિંગ",
-    base64url: "base64url-એન્કોડેડ સ્ટ્રિંગ",
-    json_string: "JSON સ્ટ્રિંગ",
-    e164: "E.164 નંબર",
-    credit_card: "ક્રેડિટ કાર્ડ નંબર",
-    currency_code: "ચલણ કોડ",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "ઇનપુટ"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        return `અમાન્ય ઇનપુટ: અપેક્ષિત ${expected}, પ્રાપ્ત ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `અમાન્ય ઇનપુટ: અપેક્ષિત ${stringifyPrimitive(issue3.values[0])}`;
-        return `અમાન્ય વિકલ્પ: ${joinValues(issue3.values, " | ")} માધ્યમથી એક અપેક્ષિત`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `ખૂબ મોટું: ${issue3.origin ?? "મૂલ્ય"} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "એલિમેન્ટ"} હોવા જોઈએ`;
-        return `ખૂબ મોટું: ${issue3.origin ?? "મૂલ્ય"} ${adj}${issue3.maximum.toString()} હોવું જોઈએ`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `ખૂબ નાનું: ${issue3.origin} ${adj}${issue3.minimum.toString()} ${sizing.unit} હોવા જોઈએ`;
-        }
-        return `ખૂબ નાનું: ${issue3.origin} ${adj}${issue3.minimum.toString()} હોવું જોઈએ`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `અમાન્ય સ્ટ્રિંગ: "${_issue.prefix}" થી શરૂ થવું જોઈએ`;
-        }
-        if (_issue.format === "ends_with")
-          return `અમાન્ય સ્ટ્રિંગ: "${_issue.suffix}" પર સમાપ્ત થવું જોઈએ`;
-        if (_issue.format === "includes")
-          return `અમાન્ય સ્ટ્રિંગ: "${_issue.includes}" શામેલ હોવું જોઈએ`;
-        if (_issue.format === "regex")
-          return `અમાન્ય સ્ટ્રિંગ: પેટર્ન ${_issue.pattern} સાથે મેળ ખાવું જોઈએ`;
-        return `અમાન્ય ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `અમાન્ય નંબર: ${issue3.divisor} નો ગુણાંક હોવો જોઈએ`;
-      case "unrecognized_keys":
-        return `ઓળખી શકાતા નહીં તે કી${issue3.keys.length > 1 ? "ઓ" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `${issue3.origin} માં અમાન્ય કી`;
-      case "invalid_union":
-        if (issue3.options && Array.isArray(issue3.options) && issue3.options.length > 0) {
-          const opts = issue3.options.map((o) => `'${o}'`).join(" | ");
-          return `અમાન્ય ડિસ્ક્રિમિનેટર મૂલ્ય. અપેક્ષિત ${opts}`;
-        }
-        return "અમાન્ય ઇનપુટ";
-      case "invalid_element":
-        return `${issue3.origin} માં અમાન્ય મૂલ્ય`;
-      default:
-        return "અમાન્ય ઇનપુટ";
-    }
-  };
-};
-function gu_default() {
-  return {
-    localeError: error19()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/he.js
-var error20 = () => {
-  const TypeNames = {
-    string: { label: "מחרוזת", gender: "f" },
-    number: { label: "מספר", gender: "m" },
-    boolean: { label: "ערך בוליאני", gender: "m" },
-    bigint: { label: "BigInt", gender: "m" },
-    date: { label: "תאריך", gender: "m" },
-    array: { label: "מערך", gender: "m" },
-    object: { label: "אובייקט", gender: "m" },
-    null: { label: "ערך ריק (null)", gender: "m" },
-    undefined: { label: "ערך לא מוגדר (undefined)", gender: "m" },
-    symbol: { label: "סימבול (Symbol)", gender: "m" },
-    function: { label: "פונקציה", gender: "f" },
-    map: { label: "מפה (Map)", gender: "f" },
-    set: { label: "קבוצה (Set)", gender: "f" },
-    file: { label: "קובץ", gender: "m" },
-    promise: { label: "Promise", gender: "m" },
-    NaN: { label: "NaN", gender: "m" },
-    unknown: { label: "ערך לא ידוע", gender: "m" },
-    value: { label: "ערך", gender: "m" }
-  };
-  const Sizable = {
-    string: { unit: "תווים", shortLabel: "קצר", longLabel: "ארוך" },
-    file: { unit: "בייטים", shortLabel: "קטן", longLabel: "גדול" },
-    array: { unit: "פריטים", shortLabel: "קטן", longLabel: "גדול" },
-    set: { unit: "פריטים", shortLabel: "קטן", longLabel: "גדול" },
-    number: { unit: "", shortLabel: "קטן", longLabel: "גדול" }
-    // no unit
-  };
-  const typeEntry = (t) => t ? TypeNames[t] : void 0;
-  const typeLabel = (t) => {
-    const e = typeEntry(t);
-    if (e)
-      return e.label;
-    return t ?? TypeNames.unknown.label;
-  };
-  const withDefinite = (t) => `ה${typeLabel(t)}`;
-  const verbFor = (t) => {
-    const e = typeEntry(t);
-    const gender = e?.gender ?? "m";
-    return gender === "f" ? "צריכה להיות" : "צריך להיות";
-  };
-  const getSizing = (origin) => {
-    if (!origin)
-      return null;
-    return Sizable[origin] ?? null;
-  };
-  const FormatDictionary = {
-    regex: { label: "קלט", gender: "m" },
-    email: { label: "כתובת אימייל", gender: "f" },
-    url: { label: "כתובת רשת", gender: "f" },
-    emoji: { label: "אימוג'י", gender: "m" },
-    uuid: { label: "UUID", gender: "m" },
-    uuidv4: { label: "UUIDv4", gender: "m" },
-    uuidv6: { label: "UUIDv6", gender: "m" },
-    nanoid: { label: "nanoid", gender: "m" },
-    guid: { label: "GUID", gender: "m" },
-    cuid: { label: "cuid", gender: "m" },
-    cuid2: { label: "cuid2", gender: "m" },
-    ulid: { label: "ULID", gender: "m" },
-    xid: { label: "XID", gender: "m" },
-    ksuid: { label: "KSUID", gender: "m" },
-    datetime: { label: "תאריך וזמן ISO", gender: "m" },
-    date: { label: "תאריך ISO", gender: "m" },
-    time: { label: "זמן ISO", gender: "m" },
-    duration: { label: "משך זמן ISO", gender: "m" },
-    ipv4: { label: "כתובת IPv4", gender: "f" },
-    ipv6: { label: "כתובת IPv6", gender: "f" },
-    mac: { label: "כתובת MAC", gender: "f" },
-    cidrv4: { label: "טווח IPv4", gender: "m" },
-    cidrv6: { label: "טווח IPv6", gender: "m" },
-    base64: { label: "מחרוזת בבסיס 64", gender: "f" },
-    base64url: { label: "מחרוזת בבסיס 64 לכתובות רשת", gender: "f" },
-    json_string: { label: "מחרוזת JSON", gender: "f" },
-    e164: { label: "מספר E.164", gender: "m" },
-    credit_card: { label: "מספר כרטיס אשראי", gender: "m" },
-    currency_code: { label: "קוד מטבע", gender: "m" },
-    iban: { label: "IBAN", gender: "m" },
-    jwt: { label: "JWT", gender: "m" },
-    template_literal: { label: "קלט", gender: "m" },
-    ends_with: { label: "קלט", gender: "m" },
-    includes: { label: "קלט", gender: "m" },
-    lowercase: { label: "קלט", gender: "m" },
-    starts_with: { label: "קלט", gender: "m" },
-    uppercase: { label: "קלט", gender: "m" }
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expectedKey = issue3.expected;
-        const expected = TypeDictionary[expectedKey ?? ""] ?? typeLabel(expectedKey);
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? TypeNames[receivedType]?.label ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `קלט לא תקין: צריך להיות instanceof ${issue3.expected}, התקבל ${received}`;
-        }
-        return `קלט לא תקין: צריך להיות ${expected}, התקבל ${received}`;
-      }
-      case "invalid_value": {
-        if (issue3.values.length === 1) {
-          return `ערך לא תקין: הערך חייב להיות ${stringifyPrimitive(issue3.values[0])}`;
-        }
-        const stringified = issue3.values.map((v) => stringifyPrimitive(v));
-        if (issue3.values.length === 2) {
-          return `ערך לא תקין: האפשרויות המתאימות הן ${stringified[0]} או ${stringified[1]}`;
-        }
-        const lastValue = stringified[stringified.length - 1];
-        const restValues = stringified.slice(0, -1).join(", ");
-        return `ערך לא תקין: האפשרויות המתאימות הן ${restValues} או ${lastValue}`;
-      }
-      case "too_big": {
-        const sizing = getSizing(issue3.origin);
-        const subject = withDefinite(issue3.origin ?? "value");
-        if (issue3.origin === "string") {
-          return `${sizing?.longLabel ?? "ארוך"} מדי: ${subject} צריכה להכיל ${issue3.maximum.toString()} ${sizing?.unit ?? ""} ${issue3.inclusive ? "או פחות" : "לכל היותר"}`.trim();
-        }
-        if (issue3.origin === "number") {
-          const comparison = issue3.inclusive ? `קטן או שווה ל-${issue3.maximum}` : `קטן מ-${issue3.maximum}`;
-          return `גדול מדי: ${subject} צריך להיות ${comparison}`;
-        }
-        if (issue3.origin === "array" || issue3.origin === "set") {
-          const verb = issue3.origin === "set" ? "צריכה" : "צריך";
-          const comparison = issue3.inclusive ? `${issue3.maximum} ${sizing?.unit ?? ""} או פחות` : `פחות מ-${issue3.maximum} ${sizing?.unit ?? ""}`;
-          return `גדול מדי: ${subject} ${verb} להכיל ${comparison}`.trim();
-        }
-        const adj = issue3.inclusive ? "<=" : "<";
-        const be = verbFor(issue3.origin ?? "value");
-        if (sizing?.unit) {
-          return `${sizing.longLabel} מדי: ${subject} ${be} ${adj}${issue3.maximum.toString()} ${sizing.unit}`;
-        }
-        return `${sizing?.longLabel ?? "גדול"} מדי: ${subject} ${be} ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const sizing = getSizing(issue3.origin);
-        const subject = withDefinite(issue3.origin ?? "value");
-        if (issue3.origin === "string") {
-          return `${sizing?.shortLabel ?? "קצר"} מדי: ${subject} צריכה להכיל ${issue3.minimum.toString()} ${sizing?.unit ?? ""} ${issue3.inclusive ? "או יותר" : "לפחות"}`.trim();
-        }
-        if (issue3.origin === "number") {
-          const comparison = issue3.inclusive ? `גדול או שווה ל-${issue3.minimum}` : `גדול מ-${issue3.minimum}`;
-          return `קטן מדי: ${subject} צריך להיות ${comparison}`;
-        }
-        if (issue3.origin === "array" || issue3.origin === "set") {
-          const verb = issue3.origin === "set" ? "צריכה" : "צריך";
-          if (issue3.minimum === 1 && issue3.inclusive) {
-            const singularPhrase = issue3.origin === "set" ? "לפחות פריט אחד" : "לפחות פריט אחד";
-            return `קטן מדי: ${subject} ${verb} להכיל ${singularPhrase}`;
-          }
-          const comparison = issue3.inclusive ? `${issue3.minimum} ${sizing?.unit ?? ""} או יותר` : `יותר מ-${issue3.minimum} ${sizing?.unit ?? ""}`;
-          return `קטן מדי: ${subject} ${verb} להכיל ${comparison}`.trim();
-        }
-        const adj = issue3.inclusive ? ">=" : ">";
-        const be = verbFor(issue3.origin ?? "value");
-        if (sizing?.unit) {
-          return `${sizing.shortLabel} מדי: ${subject} ${be} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `${sizing?.shortLabel ?? "קטן"} מדי: ${subject} ${be} ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `המחרוזת חייבת להתחיל ב "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `המחרוזת חייבת להסתיים ב "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `המחרוזת חייבת לכלול "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `המחרוזת חייבת להתאים לתבנית ${_issue.pattern}`;
-        const nounEntry = FormatDictionary[_issue.format];
-        const noun = nounEntry?.label ?? _issue.format;
-        const gender = nounEntry?.gender ?? "m";
-        const adjective = gender === "f" ? "תקינה" : "תקין";
-        return `${noun} לא ${adjective}`;
-      }
-      case "not_multiple_of":
-        return `מספר לא תקין: חייב להיות מכפלה של ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `מפתח${issue3.keys.length > 1 ? "ות" : ""} לא מזוה${issue3.keys.length > 1 ? "ים" : "ה"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key": {
-        return `שדה לא תקין באובייקט`;
-      }
-      case "invalid_union":
-        return "קלט לא תקין";
-      case "invalid_element": {
-        const place = withDefinite(issue3.origin ?? "array");
-        return `ערך לא תקין ב${place}`;
-      }
-      default:
-        return `קלט לא תקין`;
-    }
-  };
-};
-function he_default() {
-  return {
-    localeError: error20()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/hi.js
-var error21 = () => {
-  const Sizable = {
-    string: { unit: "अक्षर", verb: "रखने के लिए" },
-    file: { unit: "बाइट्स", verb: "रखने के लिए" },
-    array: { unit: "तत्व", verb: "रखने के लिए" },
-    set: { unit: "तत्व", verb: "रखने के लिए" },
-    map: { unit: "प्रविष्टियाँ", verb: "रखने के लिए" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "इनपुट",
-    email: "ईमेल पता",
-    url: "URL",
-    emoji: "इमोजी",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO तिथि और समय",
-    date: "ISO तिथि",
-    time: "ISO समय",
-    duration: "ISO अवधि",
-    ipv4: "IPv4 पता",
-    ipv6: "IPv6 पता",
-    mac: "MAC पता",
-    cidrv4: "IPv4 श्रेणी",
-    cidrv6: "IPv6 श्रेणी",
-    base64: "Base64-एन्कोडेड स्ट्रिंग",
-    base64url: "Base64URL-एन्कोडेड स्ट्रिंग",
-    json_string: "JSON स्ट्रिंग",
-    e164: "E.164 संख्या",
-    credit_card: "क्रेडिट कार्ड संख्या",
-    currency_code: "मुद्रा कोड",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "इनपुट"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        return `अमान्य इनपुट: अपेक्षित ${expected}, प्राप्त ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `अमान्य इनपुट: अपेक्षित ${stringifyPrimitive(issue3.values[0])}`;
-        return `अमान्य विकल्प: अपेक्षित मानों में से एक ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `बहुत बड़ा: अपेक्षित था कि ${issue3.origin ?? "मान"} में ${adj}${issue3.maximum} ${sizing.unit} हों`;
-        return `बहुत बड़ा: अपेक्षित था कि ${issue3.origin ?? "मान"} ${adj}${issue3.maximum} हो`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `बहुत छोटा: अपेक्षित था कि ${issue3.origin} में ${adj}${issue3.minimum} ${sizing.unit} हों`;
-        return `बहुत छोटा: अपेक्षित था कि ${issue3.origin} ${adj}${issue3.minimum} हो`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `अमान्य स्ट्रिंग: "${_issue.prefix}" से शुरू होना चाहिए`;
-        if (_issue.format === "ends_with")
-          return `अमान्य स्ट्रिंग: "${_issue.suffix}" पर समाप्त होना चाहिए`;
-        if (_issue.format === "includes")
-          return `अमान्य स्ट्रिंग: इसमें "${_issue.includes}" शामिल होना चाहिए`;
-        if (_issue.format === "regex")
-          return `अमान्य स्ट्रिंग: पैटर्न ${_issue.pattern} से मेल खाना चाहिए`;
-        return `अमान्य ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `अमान्य संख्या: यह ${issue3.divisor} का गुणज होना चाहिए`;
-      case "unrecognized_keys":
-        return `अपरिचित कुंजी${issue3.keys.length > 1 ? "याँ" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `अमान्य कुंजी: ${issue3.origin} में`;
-      case "invalid_union":
-        if (issue3.options && Array.isArray(issue3.options) && issue3.options.length > 0) {
-          const opts = issue3.options.map((o) => `'${o}'`).join(" | ");
-          return `अमान्य डिस्क्रिमिनेटर मान: अपेक्षित ${opts}`;
-        }
-        return "अमान्य इनपुट";
-      case "invalid_element":
-        return `अमान्य मान: ${issue3.origin} में`;
-      default:
-        return `अमान्य इनपुट`;
-    }
-  };
-};
-function hi_default() {
-  return {
-    localeError: error21()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/hr.js
-var error22 = () => {
-  const Sizable = {
-    string: { unit: "znakova", verb: "imati" },
-    file: { unit: "bajtova", verb: "imati" },
-    array: { unit: "stavki", verb: "imati" },
-    set: { unit: "stavki", verb: "imati" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "unos",
-    email: "email adresa",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO datum i vrijeme",
-    date: "ISO datum",
-    time: "ISO vrijeme",
-    duration: "ISO trajanje",
-    ipv4: "IPv4 adresa",
-    ipv6: "IPv6 adresa",
-    mac: "MAC adresa",
-    cidrv4: "IPv4 raspon",
-    cidrv6: "IPv6 raspon",
-    base64: "base64 kodirani tekst",
-    base64url: "base64url kodirani tekst",
-    json_string: "JSON tekst",
-    e164: "E.164 broj",
-    credit_card: "broj kreditne kartice",
-    currency_code: "kod valute",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "unos"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    string: "tekst",
-    number: "broj",
-    boolean: "boolean",
-    array: "niz",
-    object: "objekt",
-    set: "skup",
-    file: "datoteka",
-    date: "datum",
-    bigint: "bigint",
-    symbol: "simbol",
-    undefined: "undefined",
-    null: "null",
-    function: "funkcija",
-    map: "mapa"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Neispravan unos: očekuje se instanceof ${issue3.expected}, a primljeno je ${received}`;
-        }
-        return `Neispravan unos: očekuje se ${expected}, a primljeno je ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Neispravna vrijednost: očekivano ${stringifyPrimitive(issue3.values[0])}`;
-        return `Neispravna opcija: očekivano jedno od ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        const origin = TypeDictionary[issue3.origin] ?? issue3.origin;
-        if (sizing)
-          return `Preveliko: očekivano da ${origin ?? "vrijednost"} ima ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elemenata"}`;
-        return `Preveliko: očekivano da ${origin ?? "vrijednost"} bude ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        const origin = TypeDictionary[issue3.origin] ?? issue3.origin;
-        if (sizing) {
-          return `Premalo: očekivano da ${origin} ima ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Premalo: očekivano da ${origin} bude ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Neispravan tekst: mora započinjati s "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Neispravan tekst: mora završavati s "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Neispravan tekst: mora sadržavati "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Neispravan tekst: mora odgovarati uzorku ${_issue.pattern}`;
-        return `Neispravna ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Neispravan broj: mora biti višekratnik od ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Neprepoznat${issue3.keys.length > 1 ? "i ključevi" : " ključ"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Neispravan ključ u ${TypeDictionary[issue3.origin] ?? issue3.origin}`;
-      case "invalid_union":
-        return "Neispravan unos";
-      case "invalid_element":
-        return `Neispravna vrijednost u ${TypeDictionary[issue3.origin] ?? issue3.origin}`;
-      default:
-        return `Neispravan unos`;
-    }
-  };
-};
-function hr_default() {
-  return {
-    localeError: error22()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/hu.js
-var error23 = () => {
-  const Sizable = {
-    string: { unit: "karakter", verb: "legyen" },
-    file: { unit: "byte", verb: "legyen" },
-    array: { unit: "elem", verb: "legyen" },
-    set: { unit: "elem", verb: "legyen" },
-    map: { unit: "elem", verb: "legyen" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "bemenet",
-    email: "email cím",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO időbélyeg",
-    date: "ISO dátum",
-    time: "ISO idő",
-    duration: "ISO időintervallum",
-    ipv4: "IPv4 cím",
-    ipv6: "IPv6 cím",
-    mac: "MAC cím",
-    cidrv4: "IPv4 tartomány",
-    cidrv6: "IPv6 tartomány",
-    base64: "base64-kódolt string",
-    base64url: "base64url-kódolt string",
-    json_string: "JSON string",
-    e164: "E.164 szám",
-    credit_card: "hitelkártyaszám",
-    currency_code: "pénznemkód",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "bemenet"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "szám",
-    array: "tömb"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Érvénytelen bemenet: a várt érték instanceof ${issue3.expected}, a kapott érték ${received}`;
-        }
-        return `Érvénytelen bemenet: a várt érték ${expected}, a kapott érték ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Érvénytelen bemenet: a várt érték ${stringifyPrimitive(issue3.values[0])}`;
-        return `Érvénytelen opció: valamelyik érték várt ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Túl nagy: ${issue3.origin ?? "érték"} mérete túl nagy ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elem"}`;
-        return `Túl nagy: a bemeneti érték ${issue3.origin ?? "érték"} túl nagy: ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Túl kicsi: a bemeneti érték ${issue3.origin} mérete túl kicsi ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Túl kicsi: a bemeneti érték ${issue3.origin} túl kicsi ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Érvénytelen string: "${_issue.prefix}" értékkel kell kezdődnie`;
-        if (_issue.format === "ends_with")
-          return `Érvénytelen string: "${_issue.suffix}" értékkel kell végződnie`;
-        if (_issue.format === "includes")
-          return `Érvénytelen string: "${_issue.includes}" értéket kell tartalmaznia`;
-        if (_issue.format === "regex")
-          return `Érvénytelen string: ${_issue.pattern} mintának kell megfelelnie`;
-        return `Érvénytelen ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Érvénytelen szám: ${issue3.divisor} többszörösének kell lennie`;
-      case "unrecognized_keys":
-        return `Ismeretlen kulcs${issue3.keys.length > 1 ? "s" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Érvénytelen kulcs ${issue3.origin}`;
-      case "invalid_union":
-        return "Érvénytelen bemenet";
-      case "invalid_element":
-        return `Érvénytelen érték: ${issue3.origin}`;
-      default:
-        return `Érvénytelen bemenet`;
-    }
-  };
-};
-function hu_default() {
-  return {
-    localeError: error23()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/hy.js
-function getArmenianPlural(count, one, many) {
-  return Math.abs(count) === 1 ? one : many;
-}
-function withDefiniteArticle(word) {
-  if (!word)
-    return "";
-  const vowels = ["ա", "ե", "ը", "ի", "ո", "ու", "օ"];
-  const lastChar = word[word.length - 1];
-  return word + (vowels.includes(lastChar) ? "ն" : "ը");
-}
-var error24 = () => {
-  const Sizable = {
-    string: {
-      unit: {
-        one: "նշան",
-        many: "նշաններ"
-      },
-      verb: "ունենալ"
-    },
-    file: {
-      unit: {
-        one: "բայթ",
-        many: "բայթեր"
-      },
-      verb: "ունենալ"
-    },
-    array: {
-      unit: {
-        one: "տարր",
-        many: "տարրեր"
-      },
-      verb: "ունենալ"
-    },
-    set: {
-      unit: {
-        one: "տարր",
-        many: "տարրեր"
-      },
-      verb: "ունենալ"
-    },
-    map: {
-      unit: {
-        one: "տարր",
-        many: "տարրեր"
-      },
-      verb: "ունենալ"
-    }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "մուտք",
-    email: "էլ. հասցե",
-    url: "URL",
-    emoji: "էմոջի",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO ամսաթիվ և ժամ",
-    date: "ISO ամսաթիվ",
-    time: "ISO ժամ",
-    duration: "ISO տևողություն",
-    ipv4: "IPv4 հասցե",
-    ipv6: "IPv6 հասցե",
-    mac: "MAC հասցե",
-    cidrv4: "IPv4 միջակայք",
-    cidrv6: "IPv6 միջակայք",
-    base64: "base64 ձևաչափով տող",
-    base64url: "base64url ձևաչափով տող",
-    json_string: "JSON տող",
-    e164: "E.164 համար",
-    credit_card: "կրեդիտ քարտի համար",
-    currency_code: "արժույթի կոդ",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "մուտք"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "թիվ",
-    array: "զանգված"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Սխալ մուտքագրում․ սպասվում էր instanceof ${issue3.expected}, ստացվել է ${received}`;
-        }
-        return `Սխալ մուտքագրում․ սպասվում էր ${expected}, ստացվել է ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Սխալ մուտքագրում․ սպասվում էր ${stringifyPrimitive(issue3.values[1])}`;
-        return `Սխալ տարբերակ․ սպասվում էր հետևյալներից մեկը՝ ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          const maxValue = Number(issue3.maximum);
-          const unit = getArmenianPlural(maxValue, sizing.unit.one, sizing.unit.many);
-          return `Չափազանց մեծ արժեք․ սպասվում է, որ ${withDefiniteArticle(issue3.origin ?? "արժեք")} կունենա ${adj}${issue3.maximum.toString()} ${unit}`;
-        }
-        return `Չափազանց մեծ արժեք․ սպասվում է, որ ${withDefiniteArticle(issue3.origin ?? "արժեք")} լինի ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          const minValue = Number(issue3.minimum);
-          const unit = getArmenianPlural(minValue, sizing.unit.one, sizing.unit.many);
-          return `Չափազանց փոքր արժեք․ սպասվում է, որ ${withDefiniteArticle(issue3.origin)} կունենա ${adj}${issue3.minimum.toString()} ${unit}`;
-        }
-        return `Չափազանց փոքր արժեք․ սպասվում է, որ ${withDefiniteArticle(issue3.origin)} լինի ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Սխալ տող․ պետք է սկսվի "${_issue.prefix}"-ով`;
-        if (_issue.format === "ends_with")
-          return `Սխալ տող․ պետք է ավարտվի "${_issue.suffix}"-ով`;
-        if (_issue.format === "includes")
-          return `Սխալ տող․ պետք է պարունակի "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Սխալ տող․ պետք է համապատասխանի ${_issue.pattern} ձևաչափին`;
-        return `Սխալ ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Սխալ թիվ․ պետք է բազմապատիկ լինի ${issue3.divisor}-ի`;
-      case "unrecognized_keys":
-        return `Չճանաչված բանալի${issue3.keys.length > 1 ? "ներ" : ""}. ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Սխալ բանալի ${withDefiniteArticle(issue3.origin)}-ում`;
-      case "invalid_union":
-        return "Սխալ մուտքագրում";
-      case "invalid_element":
-        return `Սխալ արժեք ${withDefiniteArticle(issue3.origin)}-ում`;
-      default:
-        return `Սխալ մուտքագրում`;
-    }
-  };
-};
-function hy_default() {
-  return {
-    localeError: error24()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/id.js
-var error25 = () => {
-  const Sizable = {
-    string: { unit: "karakter", verb: "memiliki" },
-    file: { unit: "byte", verb: "memiliki" },
-    array: { unit: "item", verb: "memiliki" },
-    set: { unit: "item", verb: "memiliki" },
-    map: { unit: "item", verb: "memiliki" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "input",
-    email: "alamat email",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "tanggal dan waktu format ISO",
-    date: "tanggal format ISO",
-    time: "jam format ISO",
-    duration: "durasi format ISO",
-    ipv4: "alamat IPv4",
-    ipv6: "alamat IPv6",
-    mac: "alamat MAC",
-    cidrv4: "rentang alamat IPv4",
-    cidrv6: "rentang alamat IPv6",
-    base64: "string dengan enkode base64",
-    base64url: "string dengan enkode base64url",
-    json_string: "string JSON",
-    e164: "angka E.164",
-    credit_card: "nomor kartu kredit",
-    currency_code: "kode mata uang",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "input"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Input tidak valid: diharapkan instanceof ${issue3.expected}, diterima ${received}`;
-        }
-        return `Input tidak valid: diharapkan ${expected}, diterima ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Input tidak valid: diharapkan ${stringifyPrimitive(issue3.values[0])}`;
-        return `Pilihan tidak valid: diharapkan salah satu dari ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Terlalu besar: diharapkan ${issue3.origin ?? "value"} memiliki ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elemen"}`;
-        return `Terlalu besar: diharapkan ${issue3.origin ?? "value"} menjadi ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Terlalu kecil: diharapkan ${issue3.origin} memiliki ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Terlalu kecil: diharapkan ${issue3.origin} menjadi ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `String tidak valid: harus dimulai dengan "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `String tidak valid: harus berakhir dengan "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `String tidak valid: harus menyertakan "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `String tidak valid: harus sesuai pola ${_issue.pattern}`;
-        return `${FormatDictionary[_issue.format] ?? issue3.format} tidak valid`;
-      }
-      case "not_multiple_of":
-        return `Angka tidak valid: harus kelipatan dari ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Kunci tidak dikenali ${issue3.keys.length > 1 ? "s" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Kunci tidak valid di ${issue3.origin}`;
-      case "invalid_union":
-        return "Input tidak valid";
-      case "invalid_element":
-        return `Nilai tidak valid di ${issue3.origin}`;
-      default:
-        return `Input tidak valid`;
-    }
-  };
-};
-function id_default() {
-  return {
-    localeError: error25()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/is.js
-var error26 = () => {
-  const Sizable = {
-    string: { unit: "stafi", verb: "að hafa" },
-    file: { unit: "bæti", verb: "að hafa" },
-    array: { unit: "hluti", verb: "að hafa" },
-    set: { unit: "hluti", verb: "að hafa" },
-    map: { unit: "hluti", verb: "að hafa" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "gildi",
-    email: "netfang",
-    url: "vefslóð",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO dagsetning og tími",
-    date: "ISO dagsetning",
-    time: "ISO tími",
-    duration: "ISO tímalengd",
-    ipv4: "IPv4 address",
-    ipv6: "IPv6 address",
-    mac: "MAC address",
-    cidrv4: "IPv4 range",
-    cidrv6: "IPv6 range",
-    base64: "base64-encoded strengur",
-    base64url: "base64url-encoded strengur",
-    json_string: "JSON strengur",
-    e164: "E.164 tölugildi",
-    credit_card: "kreditkortanúmer",
-    currency_code: "gjaldmiðilskóði",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "gildi"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "númer",
-    array: "fylki"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Rangt gildi: Þú slóst inn ${received} þar sem á að vera instanceof ${issue3.expected}`;
-        }
-        return `Rangt gildi: Þú slóst inn ${received} þar sem á að vera ${expected}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Rangt gildi: gert ráð fyrir ${stringifyPrimitive(issue3.values[0])}`;
-        return `Ógilt val: má vera eitt af eftirfarandi ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Of stórt: gert er ráð fyrir að ${issue3.origin ?? "gildi"} hafi ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "hluti"}`;
-        return `Of stórt: gert er ráð fyrir að ${issue3.origin ?? "gildi"} sé ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Of lítið: gert er ráð fyrir að ${issue3.origin} hafi ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Of lítið: gert er ráð fyrir að ${issue3.origin} sé ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Ógildur strengur: verður að byrja á "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Ógildur strengur: verður að enda á "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Ógildur strengur: verður að innihalda "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Ógildur strengur: verður að fylgja mynstri ${_issue.pattern}`;
-        return `Rangt ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Röng tala: verður að vera margfeldi af ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Óþekkt ${issue3.keys.length > 1 ? "ir lyklar" : "ur lykill"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Rangur lykill í ${issue3.origin}`;
-      case "invalid_union":
-        return "Rangt gildi";
-      case "invalid_element":
-        return `Rangt gildi í ${issue3.origin}`;
-      default:
-        return `Rangt gildi`;
-    }
-  };
-};
-function is_default() {
-  return {
-    localeError: error26()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/it.js
-var error27 = () => {
-  const Sizable = {
-    string: { unit: "caratteri", verb: "avere" },
-    file: { unit: "byte", verb: "avere" },
-    array: { unit: "elementi", verb: "avere" },
-    set: { unit: "elementi", verb: "avere" },
-    map: { unit: "elementi", verb: "avere" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "input",
-    email: "indirizzo email",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "data e ora ISO",
-    date: "data ISO",
-    time: "ora ISO",
-    duration: "durata ISO",
-    ipv4: "indirizzo IPv4",
-    ipv6: "indirizzo IPv6",
-    mac: "indirizzo MAC",
-    cidrv4: "intervallo IPv4",
-    cidrv6: "intervallo IPv6",
-    base64: "stringa codificata in base64",
-    base64url: "URL codificata in base64",
-    json_string: "stringa JSON",
-    e164: "numero E.164",
-    credit_card: "numero di carta di credito",
-    currency_code: "codice valuta",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "input"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "numero",
-    array: "vettore"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Input non valido: atteso instanceof ${issue3.expected}, ricevuto ${received}`;
-        }
-        return `Input non valido: atteso ${expected}, ricevuto ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Input non valido: atteso ${stringifyPrimitive(issue3.values[0])}`;
-        return `Opzione non valida: atteso uno tra ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Troppo grande: ${issue3.origin ?? "valore"} deve avere ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elementi"}`;
-        return `Troppo grande: ${issue3.origin ?? "valore"} deve essere ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Troppo piccolo: ${issue3.origin} deve avere ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Troppo piccolo: ${issue3.origin} deve essere ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Stringa non valida: deve iniziare con "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Stringa non valida: deve terminare con "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Stringa non valida: deve includere "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Stringa non valida: deve corrispondere al pattern ${_issue.pattern}`;
-        return `Input non valido: ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Numero non valido: deve essere un multiplo di ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Chiav${issue3.keys.length > 1 ? "i" : "e"} non riconosciut${issue3.keys.length > 1 ? "e" : "a"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Chiave non valida in ${issue3.origin}`;
-      case "invalid_union":
-        return "Input non valido";
-      case "invalid_element":
-        return `Valore non valido in ${issue3.origin}`;
-      default:
-        return `Input non valido`;
-    }
-  };
-};
-function it_default() {
-  return {
-    localeError: error27()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ja.js
-var error28 = () => {
-  const Sizable = {
-    string: { unit: "文字", verb: "である" },
-    file: { unit: "バイト", verb: "である" },
-    array: { unit: "要素", verb: "である" },
-    set: { unit: "要素", verb: "である" },
-    map: { unit: "要素", verb: "である" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "入力値",
-    email: "メールアドレス",
-    url: "URL",
-    emoji: "絵文字",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO日時",
-    date: "ISO日付",
-    time: "ISO時刻",
-    duration: "ISO期間",
-    ipv4: "IPv4アドレス",
-    ipv6: "IPv6アドレス",
-    mac: "MACアドレス",
-    cidrv4: "IPv4範囲",
-    cidrv6: "IPv6範囲",
-    base64: "base64エンコード文字列",
-    base64url: "base64urlエンコード文字列",
-    json_string: "JSON文字列",
-    e164: "E.164番号",
-    credit_card: "クレジットカード番号",
-    currency_code: "通貨コード",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "入力値"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "数値",
-    array: "配列"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `無効な入力: instanceof ${issue3.expected}が期待されましたが、${received}が入力されました`;
-        }
-        return `無効な入力: ${expected}が期待されましたが、${received}が入力されました`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `無効な入力: ${stringifyPrimitive(issue3.values[0])}が期待されました`;
-        return `無効な選択: ${joinValues(issue3.values, "、")}のいずれかである必要があります`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "以下である" : "より小さい";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `大きすぎる値: ${issue3.origin ?? "値"}は${issue3.maximum.toString()}${sizing.unit ?? "要素"}${adj}必要があります`;
-        return `大きすぎる値: ${issue3.origin ?? "値"}は${issue3.maximum.toString()}${adj}必要があります`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? "以上である" : "より大きい";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `小さすぎる値: ${issue3.origin}は${issue3.minimum.toString()}${sizing.unit}${adj}必要があります`;
-        return `小さすぎる値: ${issue3.origin}は${issue3.minimum.toString()}${adj}必要があります`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `無効な文字列: "${_issue.prefix}"で始まる必要があります`;
-        if (_issue.format === "ends_with")
-          return `無効な文字列: "${_issue.suffix}"で終わる必要があります`;
-        if (_issue.format === "includes")
-          return `無効な文字列: "${_issue.includes}"を含む必要があります`;
-        if (_issue.format === "regex")
-          return `無効な文字列: パターン${_issue.pattern}に一致する必要があります`;
-        return `無効な${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `無効な数値: ${issue3.divisor}の倍数である必要があります`;
-      case "unrecognized_keys":
-        return `認識されていないキー${issue3.keys.length > 1 ? "群" : ""}: ${joinValues(issue3.keys, "、")}`;
-      case "invalid_key":
-        return `${issue3.origin}内の無効なキー`;
-      case "invalid_union":
-        return "無効な入力";
-      case "invalid_element":
-        return `${issue3.origin}内の無効な値`;
-      default:
-        return `無効な入力`;
-    }
-  };
-};
-function ja_default() {
-  return {
-    localeError: error28()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ka.js
-var error29 = () => {
-  const Sizable = {
-    string: { unit: "სიმბოლო", verb: "უნდა შეიცავდეს" },
-    file: { unit: "ბაიტი", verb: "უნდა შეიცავდეს" },
-    array: { unit: "ელემენტი", verb: "უნდა შეიცავდეს" },
-    set: { unit: "ელემენტი", verb: "უნდა შეიცავდეს" },
-    map: { unit: "ელემენტი", verb: "უნდა შეიცავდეს" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "შეყვანა",
-    email: "ელ-ფოსტის მისამართი",
-    url: "URL",
-    emoji: "ემოჯი",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "თარიღი-დრო",
-    date: "თარიღი",
-    time: "დრო",
-    duration: "ხანგრძლივობა",
-    ipv4: "IPv4 მისამართი",
-    ipv6: "IPv6 მისამართი",
-    mac: "MAC მისამართი",
-    cidrv4: "IPv4 დიაპაზონი",
-    cidrv6: "IPv6 დიაპაზონი",
-    base64: "base64-კოდირებული ველი",
-    base64url: "base64url-კოდირებული ველი",
-    json_string: "JSON ველი",
-    e164: "E.164 ნომერი",
-    credit_card: "საკრედიტო ბარათის ნომერი",
-    currency_code: "ვალუტის კოდი",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "შეყვანა"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "რიცხვი",
-    string: "ველი",
-    boolean: "ბულეანი",
-    function: "ფუნქცია",
-    array: "მასივი"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `არასწორი შეყვანა: მოსალოდნელი instanceof ${issue3.expected}, მიღებული ${received}`;
-        }
-        return `არასწორი შეყვანა: მოსალოდნელი ${expected}, მიღებული ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `არასწორი შეყვანა: მოსალოდნელი ${stringifyPrimitive(issue3.values[0])}`;
-        return `არასწორი ვარიანტი: მოსალოდნელია ერთ-ერთი ${joinValues(issue3.values, "|")}-დან`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `ზედმეტად დიდი: მოსალოდნელი ${issue3.origin ?? "მნიშვნელობა"} ${sizing.verb} ${adj}${issue3.maximum.toString()} ${sizing.unit}`;
-        return `ზედმეტად დიდი: მოსალოდნელი ${issue3.origin ?? "მნიშვნელობა"} იყოს ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `ზედმეტად პატარა: მოსალოდნელი ${issue3.origin} ${sizing.verb} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `ზედმეტად პატარა: მოსალოდნელი ${issue3.origin} იყოს ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `არასწორი ველი: უნდა იწყებოდეს "${_issue.prefix}"-ით`;
-        }
-        if (_issue.format === "ends_with")
-          return `არასწორი ველი: უნდა მთავრდებოდეს "${_issue.suffix}"-ით`;
-        if (_issue.format === "includes")
-          return `არასწორი ველი: უნდა შეიცავდეს "${_issue.includes}"-ს`;
-        if (_issue.format === "regex")
-          return `არასწორი ველი: უნდა შეესაბამებოდეს შაბლონს ${_issue.pattern}`;
-        return `არასწორი ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `არასწორი რიცხვი: უნდა იყოს ${issue3.divisor}-ის ჯერადი`;
-      case "unrecognized_keys":
-        return `უცნობი გასაღებ${issue3.keys.length > 1 ? "ები" : "ი"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `არასწორი გასაღები ${issue3.origin}-ში`;
-      case "invalid_union":
-        return "არასწორი შეყვანა";
-      case "invalid_element":
-        return `არასწორი მნიშვნელობა ${issue3.origin}-ში`;
-      default:
-        return `არასწორი შეყვანა`;
-    }
-  };
-};
-function ka_default() {
-  return {
-    localeError: error29()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/km.js
-var error30 = () => {
-  const Sizable = {
-    string: { unit: "តួអក្សរ", verb: "គួរមាន" },
-    file: { unit: "បៃ", verb: "គួរមាន" },
-    array: { unit: "ធាតុ", verb: "គួរមាន" },
-    set: { unit: "ធាតុ", verb: "គួរមាន" },
-    map: { unit: "ធាតុ", verb: "គួរមាន" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ទិន្នន័យបញ្ចូល",
-    email: "អាសយដ្ឋានអ៊ីមែល",
-    url: "URL",
-    emoji: "សញ្ញាអារម្មណ៍",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "កាលបរិច្ឆេទ និងម៉ោង ISO",
-    date: "កាលបរិច្ឆេទ ISO",
-    time: "ម៉ោង ISO",
-    duration: "រយៈពេល ISO",
-    ipv4: "អាសយដ្ឋាន IPv4",
-    ipv6: "អាសយដ្ឋាន IPv6",
-    mac: "អាសយដ្ឋាន MAC",
-    cidrv4: "ដែនអាសយដ្ឋាន IPv4",
-    cidrv6: "ដែនអាសយដ្ឋាន IPv6",
-    base64: "ខ្សែអក្សរអ៊ិកូដ base64",
-    base64url: "ខ្សែអក្សរអ៊ិកូដ base64url",
-    json_string: "ខ្សែអក្សរ JSON",
-    e164: "លេខ E.164",
-    credit_card: "លេខប័ណ្ណឥណទាន",
-    currency_code: "កូដរូបិយប័ណ្ណ",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "ទិន្នន័យបញ្ចូល"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "លេខ",
-    array: "អារេ (Array)",
-    null: "គ្មានតម្លៃ (null)"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `ទិន្នន័យបញ្ចូលមិនត្រឹមត្រូវ៖ ត្រូវការ instanceof ${issue3.expected} ប៉ុន្តែទទួលបាន ${received}`;
-        }
-        return `ទិន្នន័យបញ្ចូលមិនត្រឹមត្រូវ៖ ត្រូវការ ${expected} ប៉ុន្តែទទួលបាន ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `ទិន្នន័យបញ្ចូលមិនត្រឹមត្រូវ៖ ត្រូវការ ${stringifyPrimitive(issue3.values[0])}`;
-        return `ជម្រើសមិនត្រឹមត្រូវ៖ ត្រូវជាមួយក្នុងចំណោម ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `ធំពេក៖ ត្រូវការ ${issue3.origin ?? "តម្លៃ"} ${adj} ${issue3.maximum.toString()} ${sizing.unit ?? "ធាតុ"}`;
-        return `ធំពេក៖ ត្រូវការ ${issue3.origin ?? "តម្លៃ"} ${adj} ${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `តូចពេក៖ ត្រូវការ ${issue3.origin} ${adj} ${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `តូចពេក៖ ត្រូវការ ${issue3.origin} ${adj} ${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `ខ្សែអក្សរមិនត្រឹមត្រូវ៖ ត្រូវចាប់ផ្តើមដោយ "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `ខ្សែអក្សរមិនត្រឹមត្រូវ៖ ត្រូវបញ្ចប់ដោយ "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `ខ្សែអក្សរមិនត្រឹមត្រូវ៖ ត្រូវមាន "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `ខ្សែអក្សរមិនត្រឹមត្រូវ៖ ត្រូវតែផ្គូផ្គងនឹងទម្រង់ដែលបានកំណត់ ${_issue.pattern}`;
-        return `មិនត្រឹមត្រូវ៖ ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `លេខមិនត្រឹមត្រូវ៖ ត្រូវតែជាពហុគុណនៃ ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `រកឃើញសោមិនស្គាល់៖ ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `សោមិនត្រឹមត្រូវនៅក្នុង ${issue3.origin}`;
-      case "invalid_union":
-        return `ទិន្នន័យមិនត្រឹមត្រូវ`;
-      case "invalid_element":
-        return `ទិន្នន័យមិនត្រឹមត្រូវនៅក្នុង ${issue3.origin}`;
-      default:
-        return `ទិន្នន័យមិនត្រឹមត្រូវ`;
-    }
-  };
-};
-function km_default() {
-  return {
-    localeError: error30()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/kh.js
-function kh_default() {
-  return km_default();
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/kn.js
-var error31 = () => {
-  const Sizable = {
-    string: { unit: "ಅಕ್ಷರಗಳು", verb: "ಹೊಂದಲು" },
-    file: { unit: "ಬೈಟ್‌ಗಳು", verb: "ಹೊಂದಲು" },
-    array: { unit: "ವಸ್ತುಗಳು", verb: "ಹೊಂದಲು" },
-    set: { unit: "ವಸ್ತುಗಳು", verb: "ಹೊಂದಲು" },
-    map: { unit: "entries", verb: "ಹೊಂದಲು" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ಇನ್ಪುಟ್",
-    email: "email ವಿಳಾಸ",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO ದಿನಾಂಕದ ಸಮಯ",
-    date: "ISO ದಿನಾಂಕ",
-    time: "ISO ಸಮಯ",
-    duration: "ISO ಅವಧಿ",
-    ipv4: "IPv4 ವಿಳಾಸ",
-    ipv6: "IPv6 ವಿಳಾಸ",
-    mac: "MAC ವಿಳಾಸ",
-    cidrv4: "IPv4 ವ್ಯಾಪ್ತಿಯ",
-    cidrv6: "IPv6 ವ್ಯಾಪ್ತಿಯ",
-    base64: "base64-encodedಸ್ಟ್ರಿಂಗ್",
-    base64url: "base64url-encodedಸ್ಟ್ರಿಂಗ್",
-    json_string: "JSONಸ್ಟ್ರಿಂಗ್",
-    e164: "E.164 ಸಂಖ್ಯೆ",
-    credit_card: "ಕ್ರೆಡಿಟ್ ಕಾರ್ಡ್ ಸಂಖ್ಯೆ",
-    currency_code: "ಕರೆನ್ಸಿ ಕೋಡ್",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "ಇನ್ಪುಟ್"
-  };
-  const TypeDictionary = {
-    // Compatibility: "nan" -> "NaN" for display
-    nan: "NaN"
-    // All other type names omitted - they fall back to raw values via ?? operator
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        return `ಅಮಾನ್ಯ ಇನ್‌ಪುಟ್: ನಿರೀಕ್ಷಿಸಲಾಗಿದೆ ${expected}, ಸ್ವೀಕರಿಸಿದನು ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `ಅಮಾನ್ಯ ಇನ್‌ಪುಟ್: ನಿರೀಕ್ಷಿಸಲಾಗಿದೆ ${stringifyPrimitive(issue3.values[0])}`;
-        return `ಅಮಾನ್ಯ ಆಯ್ಕೆ: ಇವುಗಳಲ್ಲಿ ಒಂದನ್ನು ನಿರೀಕ್ಷಿಸಲಾಗಿದೆ ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `ತುಂಬಾ ದೊಡ್ಡದು: ನಿರೀಕ್ಷಿಸಲಾಗಿದೆ ${issue3.origin ?? "value"} ಹೊಂದಲು ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "ಅಂಶಗಳು"}`;
-        return `ತುಂಬಾ ದೊಡ್ಡದು: ನಿರೀಕ್ಷಿಸಲಾಗಿದೆ ${issue3.origin ?? "value"} ಎಂದು ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `ತುಂಬಾ ಚಿಕ್ಕದು: ನಿರೀಕ್ಷಿಸಲಾಗಿದೆ ${issue3.origin} ಹೊಂದಲು ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `ತುಂಬಾ ಚಿಕ್ಕದು: ನಿರೀಕ್ಷಿಸಲಾಗಿದೆ ${issue3.origin} ಎಂದು ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `ಅಮಾನ್ಯವಾದ ಸ್ಟ್ರಿಂಗ್: ಇದರೊಂದಿಗೆ ಪ್ರಾರಂಭಿಸಬೇಕು "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `ಅಮಾನ್ಯವಾದ ಸ್ಟ್ರಿಂಗ್: ಇದರೊಂದಿಗೆ ಕೊನೆಗೊಳ್ಳಬೇಕು "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `ಅಮಾನ್ಯ ಸ್ಟ್ರಿಂಗ್: ಒಳಗೊಂಡಿರಬೇಕು "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `ಅಮಾನ್ಯವಾದ ಸ್ಟ್ರಿಂಗ್: ಮಾದರಿಗೆ ಹೊಂದಿಕೆಯಾಗಬೇಕು ${_issue.pattern}`;
-        return `ಅಮಾನ್ಯ ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `ಅಮಾನ್ಯ ಸಂಖ್ಯೆ: ಬಹುಸಂಖ್ಯೆಯಾಗಿರಬೇಕು ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `ಗುರುತಿಸಲಾಗದ ಕೀ ${issue3.keys.length > 1 ? "s" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `ಅಮಾನ್ಯವಾದ ಕೀ ಇನ್ ${issue3.origin}`;
-      case "invalid_union":
-        if (issue3.options && Array.isArray(issue3.options) && issue3.options.length > 0) {
-          const opts = issue3.options.map((o) => `'${o}'`).join(" | ");
-          return `ಅಮಾನ್ಯ ತಾರತಮ್ಯ ಮೌಲ್ಯ. ನಿರೀಕ್ಷಿಸಲಾಗಿದೆ ${opts}`;
-        }
-        return "ಅಮಾನ್ಯ ಇನ್‌ಪುಟ್";
-      case "invalid_element":
-        return `ರಲ್ಲಿ ಅಮಾನ್ಯ ಮೌಲ್ಯ ${issue3.origin}`;
-      default:
-        return `ಅಮಾನ್ಯ ಇನ್‌ಪುಟ್`;
-    }
-  };
-};
-function kn_default() {
-  return {
-    localeError: error31()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ko.js
-var error32 = () => {
-  const Sizable = {
-    string: { unit: "문자", verb: "to have" },
-    file: { unit: "바이트", verb: "to have" },
-    array: { unit: "개", verb: "to have" },
-    set: { unit: "개", verb: "to have" },
-    map: { unit: "개", verb: "to have" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "입력",
-    email: "이메일 주소",
-    url: "URL",
-    emoji: "이모지",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO 날짜시간",
-    date: "ISO 날짜",
-    time: "ISO 시간",
-    duration: "ISO 기간",
-    ipv4: "IPv4 주소",
-    ipv6: "IPv6 주소",
-    mac: "MAC 주소",
-    cidrv4: "IPv4 범위",
-    cidrv6: "IPv6 범위",
-    base64: "base64 인코딩 문자열",
-    base64url: "base64url 인코딩 문자열",
-    json_string: "JSON 문자열",
-    e164: "E.164 번호",
-    credit_card: "신용카드 번호",
-    currency_code: "통화 코드",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "입력"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `잘못된 입력: 예상 타입은 instanceof ${issue3.expected}, 받은 타입은 ${received}입니다`;
-        }
-        return `잘못된 입력: 예상 타입은 ${expected}, 받은 타입은 ${received}입니다`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `잘못된 입력: 값은 ${stringifyPrimitive(issue3.values[0])} 이어야 합니다`;
-        return `잘못된 옵션: ${joinValues(issue3.values, "또는 ")} 중 하나여야 합니다`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "이하" : "미만";
-        const suffix = adj === "미만" ? "이어야 합니다" : "여야 합니다";
-        const sizing = getSizing(issue3.origin);
-        const unit = sizing?.unit ?? "요소";
-        if (sizing)
-          return `${issue3.origin ?? "값"}이 너무 큽니다: ${issue3.maximum.toString()}${unit} ${adj}${suffix}`;
-        return `${issue3.origin ?? "값"}이 너무 큽니다: ${issue3.maximum.toString()} ${adj}${suffix}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? "이상" : "초과";
-        const suffix = adj === "이상" ? "이어야 합니다" : "여야 합니다";
-        const sizing = getSizing(issue3.origin);
-        const unit = sizing?.unit ?? "요소";
-        if (sizing) {
-          return `${issue3.origin ?? "값"}이 너무 작습니다: ${issue3.minimum.toString()}${unit} ${adj}${suffix}`;
-        }
-        return `${issue3.origin ?? "값"}이 너무 작습니다: ${issue3.minimum.toString()} ${adj}${suffix}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `잘못된 문자열: "${_issue.prefix}"(으)로 시작해야 합니다`;
-        }
-        if (_issue.format === "ends_with")
-          return `잘못된 문자열: "${_issue.suffix}"(으)로 끝나야 합니다`;
-        if (_issue.format === "includes")
-          return `잘못된 문자열: "${_issue.includes}"을(를) 포함해야 합니다`;
-        if (_issue.format === "regex")
-          return `잘못된 문자열: 정규식 ${_issue.pattern} 패턴과 일치해야 합니다`;
-        return `잘못된 ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `잘못된 숫자: ${issue3.divisor}의 배수여야 합니다`;
-      case "unrecognized_keys":
-        return `인식할 수 없는 키: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `잘못된 키: ${issue3.origin}`;
-      case "invalid_union":
-        return `잘못된 입력`;
-      case "invalid_element":
-        return `잘못된 값: ${issue3.origin}`;
-      default:
-        return `잘못된 입력`;
-    }
-  };
-};
-function ko_default() {
-  return {
-    localeError: error32()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/lt.js
-var capitalizeFirstCharacter = (text2) => {
-  return text2.charAt(0).toUpperCase() + text2.slice(1);
-};
-function getUnitTypeFromNumber(number4) {
-  const abs = Math.abs(number4);
-  const last = abs % 10;
-  const last2 = abs % 100;
-  if (last2 >= 11 && last2 <= 19 || last === 0)
-    return "many";
-  if (last === 1)
-    return "one";
-  return "few";
-}
-var error33 = () => {
-  const Sizable = {
-    string: {
-      unit: {
-        one: "simbolis",
-        few: "simboliai",
-        many: "simbolių"
-      },
-      verb: {
-        smaller: {
-          inclusive: "turi būti ne ilgesnė kaip",
-          notInclusive: "turi būti trumpesnė kaip"
-        },
-        bigger: {
-          inclusive: "turi būti ne trumpesnė kaip",
-          notInclusive: "turi būti ilgesnė kaip"
-        }
-      }
-    },
-    file: {
-      unit: {
-        one: "baitas",
-        few: "baitai",
-        many: "baitų"
-      },
-      verb: {
-        smaller: {
-          inclusive: "turi būti ne didesnis kaip",
-          notInclusive: "turi būti mažesnis kaip"
-        },
-        bigger: {
-          inclusive: "turi būti ne mažesnis kaip",
-          notInclusive: "turi būti didesnis kaip"
-        }
-      }
-    },
-    array: {
-      unit: {
-        one: "elementą",
-        few: "elementus",
-        many: "elementų"
-      },
-      verb: {
-        smaller: {
-          inclusive: "turi turėti ne daugiau kaip",
-          notInclusive: "turi turėti mažiau kaip"
-        },
-        bigger: {
-          inclusive: "turi turėti ne mažiau kaip",
-          notInclusive: "turi turėti daugiau kaip"
-        }
-      }
-    },
-    set: {
-      unit: {
-        one: "elementą",
-        few: "elementus",
-        many: "elementų"
-      },
-      verb: {
-        smaller: {
-          inclusive: "turi turėti ne daugiau kaip",
-          notInclusive: "turi turėti mažiau kaip"
-        },
-        bigger: {
-          inclusive: "turi turėti ne mažiau kaip",
-          notInclusive: "turi turėti daugiau kaip"
-        }
-      }
-    }
-  };
-  function getSizing(origin, unitType, inclusive, targetShouldBe) {
-    const result = Sizable[origin] ?? null;
-    if (result === null)
-      return result;
-    return {
-      unit: result.unit[unitType],
-      verb: result.verb[targetShouldBe][inclusive ? "inclusive" : "notInclusive"]
-    };
-  }
-  const FormatDictionary = {
-    regex: "įvestis",
-    email: "el. pašto adresas",
-    url: "URL",
-    emoji: "jaustukas",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO data ir laikas",
-    date: "ISO data",
-    time: "ISO laikas",
-    duration: "ISO trukmė",
-    ipv4: "IPv4 adresas",
-    ipv6: "IPv6 adresas",
-    mac: "MAC adresas",
-    cidrv4: "IPv4 tinklo prefiksas (CIDR)",
-    cidrv6: "IPv6 tinklo prefiksas (CIDR)",
-    base64: "base64 užkoduota eilutė",
-    base64url: "base64url užkoduota eilutė",
-    json_string: "JSON eilutė",
-    e164: "E.164 numeris",
-    credit_card: "kredito kortelės numeris",
-    currency_code: "valiutos kodas",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "įvestis"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "skaičius",
-    bigint: "sveikasis skaičius",
-    string: "eilutė",
-    boolean: "loginė reikšmė",
-    undefined: "neapibrėžta reikšmė",
-    function: "funkcija",
-    symbol: "simbolis",
-    array: "masyvas",
-    object: "objektas",
-    null: "nulinė reikšmė"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Gautas tipas ${received}, o tikėtasi - instanceof ${issue3.expected}`;
-        }
-        return `Gautas tipas ${received}, o tikėtasi - ${expected}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Privalo būti ${stringifyPrimitive(issue3.values[0])}`;
-        return `Privalo būti vienas iš ${joinValues(issue3.values, "|")} pasirinkimų`;
-      case "too_big": {
-        const origin = TypeDictionary[issue3.origin] ?? issue3.origin;
-        const sizing = getSizing(issue3.origin, getUnitTypeFromNumber(Number(issue3.maximum)), issue3.inclusive ?? false, "smaller");
-        if (sizing?.verb)
-          return `${capitalizeFirstCharacter(origin ?? issue3.origin ?? "reikšmė")} ${sizing.verb} ${issue3.maximum.toString()} ${sizing.unit ?? "elementų"}`;
-        const adj = issue3.inclusive ? "ne didesnis kaip" : "mažesnis kaip";
-        return `${capitalizeFirstCharacter(origin ?? issue3.origin ?? "reikšmė")} turi būti ${adj} ${issue3.maximum.toString()} ${sizing?.unit}`;
-      }
-      case "too_small": {
-        const origin = TypeDictionary[issue3.origin] ?? issue3.origin;
-        const sizing = getSizing(issue3.origin, getUnitTypeFromNumber(Number(issue3.minimum)), issue3.inclusive ?? false, "bigger");
-        if (sizing?.verb)
-          return `${capitalizeFirstCharacter(origin ?? issue3.origin ?? "reikšmė")} ${sizing.verb} ${issue3.minimum.toString()} ${sizing.unit ?? "elementų"}`;
-        const adj = issue3.inclusive ? "ne mažesnis kaip" : "didesnis kaip";
-        return `${capitalizeFirstCharacter(origin ?? issue3.origin ?? "reikšmė")} turi būti ${adj} ${issue3.minimum.toString()} ${sizing?.unit}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Eilutė privalo prasidėti "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Eilutė privalo pasibaigti "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Eilutė privalo įtraukti "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Eilutė privalo atitikti ${_issue.pattern}`;
-        return `Neteisingas ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Skaičius privalo būti ${issue3.divisor} kartotinis.`;
-      case "unrecognized_keys":
-        return `Neatpažint${issue3.keys.length > 1 ? "i" : "as"} rakt${issue3.keys.length > 1 ? "ai" : "as"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return "Rastas klaidingas raktas";
-      case "invalid_union":
-        return "Klaidinga įvestis";
-      case "invalid_element": {
-        const origin = TypeDictionary[issue3.origin] ?? issue3.origin;
-        return `${capitalizeFirstCharacter(origin ?? issue3.origin ?? "reikšmė")} turi klaidingą įvestį`;
-      }
-      default:
-        return "Klaidinga įvestis";
-    }
-  };
-};
-function lt_default() {
-  return {
-    localeError: error33()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/mk.js
-var error34 = () => {
-  const Sizable = {
-    string: { unit: "знаци", verb: "да имаат" },
-    file: { unit: "бајти", verb: "да имаат" },
-    array: { unit: "ставки", verb: "да имаат" },
-    set: { unit: "ставки", verb: "да имаат" },
-    map: { unit: "ставки", verb: "да имаат" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "внес",
-    email: "адреса на е-пошта",
-    url: "URL",
-    emoji: "емоџи",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO датум и време",
-    date: "ISO датум",
-    time: "ISO време",
-    duration: "ISO времетраење",
-    ipv4: "IPv4 адреса",
-    ipv6: "IPv6 адреса",
-    mac: "MAC адреса",
-    cidrv4: "IPv4 опсег",
-    cidrv6: "IPv6 опсег",
-    base64: "base64-енкодирана низа",
-    base64url: "base64url-енкодирана низа",
-    json_string: "JSON низа",
-    e164: "E.164 број",
-    credit_card: "број на кредитна картичка",
-    currency_code: "код на валута",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "внес"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "број",
-    array: "низа"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Грешен внес: се очекува instanceof ${issue3.expected}, примено ${received}`;
-        }
-        return `Грешен внес: се очекува ${expected}, примено ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Invalid input: expected ${stringifyPrimitive(issue3.values[0])}`;
-        return `Грешана опција: се очекува една ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Премногу голем: се очекува ${issue3.origin ?? "вредноста"} да има ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "елементи"}`;
-        return `Премногу голем: се очекува ${issue3.origin ?? "вредноста"} да биде ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Премногу мал: се очекува ${issue3.origin} да има ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Премногу мал: се очекува ${issue3.origin} да биде ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Неважечка низа: мора да започнува со "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Неважечка низа: мора да завршува со "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Неважечка низа: мора да вклучува "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Неважечка низа: мора да одгоара на патернот ${_issue.pattern}`;
-        return `Invalid ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Грешен број: мора да биде делив со ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `${issue3.keys.length > 1 ? "Непрепознаени клучеви" : "Непрепознаен клуч"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Грешен клуч во ${issue3.origin}`;
-      case "invalid_union":
-        return "Грешен внес";
-      case "invalid_element":
-        return `Грешна вредност во ${issue3.origin}`;
-      default:
-        return `Грешен внес`;
-    }
-  };
-};
-function mk_default() {
-  return {
-    localeError: error34()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ms.js
-var error35 = () => {
-  const Sizable = {
-    string: { unit: "aksara", verb: "mempunyai" },
-    file: { unit: "bait", verb: "mempunyai" },
-    array: { unit: "elemen", verb: "mempunyai" },
-    set: { unit: "elemen", verb: "mempunyai" },
-    map: { unit: "elemen", verb: "mempunyai" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "input",
-    email: "alamat e-mel",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "tarikh masa ISO",
-    date: "tarikh ISO",
-    time: "masa ISO",
-    duration: "tempoh ISO",
-    ipv4: "alamat IPv4",
-    ipv6: "alamat IPv6",
-    mac: "alamat MAC",
-    cidrv4: "julat IPv4",
-    cidrv6: "julat IPv6",
-    base64: "string dikodkan base64",
-    base64url: "string dikodkan base64url",
-    json_string: "string JSON",
-    e164: "nombor E.164",
-    credit_card: "nombor kad kredit",
-    currency_code: "kod mata wang",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "input"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "nombor"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Input tidak sah: dijangka instanceof ${issue3.expected}, diterima ${received}`;
-        }
-        return `Input tidak sah: dijangka ${expected}, diterima ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Input tidak sah: dijangka ${stringifyPrimitive(issue3.values[0])}`;
-        return `Pilihan tidak sah: dijangka salah satu daripada ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Terlalu besar: dijangka ${issue3.origin ?? "nilai"} ${sizing.verb} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elemen"}`;
-        return `Terlalu besar: dijangka ${issue3.origin ?? "nilai"} adalah ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Terlalu kecil: dijangka ${issue3.origin} ${sizing.verb} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Terlalu kecil: dijangka ${issue3.origin} adalah ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `String tidak sah: mesti bermula dengan "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `String tidak sah: mesti berakhir dengan "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `String tidak sah: mesti mengandungi "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `String tidak sah: mesti sepadan dengan corak ${_issue.pattern}`;
-        return `${FormatDictionary[_issue.format] ?? issue3.format} tidak sah`;
-      }
-      case "not_multiple_of":
-        return `Nombor tidak sah: perlu gandaan ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Kunci tidak dikenali: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Kunci tidak sah dalam ${issue3.origin}`;
-      case "invalid_union":
-        return "Input tidak sah";
-      case "invalid_element":
-        return `Nilai tidak sah dalam ${issue3.origin}`;
-      default:
-        return `Input tidak sah`;
-    }
-  };
-};
-function ms_default() {
-  return {
-    localeError: error35()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ne.js
-var error36 = () => {
-  const Sizable = {
-    string: { unit: "अक्षर", verb: "हुनुपर्छ" },
-    file: { unit: "बाइट", verb: "हुनुपर्छ" },
-    array: { unit: "तत्व", verb: "हुनुपर्छ" },
-    set: { unit: "तत्व", verb: "हुनुपर्छ" },
-    map: { unit: "प्रविष्टि", verb: "हुनुपर्छ" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "इनपुट",
-    email: "इमेल ठेगाना",
-    url: "URL",
-    emoji: "इमोजी",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO मिति र समय",
-    date: "ISO मिति",
-    time: "ISO समय",
-    duration: "ISO अवधि",
-    ipv4: "IPv4 ठेगाना",
-    ipv6: "IPv6 ठेगाना",
-    mac: "MAC ठेगाना",
-    cidrv4: "IPv4 दायरा",
-    cidrv6: "IPv6 दायरा",
-    base64: "base64-इन्कोड गरिएको स्ट्रिङ",
-    base64url: "base64url-इन्कोड गरिएको स्ट्रिङ",
-    json_string: "JSON स्ट्रिङ",
-    e164: "E.164 नम्बर",
-    credit_card: "क्रेडिट कार्ड नम्बर",
-    currency_code: "मुद्रा कोड",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "इनपुट"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        return `अमान्य इनपुट: अपेक्षित ${expected}, प्राप्त ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `अमान्य इनपुट: अपेक्षित ${stringifyPrimitive(issue3.values[0])}`;
-        return `अमान्य विकल्प: अपेक्षित मानहरू मध्ये एक ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `धेरै ठूलो: ${issue3.origin ?? "मान"} मा ${adj}${issue3.maximum.toString()} ${sizing.unit} ${sizing.verb}`;
-        return `धेरै ठूलो: ${issue3.origin ?? "मान"} ${adj}${issue3.maximum.toString()} हुनुपर्छ`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `धेरै सानो: ${issue3.origin} मा ${adj}${issue3.minimum.toString()} ${sizing.unit} ${sizing.verb}`;
-        return `धेरै सानो: ${issue3.origin} ${adj}${issue3.minimum.toString()} हुनुपर्छ`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `अमान्य स्ट्रिङ: "${_issue.prefix}" बाट सुरु हुनुपर्छ`;
-        if (_issue.format === "ends_with")
-          return `अमान्य स्ट्रिङ: "${_issue.suffix}" मा समाप्त हुनुपर्छ`;
-        if (_issue.format === "includes")
-          return `अमान्य स्ट्रिङ: "${_issue.includes}" समावेश हुनुपर्छ`;
-        if (_issue.format === "regex")
-          return `अमान्य स्ट्रिङ: ढाँचा ${_issue.pattern} सँग मेल खानुपर्छ`;
-        return `अमान्य ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `अमान्य संख्या: ${issue3.divisor} को गुणज हुनुपर्छ`;
-      case "unrecognized_keys":
-        return `अपरिचित कुञ्जी${issue3.keys.length > 1 ? "हरू" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `अमान्य कुञ्जी: ${issue3.origin} मा`;
-      case "invalid_union":
-        if (issue3.options && Array.isArray(issue3.options) && issue3.options.length > 0) {
-          const opts = issue3.options.map((o) => `'${o}'`).join(" | ");
-          return `अमान्य डिस्क्रिमिनेटर मान: अपेक्षित ${opts}`;
-        }
-        return "अमान्य इनपुट";
-      case "invalid_element":
-        return `अमान्य मान: ${issue3.origin} मा`;
-      default:
-        return `अमान्य इनपुट`;
-    }
-  };
-};
-function ne_default() {
-  return {
-    localeError: error36()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/nl.js
-var error37 = () => {
-  const Sizable = {
-    string: { unit: "tekens", verb: "heeft" },
-    file: { unit: "bytes", verb: "heeft" },
-    array: { unit: "elementen", verb: "heeft" },
-    set: { unit: "elementen", verb: "heeft" },
-    map: { unit: "elementen", verb: "heeft" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "invoer",
-    email: "emailadres",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO datum en tijd",
-    date: "ISO datum",
-    time: "ISO tijd",
-    duration: "ISO duur",
-    ipv4: "IPv4-adres",
-    ipv6: "IPv6-adres",
-    mac: "MAC-adres",
-    cidrv4: "IPv4-bereik",
-    cidrv6: "IPv6-bereik",
-    base64: "base64-gecodeerde tekst",
-    base64url: "base64 URL-gecodeerde tekst",
-    json_string: "JSON string",
-    e164: "E.164-nummer",
-    credit_card: "creditcardnummer",
-    currency_code: "valutacode",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "invoer"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "getal"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Ongeldige invoer: verwacht instanceof ${issue3.expected}, ontving ${received}`;
-        }
-        return `Ongeldige invoer: verwacht ${expected}, ontving ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Ongeldige invoer: verwacht ${stringifyPrimitive(issue3.values[0])}`;
-        return `Ongeldige optie: verwacht één van ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        const longName = issue3.origin === "date" ? "laat" : issue3.origin === "string" ? "lang" : "groot";
-        if (sizing)
-          return `Te ${longName}: verwacht dat ${issue3.origin ?? "waarde"} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elementen"} ${sizing.verb}`;
-        return `Te ${longName}: verwacht dat ${issue3.origin ?? "waarde"} ${adj}${issue3.maximum.toString()} is`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        const shortName = issue3.origin === "date" ? "vroeg" : issue3.origin === "string" ? "kort" : "klein";
-        if (sizing) {
-          return `Te ${shortName}: verwacht dat ${issue3.origin} ${adj}${issue3.minimum.toString()} ${sizing.unit} ${sizing.verb}`;
-        }
-        return `Te ${shortName}: verwacht dat ${issue3.origin} ${adj}${issue3.minimum.toString()} is`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Ongeldige tekst: moet met "${_issue.prefix}" beginnen`;
-        }
-        if (_issue.format === "ends_with")
-          return `Ongeldige tekst: moet op "${_issue.suffix}" eindigen`;
-        if (_issue.format === "includes")
-          return `Ongeldige tekst: moet "${_issue.includes}" bevatten`;
-        if (_issue.format === "regex")
-          return `Ongeldige tekst: moet overeenkomen met patroon ${_issue.pattern}`;
-        return `Ongeldig: ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Ongeldig getal: moet een veelvoud van ${issue3.divisor} zijn`;
-      case "unrecognized_keys":
-        return `Onbekende key${issue3.keys.length > 1 ? "s" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Ongeldige key in ${issue3.origin}`;
-      case "invalid_union":
-        return "Ongeldige invoer";
-      case "invalid_element":
-        return `Ongeldige waarde in ${issue3.origin}`;
-      default:
-        return `Ongeldige invoer`;
-    }
-  };
-};
-function nl_default() {
-  return {
-    localeError: error37()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/nn.js
-var error38 = () => {
-  const Sizable = {
-    string: { unit: "teikn", verb: "å ha" },
-    file: { unit: "bytes", verb: "å ha" },
-    array: { unit: "element", verb: "å innehalde" },
-    set: { unit: "element", verb: "å innehalde" },
-    map: { unit: "element", verb: "å innehalde" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "input",
-    email: "e-postadresse",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO dato- og klokkeslett",
-    date: "ISO-dato",
-    time: "ISO-klokkeslett",
-    duration: "ISO-varigheit",
-    ipv4: "IPv4-adresse",
-    ipv6: "IPv6-adresse",
-    mac: "MAC-adresse",
-    cidrv4: "IPv4-spekter",
-    cidrv6: "IPv6-spekter",
-    base64: "base64-enkoda streng",
-    base64url: "base64url-enkoda streng",
-    json_string: "JSON-streng",
-    e164: "E.164-nummer",
-    credit_card: "kredittkortnummer",
-    currency_code: "valutakode",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "input"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "tal",
-    array: "liste"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Ugyldig input: forventa instanceof ${issue3.expected}, fekk ${received}`;
-        }
-        return `Ugyldig input: forventa ${expected}, fekk ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Ugyldig verdi: forventa ${stringifyPrimitive(issue3.values[0])}`;
-        return `Ugyldig val: forventa eitt av ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `For stor(t): forventa ${issue3.origin ?? "value"} til å ha ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "element"}`;
-        return `For stor(t): forventa ${issue3.origin ?? "value"} til å ha ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `For lite(n): forventa ${issue3.origin} til å ha ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `For lite(n): forventa ${issue3.origin} til å ha ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Ugyldig streng: må starte med "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Ugyldig streng: må slutte med "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Ugyldig streng: må innehalde "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Ugyldig streng: må matche mønsteret ${_issue.pattern}`;
-        return `Ugyldig ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Ugyldig tal: må vere eit multiplum av ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `${issue3.keys.length > 1 ? "Ukjende nøklar" : "Ukjend nøkkel"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Ugyldig nøkkel i ${issue3.origin}`;
-      case "invalid_union":
-        return "Ugyldig input";
-      case "invalid_element":
-        return `Ugyldig verdi i ${issue3.origin}`;
-      default:
-        return `Ugyldig input`;
-    }
-  };
-};
-function nn_default() {
-  return {
-    localeError: error38()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/no.js
-var error39 = () => {
-  const Sizable = {
-    string: { unit: "tegn", verb: "å ha" },
-    file: { unit: "bytes", verb: "å ha" },
-    array: { unit: "elementer", verb: "å inneholde" },
-    set: { unit: "elementer", verb: "å inneholde" },
-    map: { unit: "elementer", verb: "å inneholde" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "input",
-    email: "e-postadresse",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO dato- og klokkeslett",
-    date: "ISO-dato",
-    time: "ISO-klokkeslett",
-    duration: "ISO-varighet",
-    ipv4: "IPv4-adresse",
-    ipv6: "IPv6-adresse",
-    mac: "MAC-adresse",
-    cidrv4: "IPv4-spekter",
-    cidrv6: "IPv6-spekter",
-    base64: "base64-enkodet streng",
-    base64url: "base64url-enkodet streng",
-    json_string: "JSON-streng",
-    e164: "E.164-nummer",
-    credit_card: "kredittkortnummer",
-    currency_code: "valutakode",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "input"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "tall",
-    array: "liste"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Ugyldig input: forventet instanceof ${issue3.expected}, fikk ${received}`;
-        }
-        return `Ugyldig input: forventet ${expected}, fikk ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Ugyldig verdi: forventet ${stringifyPrimitive(issue3.values[0])}`;
-        return `Ugyldig valg: forventet en av ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `For stor(t): forventet ${issue3.origin ?? "value"} til å ha ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elementer"}`;
-        return `For stor(t): forventet ${issue3.origin ?? "value"} til å ha ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `For lite(n): forventet ${issue3.origin} til å ha ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `For lite(n): forventet ${issue3.origin} til å ha ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Ugyldig streng: må starte med "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Ugyldig streng: må ende med "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Ugyldig streng: må inneholde "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Ugyldig streng: må matche mønsteret ${_issue.pattern}`;
-        return `Ugyldig ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Ugyldig tall: må være et multiplum av ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `${issue3.keys.length > 1 ? "Ukjente nøkler" : "Ukjent nøkkel"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Ugyldig nøkkel i ${issue3.origin}`;
-      case "invalid_union":
-        return "Ugyldig input";
-      case "invalid_element":
-        return `Ugyldig verdi i ${issue3.origin}`;
-      default:
-        return `Ugyldig input`;
-    }
-  };
-};
-function no_default() {
-  return {
-    localeError: error39()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ota.js
-var error40 = () => {
-  const Sizable = {
-    string: { unit: "harf", verb: "olmalıdır" },
-    file: { unit: "bayt", verb: "olmalıdır" },
-    array: { unit: "unsur", verb: "olmalıdır" },
-    set: { unit: "unsur", verb: "olmalıdır" },
-    map: { unit: "unsur", verb: "olmalıdır" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "giren",
-    email: "epostagâh",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO hengâmı",
-    date: "ISO tarihi",
-    time: "ISO zamanı",
-    duration: "ISO müddeti",
-    ipv4: "IPv4 nişânı",
-    ipv6: "IPv6 nişânı",
-    mac: "MAC nişânı",
-    cidrv4: "IPv4 menzili",
-    cidrv6: "IPv6 menzili",
-    base64: "base64-şifreli metin",
-    base64url: "base64url-şifreli metin",
-    json_string: "JSON metin",
-    e164: "E.164 sayısı",
-    credit_card: "i'tibâr kartı numarası",
-    currency_code: "para birimi kodu",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "giren"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "numara",
-    array: "saf",
-    null: "gayb"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Fâsit giren: umulan instanceof ${issue3.expected}, alınan ${received}`;
-        }
-        return `Fâsit giren: umulan ${expected}, alınan ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Fâsit giren: umulan ${stringifyPrimitive(issue3.values[0])}`;
-        return `Fâsit tercih: mûteberler ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Fazla büyük: ${issue3.origin ?? "value"}, ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elements"} sahip olmalıydı.`;
-        return `Fazla büyük: ${issue3.origin ?? "value"}, ${adj}${issue3.maximum.toString()} olmalıydı.`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Fazla küçük: ${issue3.origin}, ${adj}${issue3.minimum.toString()} ${sizing.unit} sahip olmalıydı.`;
-        }
-        return `Fazla küçük: ${issue3.origin}, ${adj}${issue3.minimum.toString()} olmalıydı.`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Fâsit metin: "${_issue.prefix}" ile başlamalı.`;
-        if (_issue.format === "ends_with")
-          return `Fâsit metin: "${_issue.suffix}" ile bitmeli.`;
-        if (_issue.format === "includes")
-          return `Fâsit metin: "${_issue.includes}" ihtivâ etmeli.`;
-        if (_issue.format === "regex")
-          return `Fâsit metin: ${_issue.pattern} nakşına uymalı.`;
-        return `Fâsit ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Fâsit sayı: ${issue3.divisor} katı olmalıydı.`;
-      case "unrecognized_keys":
-        return `Tanınmayan anahtar ${issue3.keys.length > 1 ? "s" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `${issue3.origin} için tanınmayan anahtar var.`;
-      case "invalid_union":
-        return "Giren tanınamadı.";
-      case "invalid_element":
-        return `${issue3.origin} için tanınmayan kıymet var.`;
-      default:
-        return `Kıymet tanınamadı.`;
-    }
-  };
-};
-function ota_default() {
-  return {
-    localeError: error40()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ps.js
-var error41 = () => {
-  const Sizable = {
-    string: { unit: "توکي", verb: "ولري" },
-    file: { unit: "بایټس", verb: "ولري" },
-    array: { unit: "توکي", verb: "ولري" },
-    set: { unit: "توکي", verb: "ولري" },
-    map: { unit: "توکي", verb: "ولري" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ورودي",
-    email: "بریښنالیک",
-    url: "یو آر ال",
-    emoji: "ایموجي",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "نیټه او وخت",
-    date: "نېټه",
-    time: "وخت",
-    duration: "موده",
-    ipv4: "د IPv4 پته",
-    ipv6: "د IPv6 پته",
-    mac: "د MAC پته",
-    cidrv4: "د IPv4 ساحه",
-    cidrv6: "د IPv6 ساحه",
-    base64: "base64-encoded متن",
-    base64url: "base64url-encoded متن",
-    json_string: "JSON متن",
-    e164: "د E.164 شمېره",
-    credit_card: "د کریډیټ کارت شمیره",
-    currency_code: "د اسعارو کوډ",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "ورودي"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "عدد",
-    array: "ارې"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `ناسم ورودي: باید instanceof ${issue3.expected} وای, مګر ${received} ترلاسه شو`;
-        }
-        return `ناسم ورودي: باید ${expected} وای, مګر ${received} ترلاسه شو`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1) {
-          return `ناسم ورودي: باید ${stringifyPrimitive(issue3.values[0])} وای`;
-        }
-        return `ناسم انتخاب: باید یو له ${joinValues(issue3.values, "|")} څخه وای`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `ډیر لوی: ${issue3.origin ?? "ارزښت"} باید ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "عنصرونه"} ولري`;
-        }
-        return `ډیر لوی: ${issue3.origin ?? "ارزښت"} باید ${adj}${issue3.maximum.toString()} وي`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `ډیر کوچنی: ${issue3.origin} باید ${adj}${issue3.minimum.toString()} ${sizing.unit} ولري`;
-        }
-        return `ډیر کوچنی: ${issue3.origin} باید ${adj}${issue3.minimum.toString()} وي`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `ناسم متن: باید د "${_issue.prefix}" سره پیل شي`;
-        }
-        if (_issue.format === "ends_with") {
-          return `ناسم متن: باید د "${_issue.suffix}" سره پای ته ورسيږي`;
-        }
-        if (_issue.format === "includes") {
-          return `ناسم متن: باید "${_issue.includes}" ولري`;
-        }
-        if (_issue.format === "regex") {
-          return `ناسم متن: باید د ${_issue.pattern} سره مطابقت ولري`;
-        }
-        return `${FormatDictionary[_issue.format] ?? issue3.format} ناسم دی`;
-      }
-      case "not_multiple_of":
-        return `ناسم عدد: باید د ${issue3.divisor} مضرب وي`;
-      case "unrecognized_keys":
-        return `ناسم ${issue3.keys.length > 1 ? "کلیډونه" : "کلیډ"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `ناسم کلیډ په ${issue3.origin} کې`;
-      case "invalid_union":
-        return `ناسمه ورودي`;
-      case "invalid_element":
-        return `ناسم عنصر په ${issue3.origin} کې`;
-      default:
-        return `ناسمه ورودي`;
-    }
-  };
-};
-function ps_default() {
-  return {
-    localeError: error41()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/pl.js
-var error42 = () => {
-  const Sizable = {
-    string: { unit: "znaków", verb: "mieć" },
-    file: { unit: "bajtów", verb: "mieć" },
-    array: { unit: "elementów", verb: "mieć" },
-    set: { unit: "elementów", verb: "mieć" },
-    map: { unit: "elementów", verb: "mieć" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "wyrażenie",
-    email: "adres email",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "data i godzina w formacie ISO",
-    date: "data w formacie ISO",
-    time: "godzina w formacie ISO",
-    duration: "czas trwania ISO",
-    ipv4: "adres IPv4",
-    ipv6: "adres IPv6",
-    mac: "adres MAC",
-    cidrv4: "zakres IPv4",
-    cidrv6: "zakres IPv6",
-    base64: "ciąg znaków zakodowany w formacie base64",
-    base64url: "ciąg znaków zakodowany w formacie base64url",
-    json_string: "ciąg znaków w formacie JSON",
-    e164: "liczba E.164",
-    credit_card: "numer karty kredytowej",
-    currency_code: "kod waluty",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "wejście"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "liczba",
-    array: "tablica"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Nieprawidłowe dane wejściowe: oczekiwano instanceof ${issue3.expected}, otrzymano ${received}`;
-        }
-        return `Nieprawidłowe dane wejściowe: oczekiwano ${expected}, otrzymano ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Nieprawidłowe dane wejściowe: oczekiwano ${stringifyPrimitive(issue3.values[0])}`;
-        return `Nieprawidłowa opcja: oczekiwano jednej z wartości ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Za duża wartość: oczekiwano, że ${issue3.origin ?? "wartość"} będzie mieć ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elementów"}`;
-        }
-        return `Zbyt duż(y/a/e): oczekiwano, że ${issue3.origin ?? "wartość"} będzie wynosić ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Za mała wartość: oczekiwano, że ${issue3.origin ?? "wartość"} będzie mieć ${adj}${issue3.minimum.toString()} ${sizing.unit ?? "elementów"}`;
-        }
-        return `Zbyt mał(y/a/e): oczekiwano, że ${issue3.origin ?? "wartość"} będzie wynosić ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Nieprawidłowy ciąg znaków: musi zaczynać się od "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Nieprawidłowy ciąg znaków: musi kończyć się na "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Nieprawidłowy ciąg znaków: musi zawierać "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Nieprawidłowy ciąg znaków: musi odpowiadać wzorcowi ${_issue.pattern}`;
-        return `Nieprawidłow(y/a/e) ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Nieprawidłowa liczba: musi być wielokrotnością ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Nierozpoznane klucze${issue3.keys.length > 1 ? "s" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Nieprawidłowy klucz w ${issue3.origin}`;
-      case "invalid_union":
-        return "Nieprawidłowe dane wejściowe";
-      case "invalid_element":
-        return `Nieprawidłowa wartość w ${issue3.origin}`;
-      default:
-        return `Nieprawidłowe dane wejściowe`;
-    }
-  };
-};
-function pl_default() {
-  return {
-    localeError: error42()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/pt.js
-var error43 = () => {
-  const Sizable = {
-    string: { unit: "caracteres" },
-    file: { unit: "bytes" },
-    array: { unit: "elementos" },
-    set: { unit: "elementos" },
-    map: { unit: "entradas" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "a entrada",
-    email: "o endereço de e-mail",
-    url: "o URL",
-    emoji: "o emoji",
-    uuid: "o UUID",
-    uuidv4: "o UUIDv4",
-    uuidv6: "o UUIDv6",
-    nanoid: "o nanoid",
-    guid: "o GUID",
-    cuid: "o cuid",
-    cuid2: "o cuid2",
-    ulid: "o ULID",
-    xid: "o XID",
-    ksuid: "o KSUID",
-    datetime: "a data e hora ISO",
-    date: "a data ISO",
-    time: "a hora ISO",
-    duration: "a duração ISO",
-    ipv4: "o endereço IPv4",
-    ipv6: "o endereço IPv6",
-    mac: "o endereço MAC",
-    cidrv4: "o intervalo de endereços IPv4",
-    cidrv6: "o intervalo de endereços IPv6",
-    base64: "o texto codificado em base64",
-    base64url: "o texto codificado em base64url",
-    json_string: "o texto JSON",
-    e164: "o número E.164",
-    credit_card: "o número de cartão de crédito",
-    currency_code: "o código de moeda",
-    iban: "o IBAN",
-    jwt: "o JWT",
-    template_literal: "a entrada"
-  };
-  const Gender = {
-    masculine: { definite: "o", indefinite: "um" },
-    feminine: { definite: "a", indefinite: "uma" }
-  };
-  const TypeDictionary = {
-    string: { name: "texto", articles: Gender.masculine },
-    number: { name: "número", articles: Gender.masculine },
-    int: { name: "número inteiro", articles: Gender.masculine },
-    boolean: { name: "valor booleano", articles: Gender.masculine },
-    bigint: { name: "número bigint", articles: Gender.masculine },
-    symbol: { name: "símbolo", articles: Gender.masculine },
-    undefined: { name: 'valor "undefined"', articles: Gender.masculine },
-    null: { name: 'valor "nulo"', articles: Gender.masculine },
-    never: { name: 'valor "never"', articles: Gender.masculine },
-    void: { name: 'valor "void"', articles: Gender.masculine },
-    date: { name: "data", articles: Gender.feminine },
-    array: { name: "vetor", articles: Gender.masculine },
-    object: { name: "objeto", articles: Gender.masculine },
-    tuple: { name: "tuplo", articles: Gender.masculine },
-    record: { name: "registo", articles: Gender.masculine },
-    map: { name: "mapa", articles: Gender.masculine },
-    set: { name: "conjunto", articles: Gender.masculine },
-    file: { name: "ficheiro", articles: Gender.masculine },
-    nonoptional: { name: "valor não opcional", articles: Gender.masculine },
-    nan: { name: 'valor "NaN"', articles: Gender.masculine },
-    // Compatibility: "nan" -> "NaN" for display
-    function: { name: "função", articles: Gender.feminine }
-  };
-  function translateOriginWithArticle(type, articleType) {
-    const translatedValue = TypeDictionary[type] ?? { name: `valor "${type}"`, articles: Gender.masculine };
-    return `${translatedValue.articles[articleType]} ${translatedValue.name}`;
-  }
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = translateOriginWithArticle(issue3.expected, "indefinite");
-        const receivedType = parsedType(issue3.input);
-        const received = translateOriginWithArticle(receivedType, "indefinite");
-        return `Entrada inválida: esperava ${expected}, recebeu ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Entrada inválida: esperava ${stringifyPrimitive(issue3.values[0])}`;
-        return `Opção inválida: esperava uma das seguintes opções: ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Demasiado grande: esperava que ${translateOriginWithArticle(issue3.origin, "definite")} tivesse ${adj} ${issue3.maximum.toString()} ${sizing.unit ?? "elementos"}`;
-        return `Demasiado grande: esperava que ${translateOriginWithArticle(issue3.origin, "definite")} fosse ${adj} ${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Demasiado pequeno: esperava que ${translateOriginWithArticle(issue3.origin, "definite")} tivesse ${adj} ${issue3.minimum.toString()} ${sizing.unit ?? "elementos"}`;
-        }
-        return `Demasiado pequeno: esperava que ${translateOriginWithArticle(issue3.origin, "definite")} fosse ${adj} ${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Texto inválido: deve começar por "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Texto inválido: deve terminar em "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Texto inválido: deve incluir "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Texto inválido: deve corresponder ao padrão ${_issue.pattern}`;
-        return `Formato d${FormatDictionary[_issue.format] ?? issue3.format} inválido`;
-      }
-      case "not_multiple_of":
-        return `Número inválido: deve ser múltiplo de ${issue3.divisor}`;
-      case "unrecognized_keys": {
-        const plural2 = issue3.keys.length > 1 ? "s" : "";
-        return `Chave${plural2} inválida${plural2}: ${joinValues(issue3.keys, ", ")}`;
-      }
-      case "invalid_key":
-        return `Entrada inválida n${translateOriginWithArticle(issue3.origin, "definite")}`;
-      case "invalid_union":
-        if (issue3.options && Array.isArray(issue3.options) && issue3.options.length > 0) {
-          const opts = issue3.options.map((o) => `'${o}'`).join(" | ");
-          return `Valor de discriminação inválido. Esperava ${opts}`;
-        }
-        return "Entrada inválida";
-      case "invalid_element":
-        return `Entrada inválida n${translateOriginWithArticle(issue3.origin, "definite")}`;
-      default:
-        return `Entrada inválida`;
-    }
-  };
-};
-function pt_default() {
-  return {
-    localeError: error43()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/pt-BR.js
-var error44 = () => {
-  const Sizable = {
-    string: { unit: "caracteres" },
-    file: { unit: "bytes" },
-    array: { unit: "elementos" },
-    set: { unit: "elementos" },
-    map: { unit: "entradas" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "a entrada",
-    email: "o endereço de e-mail",
-    url: "o URL",
-    emoji: "o emoji",
-    uuid: "o UUID",
-    uuidv4: "o UUIDv4",
-    uuidv6: "o UUIDv6",
-    nanoid: "o nanoid",
-    guid: "o GUID",
-    cuid: "o cuid",
-    cuid2: "o cuid2",
-    ulid: "o ULID",
-    xid: "o XID",
-    ksuid: "o KSUID",
-    datetime: "a data e hora ISO",
-    date: "a data ISO",
-    time: "a hora ISO",
-    duration: "a duração ISO",
-    ipv4: "o endereço IPv4",
-    ipv6: "o endereço IPv6",
-    mac: "o endereço MAC",
-    cidrv4: "a faixa de endereços IPv4",
-    cidrv6: "a faixa de endereços IPv6",
-    base64: "o texto codificado em base64",
-    base64url: "o texto codificado em base64url",
-    json_string: "o texto JSON",
-    e164: "o número E.164",
-    credit_card: "o número de cartão de crédito",
-    currency_code: "o código de moeda",
-    iban: "o IBAN",
-    jwt: "o JWT",
-    template_literal: "a entrada"
-  };
-  const Gender = {
-    masculine: { definite: "o", indefinite: "um" },
-    feminine: { definite: "a", indefinite: "uma" }
-  };
-  const TypeDictionary = {
-    string: { name: "texto", articles: Gender.masculine },
-    number: { name: "número", articles: Gender.masculine },
-    int: { name: "número inteiro", articles: Gender.masculine },
-    boolean: { name: "valor booleano", articles: Gender.masculine },
-    bigint: { name: "número bigint", articles: Gender.masculine },
-    symbol: { name: "símbolo", articles: Gender.masculine },
-    undefined: { name: 'valor "undefined"', articles: Gender.masculine },
-    null: { name: 'valor "nulo"', articles: Gender.masculine },
-    never: { name: 'valor "never"', articles: Gender.masculine },
-    void: { name: 'valor "void"', articles: Gender.masculine },
-    date: { name: "data", articles: Gender.feminine },
-    array: { name: "vetor", articles: Gender.masculine },
-    object: { name: "objeto", articles: Gender.masculine },
-    tuple: { name: "tupla", articles: Gender.feminine },
-    record: { name: "registro", articles: Gender.masculine },
-    map: { name: "mapa", articles: Gender.masculine },
-    set: { name: "conjunto", articles: Gender.masculine },
-    file: { name: "arquivo", articles: Gender.masculine },
-    nonoptional: { name: "valor não opcional", articles: Gender.masculine },
-    nan: { name: 'valor "NaN"', articles: Gender.masculine },
-    // Compatibility: "nan" -> "NaN" for display
-    function: { name: "função", articles: Gender.feminine }
-  };
-  function translateOriginWithArticle(type, articleType) {
-    const translatedValue = TypeDictionary[type] ?? { name: `valor "${type}"`, articles: Gender.masculine };
-    return `${translatedValue.articles[articleType]} ${translatedValue.name}`;
-  }
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = translateOriginWithArticle(issue3.expected, "indefinite");
-        const receivedType = parsedType(issue3.input);
-        const received = translateOriginWithArticle(receivedType, "indefinite");
-        return `Entrada inválida: esperava ${expected}, recebeu ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Entrada inválida: esperava ${stringifyPrimitive(issue3.values[0])}`;
-        return `Opção inválida: esperava uma das seguintes opções: ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Grande demais: esperava que ${translateOriginWithArticle(issue3.origin, "definite")} tivesse ${adj} ${issue3.maximum.toString()} ${sizing.unit ?? "elementos"}`;
-        return `Grande demais: esperava que ${translateOriginWithArticle(issue3.origin, "definite")} fosse ${adj} ${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Pequeno demais: esperava que ${translateOriginWithArticle(issue3.origin, "definite")} tivesse ${adj} ${issue3.minimum.toString()} ${sizing.unit ?? "elementos"}`;
-        }
-        return `Pequeno demais: esperava que ${translateOriginWithArticle(issue3.origin, "definite")} fosse ${adj} ${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Texto inválido: deve começar com "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Texto inválido: deve terminar com "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Texto inválido: deve incluir "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Texto inválido: deve corresponder ao padrão ${_issue.pattern}`;
-        return `Formato d${FormatDictionary[_issue.format] ?? issue3.format} inválido`;
-      }
-      case "not_multiple_of":
-        return `Número inválido: deve ser múltiplo de ${issue3.divisor}`;
-      case "unrecognized_keys": {
-        const plural2 = issue3.keys.length > 1 ? "s" : "";
-        return `Chave${plural2} inválida${plural2}: ${joinValues(issue3.keys, ", ")}`;
-      }
-      case "invalid_key":
-        return `Entrada inválida n${translateOriginWithArticle(issue3.origin, "definite")}`;
-      case "invalid_union":
-        if (issue3.options && Array.isArray(issue3.options) && issue3.options.length > 0) {
-          const opts = issue3.options.map((o) => `'${o}'`).join(" | ");
-          return `Valor de discriminação inválido. Esperava ${opts}`;
-        }
-        return "Entrada inválida";
-      case "invalid_element":
-        return `Entrada inválida n${translateOriginWithArticle(issue3.origin, "definite")}`;
-      default:
-        return `Entrada inválida`;
-    }
-  };
-};
-function pt_BR_default() {
-  return {
-    localeError: error44()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ro.js
-var error45 = () => {
-  const Sizable = {
-    string: { unit: "caractere", verb: "să aibă" },
-    file: { unit: "octeți", verb: "să aibă" },
-    array: { unit: "elemente", verb: "să aibă" },
-    set: { unit: "elemente", verb: "să aibă" },
-    map: { unit: "intrări", verb: "să aibă" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "intrare",
-    email: "adresă de email",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "dată și oră ISO",
-    date: "dată ISO",
-    time: "oră ISO",
-    duration: "durată ISO",
-    ipv4: "adresă IPv4",
-    ipv6: "adresă IPv6",
-    mac: "adresă MAC",
-    cidrv4: "interval IPv4",
-    cidrv6: "interval IPv6",
-    base64: "șir codat base64",
-    base64url: "șir codat base64url",
-    json_string: "șir JSON",
-    e164: "număr E.164",
-    credit_card: "număr de card de credit",
-    currency_code: "cod valutar",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "intrare"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    string: "șir",
-    number: "număr",
-    boolean: "boolean",
-    function: "funcție",
-    array: "matrice",
-    object: "obiect",
-    undefined: "nedefinit",
-    symbol: "simbol",
-    bigint: "număr mare",
-    void: "void",
-    never: "never",
-    map: "hartă",
-    set: "set"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        return `Intrare invalidă: așteptat ${expected}, primit ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Intrare invalidă: așteptat ${stringifyPrimitive(issue3.values[0])}`;
-        return `Opțiune invalidă: așteptat una dintre ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Prea mare: așteptat ca ${issue3.origin ?? "valoarea"} ${sizing.verb} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elemente"}`;
-        return `Prea mare: așteptat ca ${issue3.origin ?? "valoarea"} să fie ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Prea mic: așteptat ca ${issue3.origin} ${sizing.verb} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Prea mic: așteptat ca ${issue3.origin} să fie ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Șir invalid: trebuie să înceapă cu "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Șir invalid: trebuie să se termine cu "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Șir invalid: trebuie să includă "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Șir invalid: trebuie să se potrivească cu modelul ${_issue.pattern}`;
-        return `Format invalid: ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Număr invalid: trebuie să fie multiplu de ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Chei nerecunoscute: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Cheie invalidă în ${issue3.origin}`;
-      case "invalid_union":
-        return "Intrare invalidă";
-      case "invalid_element":
-        return `Valoare invalidă în ${issue3.origin}`;
-      default:
-        return `Intrare invalidă`;
-    }
-  };
-};
-function ro_default() {
-  return {
-    localeError: error45()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ru.js
-function getRussianPlural(count, one, few, many) {
-  const absCount = Math.abs(count);
-  const lastDigit = absCount % 10;
-  const lastTwoDigits = absCount % 100;
-  if (lastTwoDigits >= 11 && lastTwoDigits <= 19) {
-    return many;
-  }
-  if (lastDigit === 1) {
-    return one;
-  }
-  if (lastDigit >= 2 && lastDigit <= 4) {
-    return few;
-  }
-  return many;
-}
-var error46 = () => {
-  const Sizable = {
-    string: {
-      unit: {
-        one: "символ",
-        few: "символа",
-        many: "символов"
-      },
-      verb: "иметь"
-    },
-    file: {
-      unit: {
-        one: "байт",
-        few: "байта",
-        many: "байт"
-      },
-      verb: "иметь"
-    },
-    array: {
-      unit: {
-        one: "элемент",
-        few: "элемента",
-        many: "элементов"
-      },
-      verb: "иметь"
-    },
-    set: {
-      unit: {
-        one: "элемент",
-        few: "элемента",
-        many: "элементов"
-      },
-      verb: "иметь"
-    },
-    map: {
-      unit: {
-        one: "элемент",
-        few: "элемента",
-        many: "элементов"
-      },
-      verb: "иметь"
-    }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ввод",
-    email: "email адрес",
-    url: "URL",
-    emoji: "эмодзи",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO дата и время",
-    date: "ISO дата",
-    time: "ISO время",
-    duration: "ISO длительность",
-    ipv4: "IPv4 адрес",
-    ipv6: "IPv6 адрес",
-    mac: "MAC адрес",
-    cidrv4: "IPv4 диапазон",
-    cidrv6: "IPv6 диапазон",
-    base64: "строка в формате base64",
-    base64url: "строка в формате base64url",
-    json_string: "JSON строка",
-    e164: "номер E.164",
-    credit_card: "номер кредитной карты",
-    currency_code: "код валюты",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "ввод"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "число",
-    array: "массив"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Неверный ввод: ожидалось instanceof ${issue3.expected}, получено ${received}`;
-        }
-        return `Неверный ввод: ожидалось ${expected}, получено ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Неверный ввод: ожидалось ${stringifyPrimitive(issue3.values[0])}`;
-        return `Неверный вариант: ожидалось одно из ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          const maxValue = Number(issue3.maximum);
-          const unit = getRussianPlural(maxValue, sizing.unit.one, sizing.unit.few, sizing.unit.many);
-          return `Слишком большое значение: ожидалось, что ${issue3.origin ?? "значение"} будет иметь ${adj}${issue3.maximum.toString()} ${unit}`;
-        }
-        return `Слишком большое значение: ожидалось, что ${issue3.origin ?? "значение"} будет ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          const minValue = Number(issue3.minimum);
-          const unit = getRussianPlural(minValue, sizing.unit.one, sizing.unit.few, sizing.unit.many);
-          return `Слишком маленькое значение: ожидалось, что ${issue3.origin} будет иметь ${adj}${issue3.minimum.toString()} ${unit}`;
-        }
-        return `Слишком маленькое значение: ожидалось, что ${issue3.origin} будет ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Неверная строка: должна начинаться с "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Неверная строка: должна заканчиваться на "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Неверная строка: должна содержать "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Неверная строка: должна соответствовать шаблону ${_issue.pattern}`;
-        return `Неверный ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Неверное число: должно быть кратным ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Нераспознанн${issue3.keys.length > 1 ? "ые" : "ый"} ключ${issue3.keys.length > 1 ? "и" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Неверный ключ в ${issue3.origin}`;
-      case "invalid_union":
-        return "Неверные входные данные";
-      case "invalid_element":
-        return `Неверное значение в ${issue3.origin}`;
-      default:
-        return `Неверные входные данные`;
-    }
-  };
-};
-function ru_default() {
-  return {
-    localeError: error46()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/sk.js
-var error47 = () => {
-  const Sizable = {
-    string: { unit: "znakov", verb: "mať" },
-    file: { unit: "bajtov", verb: "mať" },
-    array: { unit: "prvkov", verb: "mať" },
-    set: { unit: "prvkov", verb: "mať" },
-    map: { unit: "položiek", verb: "mať" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "regulárny výraz",
-    email: "e-mailová adresa",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "dátum a čas vo formáte ISO",
-    date: "dátum vo formáte ISO",
-    time: "čas vo formáte ISO",
-    duration: "doba trvania ISO",
-    ipv4: "IPv4 adresa",
-    ipv6: "IPv6 adresa",
-    mac: "MAC adresa",
-    cidrv4: "rozsah IPv4",
-    cidrv6: "rozsah IPv6",
-    base64: "reťazec zakódovaný vo formáte base64",
-    base64url: "reťazec zakódovaný vo formáte base64url",
-    json_string: "reťazec vo formáte JSON",
-    e164: "číslo E.164",
-    credit_card: "číslo kreditnej karty",
-    currency_code: "kód meny",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "vstup"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "číslo",
-    string: "reťazec",
-    function: "funkcia",
-    array: "pole"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Neplatný vstup: očakávané instanceof ${issue3.expected}, obdržané ${received}`;
-        }
-        return `Neplatný vstup: očakávané ${expected}, obdržané ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Neplatný vstup: očakávané ${stringifyPrimitive(issue3.values[0])}`;
-        return `Neplatný vstup: očakávaná jedna z hodnôt ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Hodnota je príliš veľká: ${issue3.origin ?? "hodnota"} musí mať ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "prvkov"}`;
-        }
-        return `Hodnota je príliš veľká: ${issue3.origin ?? "hodnota"} musí byť ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Hodnota je príliš malá: ${issue3.origin ?? "hodnota"} musí mať ${adj}${issue3.minimum.toString()} ${sizing.unit ?? "prvkov"}`;
-        }
-        return `Hodnota je príliš malá: ${issue3.origin ?? "hodnota"} musí byť ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Neplatný reťazec: musí začínať na "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Neplatný reťazec: musí končiť na "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Neplatný reťazec: musí obsahovať "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Neplatný reťazec: musí zodpovedať vzoru ${_issue.pattern}`;
-        return `Neplatný formát ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Neplatné číslo: musí byť násobkom ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Neznáme klúče: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Neplatný klúč v ${issue3.origin}`;
-      case "invalid_union":
-        return "Neplatný vstup";
-      case "invalid_element":
-        return `Neplatná hodnota v ${issue3.origin}`;
-      default:
-        return `Neplatný vstup`;
-    }
-  };
-};
-function sk_default() {
-  return {
-    localeError: error47()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/sl.js
-var error48 = () => {
-  const Sizable = {
-    string: { unit: "znakov", verb: "imeti" },
-    file: { unit: "bajtov", verb: "imeti" },
-    array: { unit: "elementov", verb: "imeti" },
-    set: { unit: "elementov", verb: "imeti" },
-    map: { unit: "elementov", verb: "imeti" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "vnos",
-    email: "e-poštni naslov",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO datum in čas",
-    date: "ISO datum",
-    time: "ISO čas",
-    duration: "ISO trajanje",
-    ipv4: "IPv4 naslov",
-    ipv6: "IPv6 naslov",
-    mac: "MAC naslov",
-    cidrv4: "obseg IPv4",
-    cidrv6: "obseg IPv6",
-    base64: "base64 kodiran niz",
-    base64url: "base64url kodiran niz",
-    json_string: "JSON niz",
-    e164: "E.164 številka",
-    credit_card: "številka kreditne kartice",
-    currency_code: "koda valute",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "vnos"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "število",
-    array: "tabela"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Neveljaven vnos: pričakovano instanceof ${issue3.expected}, prejeto ${received}`;
-        }
-        return `Neveljaven vnos: pričakovano ${expected}, prejeto ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Neveljaven vnos: pričakovano ${stringifyPrimitive(issue3.values[0])}`;
-        return `Neveljavna možnost: pričakovano eno izmed ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Preveliko: pričakovano, da bo ${issue3.origin ?? "vrednost"} imelo ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "elementov"}`;
-        return `Preveliko: pričakovano, da bo ${issue3.origin ?? "vrednost"} ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Premajhno: pričakovano, da bo ${issue3.origin} imelo ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Premajhno: pričakovano, da bo ${issue3.origin} ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Neveljaven niz: mora se začeti z "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Neveljaven niz: mora se končati z "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Neveljaven niz: mora vsebovati "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Neveljaven niz: mora ustrezati vzorcu ${_issue.pattern}`;
-        return `Neveljaven ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Neveljavno število: mora biti večkratnik ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Neprepoznan${issue3.keys.length > 1 ? "i ključi" : " ključ"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Neveljaven ključ v ${issue3.origin}`;
-      case "invalid_union":
-        return "Neveljaven vnos";
-      case "invalid_element":
-        return `Neveljavna vrednost v ${issue3.origin}`;
-      default:
-        return "Neveljaven vnos";
-    }
-  };
-};
-function sl_default() {
-  return {
-    localeError: error48()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/sv.js
-var error49 = () => {
-  const Sizable = {
-    string: { unit: "tecken", verb: "att ha" },
-    file: { unit: "bytes", verb: "att ha" },
-    array: { unit: "objekt", verb: "att innehålla" },
-    set: { unit: "objekt", verb: "att innehålla" },
-    map: { unit: "objekt", verb: "att innehålla" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "reguljärt uttryck",
-    email: "e-postadress",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO-datum och tid",
-    date: "ISO-datum",
-    time: "ISO-tid",
-    duration: "ISO-varaktighet",
-    ipv4: "IPv4-adress",
-    ipv6: "IPv6-adress",
-    mac: "MAC-adress",
-    cidrv4: "IPv4-spektrum",
-    cidrv6: "IPv6-spektrum",
-    base64: "base64-kodad sträng",
-    base64url: "base64url-kodad sträng",
-    json_string: "JSON-sträng",
-    e164: "E.164-nummer",
-    credit_card: "kreditkortsnummer",
-    currency_code: "valutakod",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "mall-literal"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "antal",
-    array: "lista"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Ogiltig inmatning: förväntat instanceof ${issue3.expected}, fick ${received}`;
-        }
-        return `Ogiltig inmatning: förväntat ${expected}, fick ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Ogiltig inmatning: förväntat ${stringifyPrimitive(issue3.values[0])}`;
-        return `Ogiltigt val: förväntade en av ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `För stor(t): förväntade ${issue3.origin ?? "värdet"} att ha ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "element"}`;
-        }
-        return `För stor(t): förväntat ${issue3.origin ?? "värdet"} att ha ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `För lite(t): förväntade ${issue3.origin ?? "värdet"} att ha ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `För lite(t): förväntade ${issue3.origin ?? "värdet"} att ha ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `Ogiltig sträng: måste börja med "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `Ogiltig sträng: måste sluta med "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Ogiltig sträng: måste innehålla "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Ogiltig sträng: måste matcha mönstret "${_issue.pattern}"`;
-        return `Ogiltig(t) ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Ogiltigt tal: måste vara en multipel av ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `${issue3.keys.length > 1 ? "Okända nycklar" : "Okänd nyckel"}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Ogiltig nyckel i ${issue3.origin ?? "värdet"}`;
-      case "invalid_union":
-        return "Ogiltig input";
-      case "invalid_element":
-        return `Ogiltigt värde i ${issue3.origin ?? "värdet"}`;
-      default:
-        return `Ogiltig input`;
-    }
-  };
-};
-function sv_default() {
-  return {
-    localeError: error49()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ta.js
-var error50 = () => {
-  const Sizable = {
-    string: { unit: "எழுத்துக்கள்", verb: "கொண்டிருக்க வேண்டும்" },
-    file: { unit: "பைட்டுகள்", verb: "கொண்டிருக்க வேண்டும்" },
-    array: { unit: "உறுப்புகள்", verb: "கொண்டிருக்க வேண்டும்" },
-    set: { unit: "உறுப்புகள்", verb: "கொண்டிருக்க வேண்டும்" },
-    map: { unit: "உறுப்புகள்", verb: "கொண்டிருக்க வேண்டும்" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "உள்ளீடு",
-    email: "மின்னஞ்சல் முகவரி",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO தேதி நேரம்",
-    date: "ISO தேதி",
-    time: "ISO நேரம்",
-    duration: "ISO கால அளவு",
-    ipv4: "IPv4 முகவரி",
-    ipv6: "IPv6 முகவரி",
-    mac: "MAC முகவரி",
-    cidrv4: "IPv4 வரம்பு",
-    cidrv6: "IPv6 வரம்பு",
-    base64: "base64-encoded சரம்",
-    base64url: "base64url-encoded சரம்",
-    json_string: "JSON சரம்",
-    e164: "E.164 எண்",
-    credit_card: "கடன் அட்டை எண்",
-    currency_code: "நாணயக் குறியீடு",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "input"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "எண்",
-    array: "அணி",
-    null: "வெறுமை"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `தவறான உள்ளீடு: எதிர்பார்க்கப்பட்டது instanceof ${issue3.expected}, பெறப்பட்டது ${received}`;
-        }
-        return `தவறான உள்ளீடு: எதிர்பார்க்கப்பட்டது ${expected}, பெறப்பட்டது ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `தவறான உள்ளீடு: எதிர்பார்க்கப்பட்டது ${stringifyPrimitive(issue3.values[0])}`;
-        return `தவறான விருப்பம்: எதிர்பார்க்கப்பட்டது ${joinValues(issue3.values, "|")} இல் ஒன்று`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `மிக பெரியது: எதிர்பார்க்கப்பட்டது ${issue3.origin ?? "மதிப்பு"} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "உறுப்புகள்"} ஆக இருக்க வேண்டும்`;
-        }
-        return `மிக பெரியது: எதிர்பார்க்கப்பட்டது ${issue3.origin ?? "மதிப்பு"} ${adj}${issue3.maximum.toString()} ஆக இருக்க வேண்டும்`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `மிகச் சிறியது: எதிர்பார்க்கப்பட்டது ${issue3.origin} ${adj}${issue3.minimum.toString()} ${sizing.unit} ஆக இருக்க வேண்டும்`;
-        }
-        return `மிகச் சிறியது: எதிர்பார்க்கப்பட்டது ${issue3.origin} ${adj}${issue3.minimum.toString()} ஆக இருக்க வேண்டும்`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `தவறான சரம்: "${_issue.prefix}" இல் தொடங்க வேண்டும்`;
-        if (_issue.format === "ends_with")
-          return `தவறான சரம்: "${_issue.suffix}" இல் முடிவடைய வேண்டும்`;
-        if (_issue.format === "includes")
-          return `தவறான சரம்: "${_issue.includes}" ஐ உள்ளடக்க வேண்டும்`;
-        if (_issue.format === "regex")
-          return `தவறான சரம்: ${_issue.pattern} முறைபாட்டுடன் பொருந்த வேண்டும்`;
-        return `தவறான ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `தவறான எண்: ${issue3.divisor} இன் பலமாக இருக்க வேண்டும்`;
-      case "unrecognized_keys":
-        return `அடையாளம் தெரியாத விசை${issue3.keys.length > 1 ? "கள்" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `${issue3.origin} இல் தவறான விசை`;
-      case "invalid_union":
-        return "தவறான உள்ளீடு";
-      case "invalid_element":
-        return `${issue3.origin} இல் தவறான மதிப்பு`;
-      default:
-        return `தவறான உள்ளீடு`;
-    }
-  };
-};
-function ta_default() {
-  return {
-    localeError: error50()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/tg.js
-var error51 = () => {
-  const Sizable = {
-    string: { unit: "аломат", verb: "дошта бошад" },
-    file: { unit: "байт", verb: "дошта бошад" },
-    array: { unit: "унсур", verb: "дошта бошад" },
-    set: { unit: "унсур", verb: "дошта бошад" },
-    map: { unit: "сабт", verb: "дошта бошад" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "вуруд",
-    email: "суроғаи email",
-    url: "URL",
-    emoji: "эмоҷи",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "санаву вақти ISO",
-    date: "санаи ISO",
-    time: "вақти ISO",
-    duration: "давомнокии ISO",
-    ipv4: "суроғаи IPv4",
-    ipv6: "суроғаи IPv6",
-    mac: "суроғаи MAC",
-    cidrv4: "маҳдудаи IPv4",
-    cidrv6: "маҳдудаи IPv6",
-    base64: "сатри дар формати base64",
-    base64url: "сатри дар формати base64url",
-    json_string: "сатри JSON",
-    e164: "рақами E.164",
-    credit_card: "рақами корти кредитӣ",
-    currency_code: "рамзи асъор",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "вуруд"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "рақам",
-    string: "сатр",
-    array: "массив",
-    object: "объект",
-    date: "сана"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        return `Вуруди нодуруст: ${expected} интизор мерафт, ${received} гирифта шуд`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Вуруди нодуруст: ${stringifyPrimitive(issue3.values[0])} интизор мерафт`;
-        return `Интихоби нодуруст: яке аз ${joinValues(issue3.values, "|")} интизор мерафт`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Хеле калон: ${issue3.origin ?? "қимат"} бояд ${adj}${issue3.maximum.toString()} ${sizing.unit} ${sizing.verb}`;
-        return `Хеле калон: ${issue3.origin ?? "қимат"} бояд ${adj}${issue3.maximum.toString()} бошад`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Хеле хурд: ${issue3.origin} бояд ${adj}${issue3.minimum.toString()} ${sizing.unit} ${sizing.verb}`;
-        return `Хеле хурд: ${issue3.origin} бояд ${adj}${issue3.minimum.toString()} бошад`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Сатри нодуруст: бояд бо "${_issue.prefix}" оғоз шавад`;
-        if (_issue.format === "ends_with")
-          return `Сатри нодуруст: бояд бо "${_issue.suffix}" анҷом ёбад`;
-        if (_issue.format === "includes")
-          return `Сатри нодуруст: бояд "${_issue.includes}"-ро дар бар гирад`;
-        if (_issue.format === "regex")
-          return `Сатри нодуруст: бояд ба намунаи ${_issue.pattern} мувофиқат кунад`;
-        return `${FormatDictionary[_issue.format] ?? issue3.format}-и нодуруст`;
-      }
-      case "not_multiple_of":
-        return `Рақами нодуруст: бояд ба ${issue3.divisor} бе бақия тақсим шавад`;
-      case "unrecognized_keys":
-        return `Калид${issue3.keys.length > 1 ? "ҳои" : "и"} номаълум: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Калиди нодуруст дар ${issue3.origin}`;
-      case "invalid_union":
-        if (issue3.options && Array.isArray(issue3.options) && issue3.options.length > 0) {
-          const opts = issue3.options.map((o) => `'${o}'`).join(" | ");
-          return `Қимати нодурусти дискриминатор: ${opts} интизор мерафт`;
-        }
-        return "Вуруди нодуруст";
-      case "invalid_element":
-        return `Қимати нодуруст дар ${issue3.origin}`;
-      default:
-        return `Вуруди нодуруст`;
-    }
-  };
-};
-function tg_default() {
-  return {
-    localeError: error51()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/th.js
-var error52 = () => {
-  const Sizable = {
-    string: { unit: "ตัวอักษร", verb: "ควรมี" },
-    file: { unit: "ไบต์", verb: "ควรมี" },
-    array: { unit: "รายการ", verb: "ควรมี" },
-    set: { unit: "รายการ", verb: "ควรมี" },
-    map: { unit: "รายการ", verb: "ควรมี" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ข้อมูลที่ป้อน",
-    email: "ที่อยู่อีเมล",
-    url: "URL",
-    emoji: "อิโมจิ",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "วันที่เวลาแบบ ISO",
-    date: "วันที่แบบ ISO",
-    time: "เวลาแบบ ISO",
-    duration: "ช่วงเวลาแบบ ISO",
-    ipv4: "ที่อยู่ IPv4",
-    ipv6: "ที่อยู่ IPv6",
-    mac: "ที่อยู่ MAC",
-    cidrv4: "ช่วง IP แบบ IPv4",
-    cidrv6: "ช่วง IP แบบ IPv6",
-    base64: "ข้อความแบบ Base64",
-    base64url: "ข้อความแบบ Base64 สำหรับ URL",
-    json_string: "ข้อความแบบ JSON",
-    e164: "เบอร์โทรศัพท์ระหว่างประเทศ (E.164)",
-    credit_card: "หมายเลขบัตรเครดิต",
-    currency_code: "รหัสสกุลเงิน",
-    iban: "IBAN",
-    jwt: "โทเคน JWT",
-    template_literal: "ข้อมูลที่ป้อน"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "ตัวเลข",
-    array: "อาร์เรย์ (Array)",
-    null: "ไม่มีค่า (null)"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `ประเภทข้อมูลไม่ถูกต้อง: ควรเป็น instanceof ${issue3.expected} แต่ได้รับ ${received}`;
-        }
-        return `ประเภทข้อมูลไม่ถูกต้อง: ควรเป็น ${expected} แต่ได้รับ ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `ค่าไม่ถูกต้อง: ควรเป็น ${stringifyPrimitive(issue3.values[0])}`;
-        return `ตัวเลือกไม่ถูกต้อง: ควรเป็นหนึ่งใน ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "ไม่เกิน" : "น้อยกว่า";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `เกินกำหนด: ${issue3.origin ?? "ค่า"} ควรมี${adj} ${issue3.maximum.toString()} ${sizing.unit ?? "รายการ"}`;
-        return `เกินกำหนด: ${issue3.origin ?? "ค่า"} ควรมี${adj} ${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? "อย่างน้อย" : "มากกว่า";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `น้อยกว่ากำหนด: ${issue3.origin} ควรมี${adj} ${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `น้อยกว่ากำหนด: ${issue3.origin} ควรมี${adj} ${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `รูปแบบไม่ถูกต้อง: ข้อความต้องขึ้นต้นด้วย "${_issue.prefix}"`;
-        }
-        if (_issue.format === "ends_with")
-          return `รูปแบบไม่ถูกต้อง: ข้อความต้องลงท้ายด้วย "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `รูปแบบไม่ถูกต้อง: ข้อความต้องมี "${_issue.includes}" อยู่ในข้อความ`;
-        if (_issue.format === "regex")
-          return `รูปแบบไม่ถูกต้อง: ต้องตรงกับรูปแบบที่กำหนด ${_issue.pattern}`;
-        return `รูปแบบไม่ถูกต้อง: ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `ตัวเลขไม่ถูกต้อง: ต้องเป็นจำนวนที่หารด้วย ${issue3.divisor} ได้ลงตัว`;
-      case "unrecognized_keys":
-        return `พบคีย์ที่ไม่รู้จัก: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `คีย์ไม่ถูกต้องใน ${issue3.origin}`;
-      case "invalid_union":
-        return "ข้อมูลไม่ถูกต้อง: ไม่ตรงกับรูปแบบยูเนียนที่กำหนดไว้";
-      case "invalid_element":
-        return `ข้อมูลไม่ถูกต้องใน ${issue3.origin}`;
-      default:
-        return `ข้อมูลไม่ถูกต้อง`;
-    }
-  };
-};
-function th_default() {
-  return {
-    localeError: error52()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/tk.js
-var error53 = () => {
-  const Sizable = {
-    string: { unit: "simwol", verb: "bolmaly" },
-    file: { unit: "baýt", verb: "bolmaly" },
-    array: { unit: "elementler", verb: "bolmaly" },
-    set: { unit: "elementler", verb: "bolmaly" },
-    map: { unit: "elementler", verb: "bolmaly" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "giriş",
-    email: "e-poçta salgysy",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO sene we wagt",
-    date: "ISO sene",
-    time: "ISO wagt",
-    duration: "ISO wagt aralygy",
-    ipv4: "IPv4 salgysy",
-    ipv6: "IPv6 salgysy",
-    mac: "MAC salgysy",
-    cidrv4: "IPv4 aralygy",
-    cidrv6: "IPv6 aralygy",
-    base64: "base64 bilen şifrlenen setir",
-    base64url: "base64url bilen şifrlenen setir",
-    json_string: "JSON setiri",
-    e164: "E.164 nomeri",
-    credit_card: "kredit kartynyň nomeri",
-    currency_code: "walýuta kody",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "şablon"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        return `Nädogry baha: garaşylan ${expected} ýerine ${received} alyndy`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Nädogry baha: ${stringifyPrimitive(issue3.values[0])} bolmaly`;
-        return `Nädogry saýlaw: aşakdakylardan biri bolmaly: ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Has uly: garaşylýan ${issue3.origin ?? "baha"} ${adj} ${issue3.maximum.toString()} ${sizing.unit ?? "element"}`;
-        return `Has uly: garaşylýan ${issue3.origin ?? "baha"} ${adj} ${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Has kiçi: garaşylýan ${issue3.origin} ${adj} ${issue3.minimum.toString()} ${sizing.unit}`;
-        return `Has kiçi: garaşylýan ${issue3.origin} ${adj} ${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Nädogry setir: "${_issue.prefix}" bilen başlamaly`;
-        if (_issue.format === "ends_with")
-          return `Nädogry setir: "${_issue.suffix}" bilen gutarmaly`;
-        if (_issue.format === "includes")
-          return `Nädogry setir: "${_issue.includes}" saklamaly`;
-        if (_issue.format === "regex")
-          return `Nädogry setir: ${_issue.pattern} nusga laýyk bolmaly`;
-        return `Nädogry ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Nädogry san: ${issue3.divisor} bilen galyndysyz bölünmeli`;
-      case "unrecognized_keys":
-        return `Tanalmaýan açar${issue3.keys.length > 1 ? "lar" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `${issue3.origin} içinde nädogry açar`;
-      case "invalid_union":
-        return "Nädogry baha";
-      case "invalid_element":
-        return `${issue3.origin} içinde nädogry baha`;
-      default:
-        return `Nädogry baha`;
-    }
-  };
-};
-function tk_default() {
-  return {
-    localeError: error53()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/tr.js
-var error54 = () => {
-  const Sizable = {
-    string: { unit: "karakter", verb: "olmalı" },
-    file: { unit: "bayt", verb: "olmalı" },
-    array: { unit: "öğe", verb: "olmalı" },
-    set: { unit: "öğe", verb: "olmalı" },
-    map: { unit: "öğe", verb: "olmalı" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "girdi",
-    email: "e-posta adresi",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO tarih ve saat",
-    date: "ISO tarih",
-    time: "ISO saat",
-    duration: "ISO süre",
-    ipv4: "IPv4 adresi",
-    ipv6: "IPv6 adresi",
-    mac: "MAC adresi",
-    cidrv4: "IPv4 aralığı",
-    cidrv6: "IPv6 aralığı",
-    base64: "base64 ile şifrelenmiş metin",
-    base64url: "base64url ile şifrelenmiş metin",
-    json_string: "JSON dizesi",
-    e164: "E.164 sayısı",
-    credit_card: "kredi kartı numarası",
-    currency_code: "para birimi kodu",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "Şablon dizesi"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Geçersiz değer: beklenen instanceof ${issue3.expected}, alınan ${received}`;
-        }
-        return `Geçersiz değer: beklenen ${expected}, alınan ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Geçersiz değer: beklenen ${stringifyPrimitive(issue3.values[0])}`;
-        return `Geçersiz seçenek: aşağıdakilerden biri olmalı: ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Çok büyük: beklenen ${issue3.origin ?? "değer"} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "öğe"}`;
-        return `Çok büyük: beklenen ${issue3.origin ?? "değer"} ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Çok küçük: beklenen ${issue3.origin} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        return `Çok küçük: beklenen ${issue3.origin} ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Geçersiz metin: "${_issue.prefix}" ile başlamalı`;
-        if (_issue.format === "ends_with")
-          return `Geçersiz metin: "${_issue.suffix}" ile bitmeli`;
-        if (_issue.format === "includes")
-          return `Geçersiz metin: "${_issue.includes}" içermeli`;
-        if (_issue.format === "regex")
-          return `Geçersiz metin: ${_issue.pattern} desenine uymalı`;
-        return `Geçersiz ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Geçersiz sayı: ${issue3.divisor} ile tam bölünebilmeli`;
-      case "unrecognized_keys":
-        return `Tanınmayan anahtar${issue3.keys.length > 1 ? "lar" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `${issue3.origin} içinde geçersiz anahtar`;
-      case "invalid_union":
-        return "Geçersiz değer";
-      case "invalid_element":
-        return `${issue3.origin} içinde geçersiz değer`;
-      default:
-        return `Geçersiz değer`;
-    }
-  };
-};
-function tr_default() {
-  return {
-    localeError: error54()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/uk.js
-var error55 = () => {
-  const Sizable = {
-    string: { unit: "символів", verb: "матиме" },
-    file: { unit: "байтів", verb: "матиме" },
-    array: { unit: "елементів", verb: "матиме" },
-    set: { unit: "елементів", verb: "матиме" },
-    map: { unit: "елементів", verb: "матиме" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "вхідні дані",
-    email: "адреса електронної пошти",
-    url: "URL",
-    emoji: "емодзі",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "дата та час ISO",
-    date: "дата ISO",
-    time: "час ISO",
-    duration: "тривалість ISO",
-    ipv4: "адреса IPv4",
-    ipv6: "адреса IPv6",
-    mac: "адреса MAC",
-    cidrv4: "діапазон IPv4",
-    cidrv6: "діапазон IPv6",
-    base64: "рядок у кодуванні base64",
-    base64url: "рядок у кодуванні base64url",
-    json_string: "рядок JSON",
-    e164: "номер E.164",
-    credit_card: "номер кредитної картки",
-    currency_code: "код валюти",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "вхідні дані"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "число",
-    array: "масив"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Неправильні вхідні дані: очікується instanceof ${issue3.expected}, отримано ${received}`;
-        }
-        return `Неправильні вхідні дані: очікується ${expected}, отримано ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Неправильні вхідні дані: очікується ${stringifyPrimitive(issue3.values[0])}`;
-        return `Неправильна опція: очікується одне з ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Занадто велике: очікується, що ${issue3.origin ?? "значення"} ${sizing.verb} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "елементів"}`;
-        return `Занадто велике: очікується, що ${issue3.origin ?? "значення"} буде ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Занадто мале: очікується, що ${issue3.origin} ${sizing.verb} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Занадто мале: очікується, що ${issue3.origin} буде ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Неправильний рядок: повинен починатися з "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Неправильний рядок: повинен закінчуватися на "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Неправильний рядок: повинен містити "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Неправильний рядок: повинен відповідати шаблону ${_issue.pattern}`;
-        return `Неправильний ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Неправильне число: повинно бути кратним ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Нерозпізнаний ключ${issue3.keys.length > 1 ? "і" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Неправильний ключ у ${issue3.origin}`;
-      case "invalid_union":
-        return "Неправильні вхідні дані";
-      case "invalid_element":
-        return `Неправильне значення у ${issue3.origin}`;
-      default:
-        return `Неправильні вхідні дані`;
-    }
-  };
-};
-function uk_default() {
-  return {
-    localeError: error55()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ua.js
-function ua_default() {
-  return uk_default();
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ur.js
-var error56 = () => {
-  const Sizable = {
-    string: { unit: "حروف", verb: "ہونا" },
-    file: { unit: "بائٹس", verb: "ہونا" },
-    array: { unit: "آئٹمز", verb: "ہونا" },
-    set: { unit: "آئٹمز", verb: "ہونا" },
-    map: { unit: "آئٹمز", verb: "ہونا" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ان پٹ",
-    email: "ای میل ایڈریس",
-    url: "یو آر ایل",
-    emoji: "ایموجی",
-    uuid: "یو یو آئی ڈی",
-    uuidv4: "یو یو آئی ڈی وی 4",
-    uuidv6: "یو یو آئی ڈی وی 6",
-    nanoid: "نینو آئی ڈی",
-    guid: "جی یو آئی ڈی",
-    cuid: "سی یو آئی ڈی",
-    cuid2: "سی یو آئی ڈی 2",
-    ulid: "یو ایل آئی ڈی",
-    xid: "ایکس آئی ڈی",
-    ksuid: "کے ایس یو آئی ڈی",
-    datetime: "آئی ایس او ڈیٹ ٹائم",
-    date: "آئی ایس او تاریخ",
-    time: "آئی ایس او وقت",
-    duration: "آئی ایس او مدت",
-    ipv4: "آئی پی وی 4 ایڈریس",
-    ipv6: "آئی پی وی 6 ایڈریس",
-    mac: "ایم اے سی ایڈریس",
-    cidrv4: "آئی پی وی 4 رینج",
-    cidrv6: "آئی پی وی 6 رینج",
-    base64: "بیس 64 ان کوڈڈ سٹرنگ",
-    base64url: "بیس 64 یو آر ایل ان کوڈڈ سٹرنگ",
-    json_string: "جے ایس او این سٹرنگ",
-    e164: "ای 164 نمبر",
-    credit_card: "کریڈٹ کارڈ نمبر",
-    currency_code: "کرنسی کوڈ",
-    iban: "IBAN",
-    jwt: "جے ڈبلیو ٹی",
-    template_literal: "ان پٹ"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "نمبر",
-    array: "آرے",
-    null: "نل"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `غلط ان پٹ: instanceof ${issue3.expected} متوقع تھا، ${received} موصول ہوا`;
-        }
-        return `غلط ان پٹ: ${expected} متوقع تھا، ${received} موصول ہوا`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `غلط ان پٹ: ${stringifyPrimitive(issue3.values[0])} متوقع تھا`;
-        return `غلط آپشن: ${joinValues(issue3.values, "|")} میں سے ایک متوقع تھا`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `بہت بڑا: ${issue3.origin ?? "ویلیو"} کے ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "عناصر"} ہونے متوقع تھے`;
-        return `بہت بڑا: ${issue3.origin ?? "ویلیو"} کا ${adj}${issue3.maximum.toString()} ہونا متوقع تھا`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `بہت چھوٹا: ${issue3.origin} کے ${adj}${issue3.minimum.toString()} ${sizing.unit} ہونے متوقع تھے`;
-        }
-        return `بہت چھوٹا: ${issue3.origin} کا ${adj}${issue3.minimum.toString()} ہونا متوقع تھا`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `غلط سٹرنگ: "${_issue.prefix}" سے شروع ہونا چاہیے`;
-        }
-        if (_issue.format === "ends_with")
-          return `غلط سٹرنگ: "${_issue.suffix}" پر ختم ہونا چاہیے`;
-        if (_issue.format === "includes")
-          return `غلط سٹرنگ: "${_issue.includes}" شامل ہونا چاہیے`;
-        if (_issue.format === "regex")
-          return `غلط سٹرنگ: پیٹرن ${_issue.pattern} سے میچ ہونا چاہیے`;
-        return `غلط ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `غلط نمبر: ${issue3.divisor} کا مضاعف ہونا چاہیے`;
-      case "unrecognized_keys":
-        return `غیر تسلیم شدہ کی${issue3.keys.length > 1 ? "ز" : ""}: ${joinValues(issue3.keys, "، ")}`;
-      case "invalid_key":
-        return `${issue3.origin} میں غلط کی`;
-      case "invalid_union":
-        return "غلط ان پٹ";
-      case "invalid_element":
-        return `${issue3.origin} میں غلط ویلیو`;
-      default:
-        return `غلط ان پٹ`;
-    }
-  };
-};
-function ur_default() {
-  return {
-    localeError: error56()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/uz.js
-var error57 = () => {
-  const Sizable = {
-    string: { unit: "belgi", verb: "bo‘lishi kerak" },
-    file: { unit: "bayt", verb: "bo‘lishi kerak" },
-    array: { unit: "element", verb: "bo‘lishi kerak" },
-    set: { unit: "element", verb: "bo‘lishi kerak" },
-    map: { unit: "yozuv", verb: "bo‘lishi kerak" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "kirish",
-    email: "elektron pochta manzili",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO sana va vaqti",
-    date: "ISO sana",
-    time: "ISO vaqt",
-    duration: "ISO davomiylik",
-    ipv4: "IPv4 manzil",
-    ipv6: "IPv6 manzil",
-    mac: "MAC manzil",
-    cidrv4: "IPv4 diapazon",
-    cidrv6: "IPv6 diapazon",
-    base64: "base64 kodlangan satr",
-    base64url: "base64url kodlangan satr",
-    json_string: "JSON satr",
-    e164: "E.164 raqam",
-    credit_card: "kredit karta raqami",
-    currency_code: "valyuta kodi",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "kirish"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "raqam",
-    array: "massiv"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Noto‘g‘ri kirish: kutilgan instanceof ${issue3.expected}, qabul qilingan ${received}`;
-        }
-        return `Noto‘g‘ri kirish: kutilgan ${expected}, qabul qilingan ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Noto‘g‘ri kirish: kutilgan ${stringifyPrimitive(issue3.values[0])}`;
-        return `Noto‘g‘ri variant: quyidagilardan biri kutilgan ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Juda katta: kutilgan ${issue3.origin ?? "qiymat"} ${adj}${issue3.maximum.toString()} ${sizing.unit} ${sizing.verb}`;
-        return `Juda katta: kutilgan ${issue3.origin ?? "qiymat"} ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Juda kichik: kutilgan ${issue3.origin} ${adj}${issue3.minimum.toString()} ${sizing.unit} ${sizing.verb}`;
-        }
-        return `Juda kichik: kutilgan ${issue3.origin} ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Noto‘g‘ri satr: "${_issue.prefix}" bilan boshlanishi kerak`;
-        if (_issue.format === "ends_with")
-          return `Noto‘g‘ri satr: "${_issue.suffix}" bilan tugashi kerak`;
-        if (_issue.format === "includes")
-          return `Noto‘g‘ri satr: "${_issue.includes}" ni o‘z ichiga olishi kerak`;
-        if (_issue.format === "regex")
-          return `Noto‘g‘ri satr: ${_issue.pattern} shabloniga mos kelishi kerak`;
-        return `Noto‘g‘ri ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Noto‘g‘ri raqam: ${issue3.divisor} ning karralisi bo‘lishi kerak`;
-      case "unrecognized_keys":
-        return `Noma’lum kalit${issue3.keys.length > 1 ? "lar" : ""}: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `${issue3.origin} dagi kalit noto‘g‘ri`;
-      case "invalid_union":
-        return "Noto‘g‘ri kirish";
-      case "invalid_element":
-        return `${issue3.origin} da noto‘g‘ri qiymat`;
-      default:
-        return `Noto‘g‘ri kirish`;
-    }
-  };
-};
-function uz_default() {
-  return {
-    localeError: error57()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/vi.js
-var error58 = () => {
-  const Sizable = {
-    string: { unit: "ký tự", verb: "có" },
-    file: { unit: "byte", verb: "có" },
-    array: { unit: "phần tử", verb: "có" },
-    set: { unit: "phần tử", verb: "có" },
-    map: { unit: "phần tử", verb: "có" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "đầu vào",
-    email: "địa chỉ email",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ngày giờ ISO",
-    date: "ngày ISO",
-    time: "giờ ISO",
-    duration: "khoảng thời gian ISO",
-    ipv4: "địa chỉ IPv4",
-    ipv6: "địa chỉ IPv6",
-    mac: "địa chỉ MAC",
-    cidrv4: "dải IPv4",
-    cidrv6: "dải IPv6",
-    base64: "chuỗi mã hóa base64",
-    base64url: "chuỗi mã hóa base64url",
-    json_string: "chuỗi JSON",
-    e164: "số E.164",
-    credit_card: "số thẻ tín dụng",
-    currency_code: "mã tiền tệ",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "đầu vào"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "số",
-    array: "mảng"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Đầu vào không hợp lệ: mong đợi instanceof ${issue3.expected}, nhận được ${received}`;
-        }
-        return `Đầu vào không hợp lệ: mong đợi ${expected}, nhận được ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Đầu vào không hợp lệ: mong đợi ${stringifyPrimitive(issue3.values[0])}`;
-        return `Tùy chọn không hợp lệ: mong đợi một trong các giá trị ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Quá lớn: mong đợi ${issue3.origin ?? "giá trị"} ${sizing.verb} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "phần tử"}`;
-        return `Quá lớn: mong đợi ${issue3.origin ?? "giá trị"} ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `Quá nhỏ: mong đợi ${issue3.origin} ${sizing.verb} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `Quá nhỏ: mong đợi ${issue3.origin} ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Chuỗi không hợp lệ: phải bắt đầu bằng "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Chuỗi không hợp lệ: phải kết thúc bằng "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Chuỗi không hợp lệ: phải bao gồm "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Chuỗi không hợp lệ: phải khớp với mẫu ${_issue.pattern}`;
-        return `${FormatDictionary[_issue.format] ?? issue3.format} không hợp lệ`;
-      }
-      case "not_multiple_of":
-        return `Số không hợp lệ: phải là bội số của ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Khóa không được nhận dạng: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Khóa không hợp lệ trong ${issue3.origin}`;
-      case "invalid_union":
-        return "Đầu vào không hợp lệ";
-      case "invalid_element":
-        return `Giá trị không hợp lệ trong ${issue3.origin}`;
-      default:
-        return `Đầu vào không hợp lệ`;
-    }
-  };
-};
-function vi_default() {
-  return {
-    localeError: error58()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/zh-CN.js
-var error59 = () => {
-  const Sizable = {
-    string: { unit: "字符", verb: "包含" },
-    file: { unit: "字节", verb: "包含" },
-    array: { unit: "项", verb: "包含" },
-    set: { unit: "项", verb: "包含" },
-    map: { unit: "项", verb: "包含" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "输入",
-    email: "电子邮件",
-    url: "URL",
-    emoji: "表情符号",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO日期时间",
-    date: "ISO日期",
-    time: "ISO时间",
-    duration: "ISO时长",
-    ipv4: "IPv4地址",
-    ipv6: "IPv6地址",
-    mac: "MAC地址",
-    cidrv4: "IPv4网段",
-    cidrv6: "IPv6网段",
-    base64: "base64编码字符串",
-    base64url: "base64url编码字符串",
-    json_string: "JSON字符串",
-    e164: "E.164号码",
-    credit_card: "信用卡号",
-    currency_code: "货币代码",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "输入"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "数字",
-    array: "数组",
-    null: "空值(null)"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `无效输入：期望 instanceof ${issue3.expected}，实际接收 ${received}`;
-        }
-        return `无效输入：期望 ${expected}，实际接收 ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `无效输入：期望 ${stringifyPrimitive(issue3.values[0])}`;
-        return `无效选项：期望以下之一 ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `数值过大：期望 ${issue3.origin ?? "值"} ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "个元素"}`;
-        return `数值过大：期望 ${issue3.origin ?? "值"} ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `数值过小：期望 ${issue3.origin} ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `数值过小：期望 ${issue3.origin} ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `无效字符串：必须以 "${_issue.prefix}" 开头`;
-        if (_issue.format === "ends_with")
-          return `无效字符串：必须以 "${_issue.suffix}" 结尾`;
-        if (_issue.format === "includes")
-          return `无效字符串：必须包含 "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `无效字符串：必须满足正则表达式 ${_issue.pattern}`;
-        return `无效${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `无效数字：必须是 ${issue3.divisor} 的倍数`;
-      case "unrecognized_keys":
-        return `出现未知的键(key): ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `${issue3.origin} 中的键(key)无效`;
-      case "invalid_union":
-        return "无效输入";
-      case "invalid_element":
-        return `${issue3.origin} 中包含无效值(value)`;
-      default:
-        return `无效输入`;
-    }
-  };
-};
-function zh_CN_default() {
-  return {
-    localeError: error59()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/zh-TW.js
-var error60 = () => {
-  const Sizable = {
-    string: { unit: "字元", verb: "擁有" },
-    file: { unit: "位元組", verb: "擁有" },
-    array: { unit: "項目", verb: "擁有" },
-    set: { unit: "項目", verb: "擁有" },
-    map: { unit: "項目", verb: "擁有" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "輸入",
-    email: "郵件地址",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "ISO 日期時間",
-    date: "ISO 日期",
-    time: "ISO 時間",
-    duration: "ISO 期間",
-    ipv4: "IPv4 位址",
-    ipv6: "IPv6 位址",
-    mac: "MAC 位址",
-    cidrv4: "IPv4 範圍",
-    cidrv6: "IPv6 範圍",
-    base64: "base64 編碼字串",
-    base64url: "base64url 編碼字串",
-    json_string: "JSON 字串",
-    e164: "E.164 數值",
-    credit_card: "信用卡號",
-    currency_code: "貨幣代碼",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "輸入"
-  };
-  const TypeDictionary = {
-    nan: "NaN"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `無效的輸入值：預期為 instanceof ${issue3.expected}，但收到 ${received}`;
-        }
-        return `無效的輸入值：預期為 ${expected}，但收到 ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `無效的輸入值：預期為 ${stringifyPrimitive(issue3.values[0])}`;
-        return `無效的選項：預期為以下其中之一 ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `數值過大：預期 ${issue3.origin ?? "值"} 應為 ${adj}${issue3.maximum.toString()} ${sizing.unit ?? "個元素"}`;
-        return `數值過大：預期 ${issue3.origin ?? "值"} 應為 ${adj}${issue3.maximum.toString()}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing) {
-          return `數值過小：預期 ${issue3.origin} 應為 ${adj}${issue3.minimum.toString()} ${sizing.unit}`;
-        }
-        return `數值過小：預期 ${issue3.origin} 應為 ${adj}${issue3.minimum.toString()}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with") {
-          return `無效的字串：必須以 "${_issue.prefix}" 開頭`;
-        }
-        if (_issue.format === "ends_with")
-          return `無效的字串：必須以 "${_issue.suffix}" 結尾`;
-        if (_issue.format === "includes")
-          return `無效的字串：必須包含 "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `無效的字串：必須符合格式 ${_issue.pattern}`;
-        return `無效的 ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `無效的數字：必須為 ${issue3.divisor} 的倍數`;
-      case "unrecognized_keys":
-        return `無法識別的鍵值${issue3.keys.length > 1 ? "們" : ""}：${joinValues(issue3.keys, "、")}`;
-      case "invalid_key":
-        return `${issue3.origin} 中有無效的鍵值`;
-      case "invalid_union":
-        return "無效的輸入值";
-      case "invalid_element":
-        return `${issue3.origin} 中有無效的值`;
-      default:
-        return `無效的輸入值`;
-    }
-  };
-};
-function zh_TW_default() {
-  return {
-    localeError: error60()
-  };
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/yo.js
-var error61 = () => {
-  const Sizable = {
-    string: { unit: "àmi", verb: "ní" },
-    file: { unit: "bytes", verb: "ní" },
-    array: { unit: "nkan", verb: "ní" },
-    set: { unit: "nkan", verb: "ní" },
-    map: { unit: "nkan", verb: "ní" }
-  };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
-  }
-  const FormatDictionary = {
-    regex: "ẹ̀rọ ìbáwọlé",
-    email: "àdírẹ́sì ìmẹ́lì",
-    url: "URL",
-    emoji: "emoji",
-    uuid: "UUID",
-    uuidv4: "UUIDv4",
-    uuidv6: "UUIDv6",
-    nanoid: "nanoid",
-    guid: "GUID",
-    cuid: "cuid",
-    cuid2: "cuid2",
-    ulid: "ULID",
-    xid: "XID",
-    ksuid: "KSUID",
-    datetime: "àkókò ISO",
-    date: "ọjọ́ ISO",
-    time: "àkókò ISO",
-    duration: "àkókò tó pé ISO",
-    ipv4: "àdírẹ́sì IPv4",
-    ipv6: "àdírẹ́sì IPv6",
-    mac: "àdírẹ́sì MAC",
-    cidrv4: "àgbègbè IPv4",
-    cidrv6: "àgbègbè IPv6",
-    base64: "ọ̀rọ̀ tí a kọ́ ní base64",
-    base64url: "ọ̀rọ̀ base64url",
-    json_string: "ọ̀rọ̀ JSON",
-    e164: "nọ́mbà E.164",
-    credit_card: "nọmba kaadi gbese",
-    currency_code: "koodu owó",
-    iban: "IBAN",
-    jwt: "JWT",
-    template_literal: "ẹ̀rọ ìbáwọlé"
-  };
-  const TypeDictionary = {
-    nan: "NaN",
-    number: "nọ́mbà",
-    array: "akopọ"
-  };
-  return (issue3) => {
-    switch (issue3.code) {
-      case "invalid_type": {
-        const expected = TypeDictionary[issue3.expected] ?? issue3.expected;
-        const receivedType = parsedType(issue3.input);
-        const received = TypeDictionary[receivedType] ?? receivedType;
-        if (/^[A-Z]/.test(issue3.expected)) {
-          return `Ìbáwọlé aṣìṣe: a ní láti fi instanceof ${issue3.expected}, àmọ̀ a rí ${received}`;
-        }
-        return `Ìbáwọlé aṣìṣe: a ní láti fi ${expected}, àmọ̀ a rí ${received}`;
-      }
-      case "invalid_value":
-        if (issue3.values.length === 1)
-          return `Ìbáwọlé aṣìṣe: a ní láti fi ${stringifyPrimitive(issue3.values[0])}`;
-        return `Àṣàyàn aṣìṣe: yan ọ̀kan lára ${joinValues(issue3.values, "|")}`;
-      case "too_big": {
-        const adj = issue3.inclusive ? "<=" : "<";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Tó pọ̀ jù: a ní láti jẹ́ pé ${issue3.origin ?? "iye"} ${sizing.verb} ${adj}${issue3.maximum} ${sizing.unit}`;
-        return `Tó pọ̀ jù: a ní láti jẹ́ ${adj}${issue3.maximum}`;
-      }
-      case "too_small": {
-        const adj = issue3.inclusive ? ">=" : ">";
-        const sizing = getSizing(issue3.origin);
-        if (sizing)
-          return `Kéré ju: a ní láti jẹ́ pé ${issue3.origin} ${sizing.verb} ${adj}${issue3.minimum} ${sizing.unit}`;
-        return `Kéré ju: a ní láti jẹ́ ${adj}${issue3.minimum}`;
-      }
-      case "invalid_format": {
-        const _issue = issue3;
-        if (_issue.format === "starts_with")
-          return `Ọ̀rọ̀ aṣìṣe: gbọ́dọ̀ bẹ̀rẹ̀ pẹ̀lú "${_issue.prefix}"`;
-        if (_issue.format === "ends_with")
-          return `Ọ̀rọ̀ aṣìṣe: gbọ́dọ̀ parí pẹ̀lú "${_issue.suffix}"`;
-        if (_issue.format === "includes")
-          return `Ọ̀rọ̀ aṣìṣe: gbọ́dọ̀ ní "${_issue.includes}"`;
-        if (_issue.format === "regex")
-          return `Ọ̀rọ̀ aṣìṣe: gbọ́dọ̀ bá àpẹẹrẹ mu ${_issue.pattern}`;
-        return `Aṣìṣe: ${FormatDictionary[_issue.format] ?? issue3.format}`;
-      }
-      case "not_multiple_of":
-        return `Nọ́mbà aṣìṣe: gbọ́dọ̀ jẹ́ èyà pípín ti ${issue3.divisor}`;
-      case "unrecognized_keys":
-        return `Bọtìnì àìmọ̀: ${joinValues(issue3.keys, ", ")}`;
-      case "invalid_key":
-        return `Bọtìnì aṣìṣe nínú ${issue3.origin}`;
-      case "invalid_union":
-        return "Ìbáwọlé aṣìṣe";
-      case "invalid_element":
-        return `Iye aṣìṣe nínú ${issue3.origin}`;
-      default:
-        return "Ìbáwọlé aṣìṣe";
-    }
-  };
-};
-function yo_default() {
-  return {
-    localeError: error61()
+    localeError: error()
   };
 }
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/registries.js
 var _a2;
-var $output = /* @__PURE__ */ Symbol("ZodOutput");
-var $input = /* @__PURE__ */ Symbol("ZodInput");
 var $ZodRegistry = class {
   constructor() {
     this._map = /* @__PURE__ */ new WeakMap();
     this._idmap = /* @__PURE__ */ new Map();
   }
   add(schema, ..._meta) {
-    const meta3 = _meta[0];
-    this._map.set(schema, meta3);
-    if (meta3 && typeof meta3 === "object" && "id" in meta3) {
-      this._idmap.set(meta3.id, schema);
+    const meta2 = _meta[0];
+    this._map.set(schema, meta2);
+    if (meta2 && typeof meta2 === "object" && "id" in meta2) {
+      this._idmap.set(meta2.id, schema);
     }
     return this;
   }
@@ -26120,9 +16852,9 @@ var $ZodRegistry = class {
     return this;
   }
   remove(schema) {
-    const meta3 = this._map.get(schema);
-    if (meta3 && typeof meta3 === "object" && "id" in meta3) {
-      this._idmap.delete(meta3.id);
+    const meta2 = this._map.get(schema);
+    if (meta2 && typeof meta2 === "object" && "id" in meta2) {
+      this._idmap.delete(meta2.id);
     }
     this._map.delete(schema);
     return this;
@@ -26147,1616 +16879,6 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/compile.js
-var INVALID = Symbol.for("zod.compile.invalid");
-var FALLBACK_FLAG = Symbol.for("zod.compile.fallback");
-var ZodCompileAsyncError = class extends Error {
-  constructor(message = "z.compile does not support async refinements, transforms, or checks") {
-    super(message);
-    this.name = "ZodCompileAsyncError";
-  }
-};
-var ZodCompileUnsupportedError = class extends Error {
-  constructor(feature, islandable = true) {
-    super(`z.compile does not support ${feature}; this schema must use the runtime parser`);
-    this.name = "ZodCompileUnsupportedError";
-    this.islandable = islandable;
-  }
-};
-function compileValidator(schema, parser) {
-  try {
-    return compileFn(schema, { assertOnly: true });
-  } catch {
-    return parser;
-  }
-}
-function compile(schema, options) {
-  try {
-    const parser = compileFn(schema);
-    const clone2 = withParser(schema, parser);
-    clone2._zod.bag.validator = compileValidator(schema, parser);
-    return clone2;
-  } catch (err2) {
-    if (options?.strict)
-      throw err2;
-    return schema;
-  }
-}
-function withParser(schema, parser) {
-  if (isRecursiveSchema(schema)) {
-    throw new ZodCompileUnsupportedError("a schema whose subtree contains a reference cycle");
-  }
-  const clone2 = clone(schema);
-  const liveRun = schema._zod.run;
-  const originalRun = liveRun.__originalRun ?? liveRun;
-  const wrapped = (payload, ctx) => {
-    if (ctx?.async || ctx?.direction === "backward" || ctx?.skipChecks || ctx?.[FALLBACK_FLAG]) {
-      return originalRun(payload, ctx);
-    }
-    if (ctx && isBackEdge(ctx, payload.value)) {
-      return originalRun(payload, ctx);
-    }
-    const out = parser(payload.value);
-    if (out !== INVALID) {
-      payload.value = out;
-      return payload;
-    }
-    if (ctx)
-      ctx[FALLBACK_FLAG] = true;
-    return originalRun(payload, ctx);
-  };
-  wrapped.__originalRun = originalRun;
-  clone2._zod.bag.fallbackRun = originalRun;
-  clone2._zod.bag.validator = parser;
-  clone2._zod.run = wrapped;
-  if (!liveRun.__originalRun)
-    installCompiledUserMethods(clone2, schema, parser);
-  return clone2;
-}
-function installCompiledUserMethods(target, source, parser) {
-  const targetAny = target;
-  const sourceAny = source;
-  if (typeof sourceAny.safeParse === "function") {
-    const originalSafeParse = sourceAny.safeParse;
-    targetAny.safeParse = (data, params) => {
-      const out = parser(data);
-      if (out !== INVALID) {
-        return { success: true, data: out };
-      }
-      return originalSafeParse(data, params);
-    };
-  }
-  if (typeof sourceAny.parse === "function") {
-    const originalParse = sourceAny.parse;
-    targetAny.parse = (data, params) => {
-      const out = parser(data);
-      if (out !== INVALID) {
-        return out;
-      }
-      return originalParse(data, params);
-    };
-  }
-}
-function compileFn(schema, options) {
-  let recursive2 = true;
-  try {
-    recursive2 = isRecursiveSchema(schema);
-  } catch {
-  }
-  if (recursive2) {
-    throw new ZodCompileUnsupportedError("a schema whose subtree contains a reference cycle");
-  }
-  const ctx = {
-    constants: /* @__PURE__ */ new Map(),
-    constantCounter: 0,
-    varCounter: 0,
-    definite: true
-  };
-  const doc = new Doc(["input"]);
-  const outputAccessor = generateCheck(doc, ctx, schema, "input", !options?.assertOnly);
-  doc.write(outputAccessor === null ? `return true;` : `return ${outputAccessor};`);
-  const constantNames = ["INVALID", ...ctx.constants.keys()];
-  const constantValues = [INVALID, ...ctx.constants.values()];
-  const code = doc.content.join("\n");
-  const fullCode = options?.debug ? constantNames.length > 0 ? `// Constants: ${constantNames.join(", ")}
-${code}` : code : "";
-  const F = Function;
-  const factoryCode = `return (input) => {
-${code}
-}`;
-  let fn;
-  try {
-    const factory = new F(...constantNames, factoryCode);
-    fn = factory(...constantValues);
-  } catch (err2) {
-    throw new ZodCompileUnsupportedError(`this schema (generated code failed to evaluate: ${err2.message})`);
-  }
-  if (options?.debug) {
-    fn.code = fullCode;
-  }
-  fn.definite = ctx.definite;
-  return fn;
-}
-function addConstant(ctx, value) {
-  for (const [name2, v] of ctx.constants) {
-    if (v === value)
-      return name2;
-  }
-  const name = `c${ctx.constantCounter++}`;
-  ctx.constants.set(name, value);
-  return name;
-}
-function addUserConstant(ctx, fn) {
-  ctx.definite = false;
-  return addConstant(ctx, fn);
-}
-function newVar(ctx) {
-  return `v${ctx.varCounter++}`;
-}
-function runtimeRun(schema, value) {
-  const result = schema._zod.run({ value, issues: [] }, {});
-  if (result && typeof result.then === "function")
-    return INVALID;
-  const r = result;
-  return r.issues.length === 0 ? r.value : INVALID;
-}
-function compileChild(doc, ctx, schema, accessor, needsValue = true) {
-  const contentLen = doc.content.length;
-  const constantCount = ctx.constants.size;
-  const constantCounter = ctx.constantCounter;
-  const varCounter = ctx.varCounter;
-  try {
-    return generateCheck(doc, ctx, schema, accessor, needsValue);
-  } catch (err2) {
-    if (!(err2 instanceof ZodCompileUnsupportedError) || !err2.islandable)
-      throw err2;
-    doc.content.length = contentLen;
-    if (ctx.constants.size > constantCount) {
-      const trailing = Array.from(ctx.constants.keys()).slice(constantCount);
-      for (const k of trailing)
-        ctx.constants.delete(k);
-    }
-    ctx.constantCounter = constantCounter;
-    ctx.varCounter = varCounter;
-    return emitRuntimeIsland(doc, ctx, schema, accessor);
-  }
-}
-function emitRuntimeIsland(doc, ctx, schema, accessor) {
-  ctx.definite = false;
-  const schemaConst = addConstant(ctx, schema);
-  const runConst = addConstant(ctx, runtimeRun);
-  const outVar = newVar(ctx);
-  doc.write(`const ${outVar} = ${runConst}(${schemaConst}, ${accessor});`);
-  doc.write(`if (${outVar} === INVALID) return INVALID;`);
-  return outVar;
-}
-var WHEN_DEFAULTED_CHECKS = /* @__PURE__ */ new Set([
-  "max_size",
-  "min_size",
-  "size_equals",
-  "max_length",
-  "min_length",
-  "length_equals"
-]);
-function generateChecks(doc, ctx, schema, accessor) {
-  const schemaChecks = schema._zod.def.checks;
-  if (!schemaChecks || schemaChecks.length === 0)
-    return accessor;
-  let currentAccessor = accessor;
-  for (const check2 of schemaChecks) {
-    const def = check2._zod.def;
-    if (def.when && !WHEN_DEFAULTED_CHECKS.has(def.check)) {
-      throw new ZodCompileUnsupportedError(`check with a custom "when" condition`);
-    }
-    switch (def.check) {
-      case "greater_than":
-        generateGreaterThanCheck(doc, ctx, def, currentAccessor);
-        break;
-      case "less_than":
-        generateLessThanCheck(doc, ctx, def, currentAccessor);
-        break;
-      case "multiple_of":
-        generateMultipleOfCheck(doc, ctx, def, currentAccessor);
-        break;
-      case "number_format":
-        generateNumberFormatCheck(doc, def, currentAccessor);
-        break;
-      case "min_length": {
-        const min = numericOperand(def.minimum, "min_length");
-        const len = codePointLengthVar(doc, ctx, currentAccessor, `${currentAccessor}.length >= ${min} && ${currentAccessor}.length < ${def.minimum * 2}`);
-        doc.write(`if (${len} < ${min}) return INVALID;`);
-        break;
-      }
-      case "max_length": {
-        const max = numericOperand(def.maximum, "max_length");
-        const len = codePointLengthVar(doc, ctx, currentAccessor, `${currentAccessor}.length > ${max}`);
-        doc.write(`if (${len} > ${max}) return INVALID;`);
-        break;
-      }
-      case "length_equals": {
-        const exact = numericOperand(def.length, "length_equals");
-        const len = codePointLengthVar(doc, ctx, currentAccessor, `${currentAccessor}.length >= ${exact} && ${currentAccessor}.length <= ${def.length * 2}`);
-        doc.write(`if (${len} !== ${exact}) return INVALID;`);
-        break;
-      }
-      case "min_size":
-        doc.write(`if (${currentAccessor}.size < ${numericOperand(def.minimum, "min_size")}) return INVALID;`);
-        break;
-      case "max_size":
-        doc.write(`if (${currentAccessor}.size > ${numericOperand(def.maximum, "max_size")}) return INVALID;`);
-        break;
-      case "size_equals":
-        doc.write(`if (${currentAccessor}.size !== ${numericOperand(def.size, "size_equals")}) return INVALID;`);
-        break;
-      case "string_format":
-        currentAccessor = generateStringFormatCheck(doc, ctx, def, currentAccessor);
-        break;
-      case "custom":
-        currentAccessor = generateCustomRefineCheck(doc, ctx, check2, currentAccessor);
-        break;
-      case "bigint_format":
-        generateBigIntFormatCheck(doc, def, currentAccessor);
-        break;
-      case "mime_type":
-        generateMimeTypeCheck(doc, ctx, def, currentAccessor);
-        break;
-      case "property":
-        generatePropertyCheck(doc, ctx, def, currentAccessor);
-        break;
-      case "properties":
-        generatePropertiesChecks(doc, ctx, def, currentAccessor);
-        break;
-      case "overwrite": {
-        const newAccessor = newVar(ctx);
-        generateOverwriteCheck(doc, ctx, check2, currentAccessor, newAccessor);
-        currentAccessor = newAccessor;
-        break;
-      }
-      default: {
-        void def;
-        throw new ZodCompileUnsupportedError(`check type ${def.check}`);
-      }
-    }
-  }
-  return currentAccessor;
-}
-function codePointLengthVar(doc, ctx, accessor, inDoubt) {
-  const cpLen = addConstant(ctx, codePointLength);
-  const v = newVar(ctx);
-  doc.write(`const ${v} = typeof ${accessor} === "string" && ${inDoubt} ? ${cpLen}(${accessor}) : ${accessor}.length;`);
-  return v;
-}
-function numericOperand(value, label) {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new ZodCompileUnsupportedError(`${label} bound of type ${typeof value}`);
-  }
-  return `${value}`;
-}
-function comparisonOperand(ctx, value) {
-  if (typeof value === "bigint")
-    return `${value}n`;
-  if (typeof value === "number") {
-    if (Number.isNaN(value))
-      throw new ZodCompileUnsupportedError("comparison check with NaN bound");
-    return `${value}`;
-  }
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) {
-      throw new ZodCompileUnsupportedError("comparison check with Invalid Date bound");
-    }
-    return addConstant(ctx, value);
-  }
-  throw new ZodCompileUnsupportedError(`comparison check bound of type ${typeof value}`);
-}
-function generateGreaterThanCheck(doc, ctx, def, accessor) {
-  const op = def.inclusive ? "<" : "<=";
-  doc.write(`if (${accessor} ${op} ${comparisonOperand(ctx, def.value)}) return INVALID;`);
-}
-function generateLessThanCheck(doc, ctx, def, accessor) {
-  const op = def.inclusive ? ">" : ">=";
-  doc.write(`if (${accessor} ${op} ${comparisonOperand(ctx, def.value)}) return INVALID;`);
-}
-function generateMultipleOfCheck(doc, ctx, def, accessor) {
-  if (typeof def.value === "bigint") {
-    if (def.value === BigInt(0))
-      throw new ZodCompileUnsupportedError("multiple_of check with a zero divisor");
-    doc.write(`if (${accessor} % ${def.value}n !== 0n) return INVALID;`);
-  } else {
-    const remainder = addConstant(ctx, floatSafeRemainder);
-    doc.write(`if (${remainder}(${accessor}, ${numericOperand(def.value, "multiple_of")}) !== 0) return INVALID;`);
-  }
-}
-function generateNumberFormatCheck(doc, def, accessor) {
-  const format3 = def.format;
-  switch (format3) {
-    case "safeint":
-      doc.write(`if (!Number.isSafeInteger(${accessor})) return INVALID;`);
-      break;
-    case "int32":
-      doc.write(`if (!Number.isInteger(${accessor}) || ${accessor} < -2147483648 || ${accessor} > 2147483647) return INVALID;`);
-      break;
-    case "uint32":
-      doc.write(`if (!Number.isInteger(${accessor}) || ${accessor} < 0 || ${accessor} > 4294967295) return INVALID;`);
-      break;
-    case "float32":
-      doc.write(`if (!Number.isFinite(${accessor}) || ${accessor} < -3.4028234663852886e38 || ${accessor} > 3.4028234663852886e38) return INVALID;`);
-      break;
-    case "float64":
-      doc.write(`if (!Number.isFinite(${accessor})) return INVALID;`);
-      break;
-    default: {
-      void format3;
-      throw new ZodCompileUnsupportedError(`number format ${format3}`);
-    }
-  }
-}
-function generateBigIntFormatCheck(doc, def, accessor) {
-  const format3 = def.format;
-  if (!format3)
-    return;
-  switch (format3) {
-    case "int64":
-      doc.write(`if (${accessor} < -9223372036854775808n || ${accessor} > 9223372036854775807n) return INVALID;`);
-      break;
-    case "uint64":
-      doc.write(`if (${accessor} < 0n || ${accessor} > 18446744073709551615n) return INVALID;`);
-      break;
-    default: {
-      void format3;
-      throw new ZodCompileUnsupportedError(`bigint format ${format3}`);
-    }
-  }
-}
-function generateMimeTypeCheck(doc, ctx, def, accessor) {
-  const mimeTypes = def.mime;
-  if (mimeTypes && mimeTypes.length > 0) {
-    const mimeSet = addConstant(ctx, new Set(mimeTypes));
-    doc.write(`if (!${mimeSet}.has(${accessor}.type)) return INVALID;`);
-  }
-}
-function generatePropertiesChecks(doc, ctx, def, accessor) {
-  if (def.when) {
-    throw new ZodCompileUnsupportedError(`check with a custom "when" condition`);
-  }
-  doc.write(`if (${accessor} == null) return INVALID;`);
-  const shape = def.shape;
-  for (const key of Reflect.ownKeys(shape)) {
-    const keyExpr = typeof key === "symbol" ? addConstant(ctx, key) : esc(key);
-    const inputVar = newVar(ctx);
-    doc.write(`const ${inputVar} = ${accessor}[${keyExpr}];`);
-    compileChild(doc, ctx, shape[key], inputVar, false);
-  }
-}
-function generatePropertyCheck(doc, ctx, def, accessor) {
-  const propAccessor = `${accessor}[${JSON.stringify(def.property)}]`;
-  generateCheck(doc, ctx, def.schema, propAccessor);
-}
-function generateOverwriteCheck(doc, ctx, check2, currentAccessor, newAccessor) {
-  const tx = check2._zod.def.tx;
-  if (!tx) {
-    throw new ZodCompileUnsupportedError("overwrite check without a transform function");
-  }
-  if (isAsyncFunction(tx)) {
-    throw new ZodCompileAsyncError("z.compile: async overwrite transforms are not supported");
-  }
-  const txConst = addConstant(ctx, tx);
-  doc.write(`const ${newAccessor} = ${txConst}(${currentAccessor});`);
-}
-function throwAsync() {
-  throw new $ZodAsyncError();
-}
-function pushIssue(issue3) {
-  this.issues.push(issue3);
-}
-function generateCustomRefineCheck(doc, ctx, check2, accessor) {
-  const def = check2._zod.def;
-  if (def.fn) {
-    if (isAsyncFunction(def.fn)) {
-      throw new ZodCompileAsyncError("z.compile: async .refine() predicates are not supported");
-    }
-    const fnConst = addUserConstant(ctx, def.fn);
-    const throwAsyncConst = addConstant(ctx, throwAsync);
-    const resVar = newVar(ctx);
-    doc.write(`const ${resVar} = ${fnConst}(${accessor});`);
-    doc.write(`if (${resVar} instanceof Promise) ${throwAsyncConst}();`);
-    doc.write(`if (!${resVar}) return INVALID;`);
-    return accessor;
-  }
-  if (check2._zod.check) {
-    if (isAsyncFunction(check2._zod.check)) {
-      throw new ZodCompileAsyncError("z.compile: async .superRefine() / check functions are not supported");
-    }
-    const checkFn = check2._zod.check;
-    const helperFn = (value) => {
-      const fakePayload = { value, issues: [], addIssue: pushIssue };
-      const result = checkFn(fakePayload);
-      if (result instanceof Promise)
-        throwAsync();
-      return fakePayload.issues.length === 0 ? fakePayload.value : INVALID;
-    };
-    const helperConst = addUserConstant(ctx, helperFn);
-    const outVar = newVar(ctx);
-    doc.write(`const ${outVar} = ${helperConst}(${accessor});`);
-    doc.write(`if (${outVar} === INVALID) return INVALID;`);
-    return outVar;
-  }
-  throw new ZodCompileUnsupportedError("custom check without a predicate or check function");
-}
-var PATTERN_IS_COMPLETE = /* @__PURE__ */ new Set([
-  "cidrv4",
-  "cuid",
-  "cuid2",
-  "date",
-  "datetime",
-  "duration",
-  "e164",
-  "email",
-  "emoji",
-  "ends_with",
-  "guid",
-  "includes",
-  "ipv4",
-  "ksuid",
-  "lowercase",
-  "mac",
-  "nanoid",
-  "regex",
-  "starts_with",
-  "time",
-  "ulid",
-  "uppercase",
-  "uuid",
-  "xid"
-]);
-function generateStringFormatCheck(doc, ctx, def, accessor, needsValue = true) {
-  const fmt = def.format;
-  if (fmt === "base64") {
-    const validator = addConstant(ctx, isValidBase64);
-    doc.write(`if (!${validator}(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  if (fmt === "base64url") {
-    const validator = addConstant(ctx, isValidBase64URL);
-    doc.write(`if (!${validator}(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  if (fmt === "jwt") {
-    const validator = addConstant(ctx, isValidJWT);
-    const alg = addConstant(ctx, def.alg ?? null);
-    doc.write(`if (!${validator}(${accessor}, ${alg})) return INVALID;`);
-    return accessor;
-  }
-  if (fmt === "ipv6") {
-    const validator = addConstant(ctx, isValidIPv6);
-    doc.write(`if (!${validator}(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  if (fmt === "cidrv6") {
-    const validator = addConstant(ctx, isValidCIDRv6);
-    doc.write(`if (!${validator}(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  if (fmt === "credit_card") {
-    const validator = addConstant(ctx, isValidCreditCard);
-    doc.write(`if (!${validator}(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  if (fmt === "iban") {
-    const validator = addConstant(ctx, isValidIBAN);
-    doc.write(`if (!${validator}(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  const formatDef = def;
-  if (fmt === "url" || fmt === "httpurl" || formatDef.normalize || formatDef.hostname !== void 0 || formatDef.protocol !== void 0) {
-    const parseConst = addConstant(ctx, validateURL);
-    const defConst = addConstant(ctx, def);
-    const trimVar = newVar(ctx);
-    const urlVar = newVar(ctx);
-    doc.write(`const ${trimVar} = ${accessor}.trim();`);
-    doc.write(`const ${urlVar} = ${parseConst}(${trimVar}, ${defConst});`);
-    doc.write(`if (typeof ${urlVar} === "number") return INVALID;`);
-    if (formatDef.hostname !== void 0) {
-      const hostnameConst = addConstant(ctx, urlHostnameOk);
-      doc.write(`if (!${hostnameConst}(${urlVar}, ${defConst}.hostname)) return INVALID;`);
-    }
-    if (formatDef.protocol !== void 0) {
-      const protocolConst = addConstant(ctx, urlProtocolOk);
-      doc.write(`if (!${protocolConst}(${urlVar}, ${defConst}.protocol)) return INVALID;`);
-    }
-    if (!needsValue)
-      return null;
-    const outputVar = newVar(ctx);
-    const outputExpr = formatDef.normalize ? `${urlVar}.href` : `${addConstant(ctx, stripTabAndNewline)}(${trimVar})`;
-    doc.write(`const ${outputVar} = ${outputExpr};`);
-    return outputVar;
-  }
-  const customFn = def.fn;
-  if (customFn) {
-    if (isAsyncFunction(customFn))
-      throw new ZodCompileUnsupportedError(`async string format ${fmt}`);
-    const fnConst = addConstant(ctx, customFn);
-    doc.write(`if (!${fnConst}(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  if (PATTERN_IS_COMPLETE.has(fmt) && def.pattern) {
-    const patternConst = addConstant(ctx, def.pattern);
-    doc.write(`${patternConst}.lastIndex = 0;`);
-    doc.write(`if (!${patternConst}.test(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  const format3 = def.format;
-  switch (format3) {
-    case "regex":
-      throw new ZodCompileUnsupportedError("regex format without a pattern");
-    case "lowercase":
-      doc.write(`if (${accessor} !== ${accessor}.toLowerCase()) return INVALID;`);
-      break;
-    case "uppercase":
-      doc.write(`if (${accessor} !== ${accessor}.toUpperCase()) return INVALID;`);
-      break;
-    case "includes":
-      doc.write(`if (!${accessor}.includes(${esc(def.includes)})) return INVALID;`);
-      break;
-    case "starts_with": {
-      const prefix = def.prefix;
-      doc.write(`if (${accessor}.slice(0, ${prefix.length}) !== ${esc(prefix)}) return INVALID;`);
-      break;
-    }
-    case "ends_with": {
-      const suffix = def.suffix;
-      doc.write(`if (${accessor}.slice(-${suffix.length}) !== ${esc(suffix)}) return INVALID;`);
-      break;
-    }
-    default: {
-      void format3;
-      throw new ZodCompileUnsupportedError(`string format ${format3}`);
-    }
-  }
-  return accessor;
-}
-function generateCheck(doc, ctx, schema, accessor, needsValue = true) {
-  const def = schema._zod.def;
-  const type = def.type;
-  if (def.coerce) {
-    throw new ZodCompileUnsupportedError(`coercion (z.coerce.${type}())`);
-  }
-  const buildsValue = needsValue || !!def.checks?.length;
-  let typeAccessor;
-  switch (type) {
-    case "string":
-      typeAccessor = generateStringCheck(doc, ctx, schema, accessor, buildsValue);
-      break;
-    case "number":
-      typeAccessor = generateNumberCheck(doc, schema, accessor);
-      break;
-    case "boolean":
-      typeAccessor = generateBooleanCheck(doc, accessor);
-      break;
-    case "bigint":
-      typeAccessor = generateBigIntCheck(doc, schema, accessor);
-      break;
-    case "symbol":
-      typeAccessor = generateSymbolCheck(doc, accessor);
-      break;
-    case "undefined":
-      typeAccessor = generateUndefinedCheck(doc, accessor);
-      break;
-    case "null":
-      typeAccessor = generateNullCheck(doc, accessor);
-      break;
-    case "any":
-    case "unknown":
-      typeAccessor = accessor;
-      break;
-    case "never":
-      doc.write("return INVALID;");
-      typeAccessor = accessor;
-      break;
-    case "void":
-      typeAccessor = generateVoidCheck(doc, accessor);
-      break;
-    case "nan":
-      typeAccessor = generateNaNCheck(doc, accessor);
-      break;
-    case "date":
-      typeAccessor = generateDateCheck(doc, accessor);
-      break;
-    case "object":
-      typeAccessor = generateObjectCheck(doc, ctx, schema, accessor, buildsValue);
-      break;
-    case "optional":
-      typeAccessor = generateOptionalCheck(doc, ctx, schema, accessor, buildsValue);
-      break;
-    case "nullable":
-      typeAccessor = generateNullableCheck(doc, ctx, schema, accessor, buildsValue);
-      break;
-    case "array":
-      typeAccessor = generateArrayCheck(doc, ctx, schema, accessor, buildsValue);
-      break;
-    case "literal":
-      typeAccessor = generateLiteralCheck(doc, ctx, schema, accessor);
-      break;
-    case "enum":
-      typeAccessor = generateEnumCheck(doc, ctx, schema, accessor);
-      break;
-    case "readonly": {
-      const innerOut = generateWrapperCheck(doc, ctx, schema, accessor);
-      const frozenVar = newVar(ctx);
-      doc.write(`const ${frozenVar} = Object.freeze(${innerOut});`);
-      typeAccessor = frozenVar;
-      break;
-    }
-    case "success":
-      generateWrapperCheck(doc, ctx, schema, accessor);
-      typeAccessor = "true";
-      break;
-    case "default":
-    case "prefault":
-      typeAccessor = generateDefaultCheck(doc, ctx, schema, accessor);
-      break;
-    case "nonoptional":
-      typeAccessor = generateNonOptionalCheck(doc, ctx, schema, accessor);
-      break;
-    case "tuple":
-      typeAccessor = generateTupleCheck(doc, ctx, schema, accessor);
-      break;
-    case "union":
-      typeAccessor = generateUnionCheck(doc, ctx, schema, accessor);
-      break;
-    case "intersection":
-      typeAccessor = generateIntersectionCheck(doc, ctx, schema, accessor);
-      break;
-    case "record":
-      typeAccessor = generateRecordCheck(doc, ctx, schema, accessor);
-      break;
-    case "map":
-      typeAccessor = generateMapCheck(doc, ctx, schema, accessor);
-      break;
-    case "set":
-      typeAccessor = generateSetCheck(doc, ctx, schema, accessor);
-      break;
-    case "file":
-      typeAccessor = generateFileCheck(doc, accessor);
-      break;
-    case "template_literal":
-      typeAccessor = generateTemplateLiteralCheck(doc, ctx, schema, accessor);
-      break;
-    case "lazy":
-      typeAccessor = generateLazyCheck(doc, ctx, schema, accessor);
-      break;
-    case "pipe":
-      typeAccessor = generatePipeCheck(doc, ctx, schema, accessor);
-      break;
-    case "custom":
-      typeAccessor = generateCustomCheck(doc, ctx, schema, accessor);
-      break;
-    case "transform":
-      typeAccessor = generateTransformCheck(doc, ctx, schema, accessor);
-      break;
-    case "catch":
-      typeAccessor = generateCatchCheck(doc, ctx, schema, accessor);
-      break;
-    default: {
-      void type;
-      throw new ZodCompileUnsupportedError(`schema type ${type}`);
-    }
-  }
-  if (typeAccessor === null)
-    return null;
-  return generateChecks(doc, ctx, schema, typeAccessor);
-}
-function generateStringCheck(doc, ctx, schema, accessor, needsValue = true) {
-  doc.write(`if (typeof ${accessor} !== "string") return INVALID;`);
-  const def = schema._zod.def;
-  if (def.format === void 0)
-    return accessor;
-  return generateStringFormatCheck(doc, ctx, def, accessor, needsValue);
-}
-function generateNumberCheck(doc, schema, accessor) {
-  doc.write(`if (typeof ${accessor} !== "number" || !Number.isFinite(${accessor})) return INVALID;`);
-  const def = schema._zod.def;
-  if (def.check === "number_format" && def.format) {
-    generateNumberFormatCheck(doc, { format: def.format }, accessor);
-  }
-  return accessor;
-}
-function generateBooleanCheck(doc, accessor) {
-  doc.write(`if (typeof ${accessor} !== "boolean") return INVALID;`);
-  return accessor;
-}
-function generateBigIntCheck(doc, schema, accessor) {
-  doc.write(`if (typeof ${accessor} !== "bigint") return INVALID;`);
-  const def = schema._zod.def;
-  if (def.format) {
-    switch (def.format) {
-      case "int64":
-        doc.write(`if (${accessor} < -9223372036854775808n || ${accessor} > 9223372036854775807n) return INVALID;`);
-        break;
-      case "uint64":
-        doc.write(`if (${accessor} < 0n || ${accessor} > 18446744073709551615n) return INVALID;`);
-        break;
-    }
-  }
-  return accessor;
-}
-function generateSymbolCheck(doc, accessor) {
-  doc.write(`if (typeof ${accessor} !== "symbol") return INVALID;`);
-  return accessor;
-}
-function generateUndefinedCheck(doc, accessor) {
-  doc.write(`if (${accessor} !== undefined) return INVALID;`);
-  return accessor;
-}
-function generateNullCheck(doc, accessor) {
-  doc.write(`if (${accessor} !== null) return INVALID;`);
-  return accessor;
-}
-function generateVoidCheck(doc, accessor) {
-  doc.write(`if (${accessor} !== undefined) return INVALID;`);
-  return accessor;
-}
-function generateNaNCheck(doc, accessor) {
-  doc.write(`if (typeof ${accessor} !== "number" || !Number.isNaN(${accessor})) return INVALID;`);
-  return accessor;
-}
-function generateDateCheck(doc, accessor) {
-  doc.write(`if (!(${accessor} instanceof Date) || Number.isNaN(${accessor}.getTime())) return INVALID;`);
-  return accessor;
-}
-function generateObjectCheck(doc, ctx, schema, accessor, buildsValue = true) {
-  const def = schema._zod.def;
-  doc.write(`if (typeof ${accessor} !== "object" || ${accessor} === null || Array.isArray(${accessor})) return INVALID;`);
-  const shape = def.shape;
-  const keys = Object.keys(shape);
-  const symbolKeys = Object.getOwnPropertySymbols(shape);
-  const allKeys = symbolKeys.length ? [...keys, ...symbolKeys] : keys;
-  const keyExpr = (k) => typeof k === "symbol" ? addConstant(ctx, k) : esc(k);
-  const propKey = (k) => typeof k === "symbol" ? `[${keyExpr(k)}]` : esc(k);
-  const propShape = shape;
-  if (keys.includes("__proto__")) {
-    throw new ZodCompileUnsupportedError('object shape key "__proto__"');
-  }
-  const propOutputs = /* @__PURE__ */ new Map();
-  for (const key of allKeys) {
-    const propSchema = propShape[key];
-    const kx = keyExpr(key);
-    const inputVar = newVar(ctx);
-    doc.write(`const ${inputVar} = ${accessor}[${kx}];`);
-    if (propSchema._zod.optin !== void 0) {
-      const outputVar2 = newVar(ctx);
-      doc.write(`let ${outputVar2} = (() => {`);
-      doc.indented((d) => {
-        const outputAccessor = compileChild(d, ctx, propSchema, inputVar);
-        d.write(`return ${outputAccessor};`);
-      });
-      doc.write(`})();`);
-      if (propSchema._zod.optout === "optional") {
-        doc.write(`if (${outputVar2} === INVALID) {`);
-        doc.indented((d) => {
-          d.write(`if (${kx} in ${accessor}) return INVALID;`);
-          d.write(`${outputVar2} = undefined;`);
-        });
-        doc.write(`}`);
-      } else {
-        doc.write(`if (${outputVar2} === INVALID) return INVALID;`);
-      }
-      propOutputs.set(key, outputVar2);
-    } else {
-      if (requiresPresenceCheck(propSchema)) {
-        doc.write(`if (!(${kx} in ${accessor})) return INVALID;`);
-      }
-      const outputAccessor = compileChild(doc, ctx, propSchema, inputVar, buildsValue);
-      if (outputAccessor !== null)
-        propOutputs.set(key, outputAccessor);
-    }
-  }
-  const catchall = def.catchall;
-  let unknownKeysMode = "none";
-  if (catchall) {
-    const catchallType = catchall._zod.def.type;
-    if (catchallType === "never") {
-      const condition = keys.map((k) => `k !== ${esc(k)}`).join(" && ") || "true";
-      doc.write(`for (const k in ${accessor}) {`);
-      doc.indented((d) => {
-        d.write(`if (${condition}) return INVALID;`);
-      });
-      doc.write(`}`);
-    } else if ((catchallType === "unknown" || catchallType === "any") && !catchall._zod.def.checks?.length) {
-      unknownKeysMode = "passthrough";
-    } else {
-      unknownKeysMode = "schema";
-    }
-  }
-  const outputVar = newVar(ctx);
-  const hasConditionalKeys = allKeys.some((k) => mayOmitUndefined(propShape[k]) || dropsWhenAbsent(propShape[k]));
-  if (!buildsValue) {
-    if (unknownKeysMode === "schema") {
-      const knownSet = keys.length > 0 ? addConstant(ctx, new Set(keys)) : null;
-      doc.write(`for (const k in ${accessor}) {`);
-      doc.indented((d) => {
-        d.write(`if (k === "__proto__") continue;`);
-        if (knownSet)
-          d.write(`if (${knownSet}.has(k)) continue;`);
-        const valVar = newVar(ctx);
-        d.write(`const ${valVar} = ${accessor}[k];`);
-        compileChild(d, ctx, catchall, valVar, false);
-      });
-      doc.write(`}`);
-    }
-    return null;
-  }
-  if (!hasConditionalKeys) {
-    const propLiterals = allKeys.map((k) => `${propKey(k)}: ${propOutputs.get(k)}`).join(", ");
-    doc.write(`const ${outputVar} = { ${propLiterals} };`);
-  } else {
-    doc.write(`const ${outputVar} = {};`);
-    for (const k of allKeys) {
-      const kx = keyExpr(k);
-      const out = propOutputs.get(k);
-      if (dropsWhenAbsent(propShape[k])) {
-        doc.write(`if (${kx} in ${accessor}) ${outputVar}[${kx}] = ${out};`);
-      } else if (mayOmitUndefined(propShape[k])) {
-        doc.write(`if (${out} !== undefined || ${kx} in ${accessor}) ${outputVar}[${kx}] = ${out};`);
-      } else {
-        doc.write(`${outputVar}[${kx}] = ${out};`);
-      }
-    }
-  }
-  if (unknownKeysMode !== "none") {
-    const knownSet = keys.length > 0 ? addConstant(ctx, new Set(keys)) : null;
-    doc.write(`for (const k in ${accessor}) {`);
-    doc.indented((d) => {
-      d.write(`if (k === "__proto__") continue;`);
-      if (knownSet)
-        d.write(`if (${knownSet}.has(k)) continue;`);
-      if (unknownKeysMode === "passthrough") {
-        d.write(`${outputVar}[k] = ${accessor}[k];`);
-      } else {
-        const valVar = newVar(ctx);
-        d.write(`const ${valVar} = ${accessor}[k];`);
-        const catchallOut = compileChild(d, ctx, catchall, valVar);
-        d.write(`${outputVar}[k] = ${catchallOut};`);
-      }
-    });
-    doc.write(`}`);
-  }
-  return outputVar;
-}
-function generateOptionalCheck(doc, ctx, schema, accessor, buildsValue = true) {
-  const def = schema._zod.def;
-  if (isExactOptional(schema)) {
-    return generateCheck(doc, ctx, def.innerType, accessor, buildsValue);
-  }
-  if (def.innerType._zod.optin === "defaulted") {
-    const outputVar2 = newVar(ctx);
-    const branchVar = newVar(ctx);
-    doc.write(`let ${outputVar2};`);
-    doc.write(`if (${accessor} === undefined) {`);
-    doc.indented((d) => {
-      d.write(`const ${branchVar} = (() => {`);
-      d.indented((d2) => {
-        const innerOutput = generateCheck(d2, ctx, def.innerType, accessor);
-        d2.write(`return ${innerOutput};`);
-      });
-      d.write(`})();`);
-      d.write(`if (${branchVar} !== INVALID) ${outputVar2} = ${branchVar};`);
-    });
-    doc.write(`} else {`);
-    doc.indented((d) => {
-      const innerOutput = generateCheck(d, ctx, def.innerType, accessor);
-      d.write(`${outputVar2} = ${innerOutput};`);
-    });
-    doc.write(`}`);
-    return outputVar2;
-  }
-  const outputVar = buildsValue ? newVar(ctx) : null;
-  if (outputVar)
-    doc.write(`let ${outputVar};`);
-  doc.write(`if (${accessor} !== undefined) {`);
-  doc.indented((d) => {
-    const innerOutput = generateCheck(d, ctx, def.innerType, accessor, buildsValue);
-    if (outputVar && innerOutput !== null)
-      d.write(`${outputVar} = ${innerOutput};`);
-  });
-  doc.write(`}`);
-  return outputVar;
-}
-function isExactOptional(schema) {
-  return schema._zod.traits?.has("$ZodExactOptional") === true;
-}
-function requiresPresenceCheck(schema) {
-  return schema._zod.optin === void 0 && fastPathAcceptsAbsence(schema);
-}
-function fastPathAcceptsAbsence(schema) {
-  if (schema._zod.def.coerce)
-    return true;
-  const def = schema._zod.def;
-  switch (def.type) {
-    case "any":
-    case "unknown":
-    case "undefined":
-    case "void":
-    case "default":
-    case "prefault":
-    case "transform":
-    case "custom":
-    case "lazy":
-      return true;
-    case "string":
-    case "number":
-    case "boolean":
-    case "bigint":
-    case "symbol":
-    case "null":
-    case "never":
-    case "nan":
-    case "date":
-    case "object":
-    case "array":
-    case "tuple":
-    case "record":
-    case "map":
-    case "set":
-    case "file":
-    case "template_literal":
-      return false;
-    case "nonoptional":
-      return def.innerType ? fastPathAcceptsAbsence(def.innerType) : false;
-    case "literal":
-      return !!def.values?.includes(void 0);
-    case "enum":
-      return !!schema._zod.values?.has(void 0);
-    case "optional":
-    case "nullable":
-    case "readonly":
-    case "success":
-      return def.innerType ? fastPathAcceptsAbsence(def.innerType) : true;
-    case "catch":
-      return true;
-    case "union":
-      return def.options ? def.options.some(fastPathAcceptsAbsence) : true;
-    case "intersection":
-      if (!def.left || !def.right)
-        return true;
-      return fastPathAcceptsAbsence(def.left) && fastPathAcceptsAbsence(def.right);
-    case "pipe":
-      return def.in ? fastPathAcceptsAbsence(def.in) : true;
-    default:
-      return true;
-  }
-}
-function dropsWhenAbsent(schema) {
-  return schema._zod.optin === "optional" && schema._zod.optout === "optional";
-}
-function mayOmitUndefined(schema) {
-  return (schema._zod.optin !== "defaulted" || schema._zod.optout === "optional") && mayOutputUndefined(schema);
-}
-function mayOutputUndefined(schema) {
-  const def = schema._zod.def;
-  switch (def.type) {
-    case "string":
-    case "number":
-    case "boolean":
-    case "bigint":
-    case "symbol":
-    case "null":
-    case "nan":
-    case "date":
-    case "object":
-    case "array":
-    case "tuple":
-    case "record":
-    case "map":
-    case "set":
-    case "file":
-    case "template_literal":
-    case "never":
-    case "success":
-      return false;
-    case "literal":
-      return !!def.values?.includes(void 0);
-    case "enum":
-      return !!schema._zod.values?.has(void 0);
-    case "optional":
-      return true;
-    case "nullable":
-    case "readonly":
-    case "nonoptional":
-      return def.innerType ? mayOutputUndefined(def.innerType) : true;
-    case "union":
-      return def.options ? def.options.some(mayOutputUndefined) : true;
-    case "intersection":
-      return !def.left || !def.right || mayOutputUndefined(def.left) || mayOutputUndefined(def.right);
-    case "pipe":
-      return def.out ? mayOutputUndefined(def.out) : true;
-    default:
-      return true;
-  }
-}
-function generateNullableCheck(doc, ctx, schema, accessor, buildsValue = true) {
-  const def = schema._zod.def;
-  const outputVar = buildsValue ? newVar(ctx) : null;
-  if (outputVar)
-    doc.write(`let ${outputVar} = null;`);
-  doc.write(`if (${accessor} !== null) {`);
-  doc.indented((d) => {
-    const innerOutput = generateCheck(d, ctx, def.innerType, accessor, buildsValue);
-    if (outputVar && innerOutput !== null)
-      d.write(`${outputVar} = ${innerOutput};`);
-  });
-  doc.write(`}`);
-  return outputVar;
-}
-function generateSizeGate(doc, schema, size) {
-  for (const [max, check2] of sizeCaps(schema._zod.def.checks)) {
-    doc.write(`if (${size} > ${numericOperand(max, check2._zod.def.check)}) return INVALID;`);
-  }
-}
-function generateArrayCheck(doc, ctx, schema, accessor, buildsValue = true) {
-  const def = schema._zod.def;
-  doc.write(`if (!Array.isArray(${accessor})) return INVALID;`);
-  generateSizeGate(doc, schema, `${accessor}.length`);
-  const outputVar = buildsValue ? newVar(ctx) : null;
-  const iVar = newVar(ctx);
-  const elemVar = newVar(ctx);
-  if (outputVar)
-    doc.write(`const ${outputVar} = new Array(${accessor}.length);`);
-  doc.write(`for (let ${iVar} = 0; ${iVar} < ${accessor}.length; ${iVar}++) {`);
-  doc.indented((d) => {
-    d.write(`const ${elemVar} = ${accessor}[${iVar}];`);
-    const elemOutput = compileChild(d, ctx, def.element, elemVar, buildsValue);
-    if (outputVar && elemOutput !== null)
-      d.write(`${outputVar}[${iVar}] = ${elemOutput};`);
-  });
-  doc.write(`}`);
-  return outputVar;
-}
-function generateLiteralCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  const values = def.values;
-  if (values.length !== 1) {
-    const literalSet = addConstant(ctx, new Set(values));
-    doc.write(`if (!${literalSet}.has(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  const value = values[0];
-  if (typeof value === "number" && Number.isNaN(value)) {
-    const literalSet = addConstant(ctx, new Set(values));
-    doc.write(`if (!${literalSet}.has(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  if (typeof value === "string") {
-    doc.write(`if (${accessor} !== ${esc(value)}) return INVALID;`);
-  } else if (typeof value === "number" || typeof value === "boolean") {
-    doc.write(`if (${accessor} !== ${value}) return INVALID;`);
-  } else if (value === null) {
-    doc.write(`if (${accessor} !== null) return INVALID;`);
-  } else if (value === void 0) {
-    doc.write(`if (${accessor} !== undefined) return INVALID;`);
-  } else if (typeof value === "bigint") {
-    doc.write(`if (${accessor} !== ${value}n) return INVALID;`);
-  } else {
-    throw new ZodCompileUnsupportedError(`literal type ${typeof value}`);
-  }
-  return accessor;
-}
-function generateEnumCheck(doc, ctx, schema, accessor) {
-  const values = schema._zod.values;
-  if (!values) {
-    throw new ZodCompileUnsupportedError("enum schema without enumerated values");
-  }
-  const enumSet = addConstant(ctx, values);
-  doc.write(`if (!${enumSet}.has(${accessor})) return INVALID;`);
-  return accessor;
-}
-function generateWrapperCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  return generateCheck(doc, ctx, def.innerType, accessor);
-}
-function generateDefaultCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  const descriptor = Object.getOwnPropertyDescriptor(schema._zod.def, "defaultValue");
-  const defaultGetter = descriptor ? () => schema._zod.def.defaultValue : void 0;
-  if (schema._zod.def.type === "prefault") {
-    if (!defaultGetter) {
-      return generateCheck(doc, ctx, def.innerType, accessor);
-    }
-    const defaultFn = addConstant(ctx, defaultGetter);
-    const inputVar = newVar(ctx);
-    doc.write(`let ${inputVar} = ${accessor};`);
-    doc.write(`if (${accessor} === undefined) ${inputVar} = ${defaultFn}();`);
-    return generateCheck(doc, ctx, def.innerType, inputVar);
-  }
-  const outputVar = newVar(ctx);
-  if (defaultGetter) {
-    const defaultFn = addConstant(ctx, defaultGetter);
-    const cloneFn = addConstant(ctx, shallowClone);
-    doc.write(`let ${outputVar};`);
-    doc.write(`if (${accessor} === undefined) {`);
-    doc.indented((d) => {
-      d.write(`${outputVar} = ${cloneFn}(${defaultFn}());`);
-    });
-    doc.write(`} else {`);
-    doc.indented((d) => {
-      const innerOutput = generateCheck(d, ctx, def.innerType, accessor);
-      d.write(`${outputVar} = ${innerOutput} === undefined ? ${cloneFn}(${defaultFn}()) : ${innerOutput};`);
-    });
-    doc.write(`}`);
-  } else {
-    doc.write(`let ${outputVar};`);
-    doc.write(`if (${accessor} !== undefined) {`);
-    doc.indented((d) => {
-      const innerOutput = generateCheck(d, ctx, def.innerType, accessor);
-      d.write(`${outputVar} = ${innerOutput};`);
-    });
-    doc.write(`}`);
-  }
-  return outputVar;
-}
-function generateNonOptionalCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  const innerOutput = generateCheck(doc, ctx, def.innerType, accessor);
-  const outputVar = newVar(ctx);
-  doc.write(`const ${outputVar} = ${innerOutput};`);
-  doc.write(`if (${outputVar} === undefined) return INVALID;`);
-  return outputVar;
-}
-function generateTupleCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  const items = def.items;
-  const rest = def.rest;
-  doc.write(`if (!Array.isArray(${accessor})) return INVALID;`);
-  const optinStart = getTupleOptStart2(items, "optin");
-  const optoutStart = getTupleOptStart2(items, "optout");
-  if (rest) {
-    doc.write(`if (${accessor}.length < ${optinStart}) return INVALID;`);
-  } else {
-    doc.write(`if (${accessor}.length < ${optinStart} || ${accessor}.length > ${items.length}) return INVALID;`);
-  }
-  const outputVar = newVar(ctx);
-  doc.write(`const ${outputVar} = [];`);
-  for (let i = 0; i < items.length; i++) {
-    const itemSchema = items[i];
-    if (i >= optoutStart) {
-      doc.write(`if (${outputVar}.length === ${i}) {`);
-      doc.indented((d) => {
-        d.write(`if (${i} < ${accessor}.length) {`);
-        d.indented((d2) => {
-          const elemVar = newVar(ctx);
-          d2.write(`const ${elemVar} = ${accessor}[${i}];`);
-          const elemOutput = compileChild(d2, ctx, itemSchema, elemVar);
-          d2.write(`${outputVar}[${i}] = ${elemOutput};`);
-        });
-        d.write(`} else {`);
-        d.indented((d2) => {
-          if (dropsWhenAbsent(itemSchema)) {
-            d2.write(`${outputVar}.length = ${i};`);
-            return;
-          }
-          const elemVar = newVar(ctx);
-          const branchVar = newVar(ctx);
-          d2.write(`const ${elemVar} = undefined;`);
-          d2.write(`const ${branchVar} = (() => {`);
-          d2.indented((d3) => {
-            const elemOutput = compileChild(d3, ctx, itemSchema, elemVar);
-            d3.write(`return ${elemOutput};`);
-          });
-          d2.write(`})();`);
-          d2.write(`if (${branchVar} === INVALID || ${branchVar} === undefined) ${outputVar}.length = ${i};`);
-          d2.write(`else ${outputVar}[${i}] = ${branchVar};`);
-        });
-        d.write(`}`);
-      });
-      doc.write(`}`);
-    } else {
-      const elemVar = newVar(ctx);
-      doc.write(`const ${elemVar} = ${accessor}[${i}];`);
-      const elemOutput = compileChild(doc, ctx, itemSchema, elemVar);
-      doc.write(`${outputVar}[${i}] = ${elemOutput};`);
-    }
-  }
-  if (rest) {
-    const iVar = newVar(ctx);
-    const elemVar = newVar(ctx);
-    doc.write(`for (let ${iVar} = ${items.length}; ${iVar} < ${accessor}.length; ${iVar}++) {`);
-    doc.indented((d) => {
-      d.write(`const ${elemVar} = ${accessor}[${iVar}];`);
-      const elemOutput = compileChild(d, ctx, rest, elemVar);
-      d.write(`${outputVar}[${iVar}] = ${elemOutput};`);
-    });
-    doc.write(`}`);
-  }
-  return outputVar;
-}
-function getTupleOptStart2(items, key) {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const omittable = key === "optin" ? items[i]._zod.optin !== void 0 : items[i]._zod.optout === "optional";
-    if (!omittable)
-      return i + 1;
-  }
-  return 0;
-}
-function generateUnionCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  const options = def.options;
-  if (def.discriminator) {
-    return generateDiscriminatedUnionCheck(doc, ctx, def, accessor);
-  }
-  if (def.inclusive === false) {
-    throw new ZodCompileUnsupportedError("exclusive unions (z.xor)");
-  }
-  if (options.length === 0) {
-    doc.write("return INVALID;");
-    return accessor;
-  }
-  if (options.length === 1) {
-    return generateCheck(doc, ctx, options[0], accessor);
-  }
-  const allLiterals = options.every((opt) => opt._zod.def.type === "literal" && !opt._zod.def.checks?.length);
-  if (allLiterals) {
-    const values = new Set(options.flatMap((opt) => opt._zod.def.values));
-    const valuesConst = addConstant(ctx, values);
-    doc.write(`if (!${valuesConst}.has(${accessor})) return INVALID;`);
-    return accessor;
-  }
-  const outputVar = newVar(ctx);
-  doc.write(`let ${outputVar};`);
-  for (let i = 0; i < options.length; i++) {
-    const opt = options[i];
-    if (i === 0) {
-      doc.write(`${outputVar} = (() => {`);
-    } else {
-      doc.write(`if (${outputVar} === INVALID) ${outputVar} = (() => {`);
-    }
-    doc.indented((d) => {
-      const branchOutput = generateCheck(d, ctx, opt, accessor);
-      d.write(`return ${branchOutput};`);
-    });
-    doc.write(`})();`);
-  }
-  doc.write(`if (${outputVar} === INVALID) return INVALID;`);
-  return outputVar;
-}
-function generateDiscriminatedUnionCheck(doc, ctx, def, accessor) {
-  if (def.unionFallback) {
-    throw new ZodCompileUnsupportedError("discriminated union with unionFallback");
-  }
-  if (def.options.length === 0) {
-    doc.write("return INVALID;");
-    return accessor;
-  }
-  const discVar = newVar(ctx);
-  const outputVar = newVar(ctx);
-  doc.write(`const ${discVar} = ${accessor}?.[${esc(def.discriminator)}];`);
-  doc.write(`let ${outputVar};`);
-  let firstBranch = true;
-  const claimed = /* @__PURE__ */ new Set();
-  for (const option of def.options) {
-    const values = option._zod.propValues?.[def.discriminator];
-    if (!values || values.size === 0) {
-      throw new ZodCompileUnsupportedError("discriminated union option without static discriminator values");
-    }
-    for (const value of values) {
-      if (claimed.has(value)) {
-        throw new ZodCompileUnsupportedError(`duplicate discriminator value ${String(value)}`);
-      }
-      claimed.add(value);
-    }
-    const conditions = Array.from(values, (value) => literalEquality(ctx, discVar, value));
-    const prefix = firstBranch ? "if" : "else if";
-    doc.write(`${prefix} (${conditions.join(" || ")}) {`);
-    doc.indented((d) => {
-      const branchOutput = generateCheck(d, ctx, option, accessor);
-      d.write(`${outputVar} = ${branchOutput};`);
-    });
-    doc.write(`}`);
-    firstBranch = false;
-  }
-  doc.write(`else { return INVALID; }`);
-  return outputVar;
-}
-function literalEquality(ctx, accessor, value) {
-  if (typeof value === "string")
-    return `${accessor} === ${esc(value)}`;
-  if (typeof value === "number") {
-    if (Number.isNaN(value))
-      return `Number.isNaN(${accessor})`;
-    return `${accessor} === ${value}`;
-  }
-  if (typeof value === "boolean")
-    return `${accessor} === ${value}`;
-  if (value === null)
-    return `${accessor} === null`;
-  if (value === void 0)
-    return `${accessor} === undefined`;
-  if (typeof value === "bigint")
-    return `${accessor} === ${value}n`;
-  if (typeof value === "symbol") {
-    const symbolConst = addConstant(ctx, value);
-    return `${accessor} === ${symbolConst}`;
-  }
-  throw new ZodCompileUnsupportedError(`literal discriminator value ${String(value)}`);
-}
-function generateIntersectionCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  ctx.definite = false;
-  const leftOutput = compileChild(doc, ctx, def.left, accessor);
-  const rightOutput = compileChild(doc, ctx, def.right, accessor);
-  const mergeConst = addConstant(ctx, mergeValues);
-  const mergedVar = newVar(ctx);
-  doc.write(`const ${mergedVar} = ${mergeConst}(${leftOutput}, ${rightOutput});`);
-  doc.write(`if (!${mergedVar}.valid) return INVALID;`);
-  return `${mergedVar}.data`;
-}
-function generateRecordCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  const isPlainObjectConst = addConstant(ctx, isPlainObject2);
-  doc.write(`if (!${isPlainObjectConst}(${accessor})) return INVALID;`);
-  const outputVar = newVar(ctx);
-  const kVar = newVar(ctx);
-  const valVar = newVar(ctx);
-  doc.write(`const ${outputVar} = {};`);
-  const recordDef = def;
-  const keyValues = recordDef.partial ? void 0 : def.keyType._zod.values;
-  if (keyValues) {
-    const inputKeys = [];
-    for (const key of keyValues) {
-      if (!(typeof key === "string" || typeof key === "number" || typeof key === "symbol")) {
-        throw new ZodCompileUnsupportedError(`record key value ${String(key)}`);
-      }
-      const inputKey = typeof key === "number" ? key.toString() : key;
-      if (inputKey === "__proto__") {
-        throw new ZodCompileUnsupportedError('record key "__proto__"');
-      }
-      inputKeys.push(inputKey);
-      const keyConst = addConstant(ctx, key);
-      const outKey = generateCheck(doc, ctx, def.keyType, keyConst);
-      const valueVar = newVar(ctx);
-      doc.write(`const ${valueVar} = ${accessor}[${literalPropertyKey(ctx, inputKey)}];`);
-      const valOutput = compileChild(doc, ctx, def.valueType, valueVar);
-      doc.write(`${outputVar}[${outKey}] = ${valOutput};`);
-    }
-    const knownKeysConst = addConstant(ctx, new Set(inputKeys));
-    doc.write(`for (const ${kVar} in ${accessor}) {`);
-    doc.indented((d) => {
-      d.write(`if (${knownKeysConst}.has(${kVar})) continue;`);
-      if (recordDef.mode === "loose") {
-        d.write(`if (${kVar} !== "__proto__") ${outputVar}[${kVar}] = ${accessor}[${kVar}];`);
-      } else {
-        d.write(`return INVALID;`);
-      }
-    });
-    doc.write(`}`);
-    return outputVar;
-  }
-  const keyDef = def.keyType._zod.def;
-  const keyIsBareString = keyDef.type === "string" && keyDef.format === void 0 && !keyDef.coerce && (keyDef.checks?.length ?? 0) === 0;
-  if (!keyIsBareString) {
-    const isLoose = def.mode === "loose";
-    const keyFn = compileFn(def.keyType);
-    if (keyFn.definite === false)
-      ctx.definite = false;
-    const keyFast = addConstant(ctx, keyFn);
-    const numericConst = addConstant(ctx, number);
-    const outKeyVar = newVar(ctx);
-    emitOwnKeys(doc, ctx, accessor, kVar, (d) => {
-      d.write(`let ${outKeyVar} = ${keyFast}(${kVar});`);
-      d.write(`if (${outKeyVar} === INVALID && typeof ${kVar} === "string" && ${numericConst}.test(${kVar})) ${outKeyVar} = ${keyFast}(Number(${kVar}));`);
-      if (isLoose) {
-        d.write(`if (${outKeyVar} === INVALID) { ${outputVar}[${kVar}] = ${accessor}[${kVar}]; continue; }`);
-      } else {
-        d.write(`if (${outKeyVar} === INVALID) return INVALID;`);
-      }
-      d.write(`if (${outKeyVar} === "__proto__") continue;`);
-      const valueVar = newVar(ctx);
-      d.write(`const ${valueVar} = ${accessor}[${kVar}];`);
-      const valOutput = compileChild(d, ctx, def.valueType, valueVar);
-      d.write(`${outputVar}[${outKeyVar}] = ${valOutput};`);
-    });
-    return outputVar;
-  }
-  emitOwnKeys(doc, ctx, accessor, kVar, (d) => {
-    d.write(`const ${valVar} = ${accessor}[${kVar}];`);
-    const valOutput = compileChild(d, ctx, def.valueType, valVar);
-    d.write(`${outputVar}[${kVar}] = ${valOutput};`);
-  }, `return INVALID;`);
-  return outputVar;
-}
-function emitOwnKeys(doc, ctx, accessor, kVar, body, onSymbol) {
-  const propIsEnumerableConst = addConstant(ctx, Object.prototype.propertyIsEnumerable);
-  const symsVar = newVar(ctx);
-  const keysVar = newVar(ctx);
-  const iVar = newVar(ctx);
-  doc.write(`const ${symsVar} = Object.getOwnPropertySymbols(${accessor});`);
-  doc.write(`const ${keysVar} = Object.getOwnPropertyNames(${accessor});`);
-  doc.write(`for (let ${iVar} = 0; ${iVar} < ${keysVar}.length; ${iVar}++) {`);
-  doc.indented((d) => {
-    d.write(`const ${kVar} = ${keysVar}[${iVar}];`);
-    d.write(`if (${kVar} === "__proto__" || !${propIsEnumerableConst}.call(${accessor}, ${kVar})) continue;`);
-    body(d);
-  });
-  doc.write(`}`);
-  doc.write(`for (let ${iVar} = 0; ${iVar} < ${symsVar}.length; ${iVar}++) {`);
-  doc.indented((d) => {
-    d.write(`const ${kVar} = ${symsVar}[${iVar}];`);
-    d.write(`if (!${propIsEnumerableConst}.call(${accessor}, ${kVar})) continue;`);
-    if (onSymbol)
-      d.write(onSymbol);
-    else
-      body(d);
-  });
-  doc.write(`}`);
-}
-function literalPropertyKey(ctx, key) {
-  if (typeof key === "string")
-    return esc(key);
-  return addConstant(ctx, key);
-}
-function generateMapCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  doc.write(`if (!(${accessor} instanceof Map)) return INVALID;`);
-  generateSizeGate(doc, schema, `${accessor}.size`);
-  const outputVar = newVar(ctx);
-  const kVar = newVar(ctx);
-  const valVar = newVar(ctx);
-  doc.write(`const ${outputVar} = new Map();`);
-  doc.write(`for (const [${kVar}, ${valVar}] of ${accessor}) {`);
-  doc.indented((d) => {
-    const keyOutput = generateCheck(d, ctx, def.keyType, kVar);
-    const valOutput = generateCheck(d, ctx, def.valueType, valVar);
-    d.write(`${outputVar}.set(${keyOutput}, ${valOutput});`);
-  });
-  doc.write(`}`);
-  return outputVar;
-}
-function generateSetCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  doc.write(`if (!(${accessor} instanceof Set)) return INVALID;`);
-  generateSizeGate(doc, schema, `${accessor}.size`);
-  const outputVar = newVar(ctx);
-  const valVar = newVar(ctx);
-  doc.write(`const ${outputVar} = new Set();`);
-  doc.write(`for (const ${valVar} of ${accessor}) {`);
-  doc.indented((d) => {
-    const valOutput = generateCheck(d, ctx, def.valueType, valVar);
-    d.write(`${outputVar}.add(${valOutput});`);
-  });
-  doc.write(`}`);
-  return outputVar;
-}
-function generateFileCheck(doc, accessor) {
-  doc.write(`if (!(${accessor} instanceof File)) return INVALID;`);
-  return accessor;
-}
-function generateTemplateLiteralCheck(doc, ctx, schema, accessor) {
-  doc.write(`if (typeof ${accessor} !== "string") return INVALID;`);
-  const pattern = schema._zod.pattern;
-  if (pattern) {
-    const patternConst = addConstant(ctx, pattern);
-    doc.write(`${patternConst}.lastIndex = 0;`);
-    doc.write(`if (!${patternConst}.test(${accessor})) return INVALID;`);
-  }
-  return accessor;
-}
-function generateLazyCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  const getterConst = addUserConstant(ctx, def.getter);
-  const cacheConst = addConstant(ctx, { parser: null });
-  doc.write(`if (!${cacheConst}.parser) {`);
-  doc.indented((d) => {
-    d.write(`const inner = ${getterConst}();`);
-    d.write(`${cacheConst}.parser = function(input) {`);
-    d.indented((d2) => {
-      d2.write(`const result = inner._zod.run({ value: input, issues: [] }, {});`);
-      d2.write(`return result.issues.length === 0 ? result.value : INVALID;`);
-    });
-    d.write(`};`);
-  });
-  doc.write(`}`);
-  const outputVar = newVar(ctx);
-  doc.write(`const ${outputVar} = ${cacheConst}.parser(${accessor});`);
-  doc.write(`if (${outputVar} === INVALID) return INVALID;`);
-  return outputVar;
-}
-function generatePipeCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  const inputOutput = generateCheck(doc, ctx, def.in, accessor);
-  if (def.transform) {
-    if (isAsyncFunction(def.transform)) {
-      throw new ZodCompileAsyncError("z.compile: async transforms in pipes are not supported");
-    }
-    const transformFn = def.transform;
-    const helperFn = (value) => {
-      const fakePayload = { value, issues: [], addIssue: pushIssue };
-      const result = transformFn(value, fakePayload);
-      if (result instanceof Promise)
-        return INVALID;
-      return fakePayload.issues.length === 0 ? result : INVALID;
-    };
-    const helperConst = addUserConstant(ctx, helperFn);
-    const transformedVar = newVar(ctx);
-    doc.write(`const ${transformedVar} = ${helperConst}(${inputOutput});`);
-    doc.write(`if (${transformedVar} === INVALID) return INVALID;`);
-    return generateCheck(doc, ctx, def.out, transformedVar);
-  } else {
-    return generateCheck(doc, ctx, def.out, inputOutput);
-  }
-}
-function isAsyncFunction(fn) {
-  return typeof fn === "function" && (fn.constructor.name === "AsyncFunction" || fn[Symbol.toStringTag] === "AsyncFunction");
-}
-function generateCustomCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  if (def.fn) {
-    if (isAsyncFunction(def.fn)) {
-      throw new ZodCompileAsyncError("z.compile: async custom predicates are not supported");
-    }
-    const fnConst = addUserConstant(ctx, def.fn);
-    const throwAsyncConst = addConstant(ctx, throwAsync);
-    const resVar = newVar(ctx);
-    doc.write(`const ${resVar} = ${fnConst}(${accessor});`);
-    doc.write(`if (${resVar} instanceof Promise) ${throwAsyncConst}();`);
-    doc.write(`if (!${resVar}) return INVALID;`);
-  } else {
-    throw new ZodCompileUnsupportedError("custom schema without a predicate function");
-  }
-  return accessor;
-}
-function runtimeCatch(innerSchema, catchValue, value) {
-  const result = innerSchema._zod.run({ value, issues: [] }, {});
-  if (result && typeof result.then === "function")
-    return INVALID;
-  const r = result;
-  if (r.issues.length === 0)
-    return r.value;
-  return catchValue();
-}
-function generateCatchCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  if (!def.catchValue[CONSTANT_CATCH]) {
-    throw new ZodCompileUnsupportedError("catch with a callback (only a constant catch value compiles)", false);
-  }
-  const outputVar = newVar(ctx);
-  doc.write(`let ${outputVar} = (() => {`);
-  doc.indented((d) => {
-    const innerOut = compileChild(d, ctx, def.innerType, accessor);
-    d.write(`return ${innerOut};`);
-  });
-  doc.write(`})();`);
-  const innerConst = addConstant(ctx, def.innerType);
-  const catchConst = addUserConstant(ctx, def.catchValue);
-  const catchHelperConst = addConstant(ctx, runtimeCatch);
-  doc.write(`if (${outputVar} === INVALID) {`);
-  doc.indented((d) => {
-    d.write(`${outputVar} = ${catchHelperConst}(${innerConst}, ${catchConst}, ${accessor});`);
-    d.write(`if (${outputVar} === INVALID) return INVALID;`);
-  });
-  doc.write(`}`);
-  return outputVar;
-}
-function generateTransformCheck(doc, ctx, schema, accessor) {
-  const def = schema._zod.def;
-  if (def.transform) {
-    if (isAsyncFunction(def.transform)) {
-      throw new ZodCompileAsyncError("z.compile: async transforms are not supported");
-    }
-    const transformFn = def.transform;
-    const helperFn = (value) => {
-      const fakePayload = { value, issues: [], addIssue: pushIssue };
-      const result = transformFn(value, fakePayload);
-      if (result instanceof Promise)
-        return INVALID;
-      return fakePayload.issues.length === 0 ? result : INVALID;
-    };
-    const helperConst = addUserConstant(ctx, helperFn);
-    const outputVar = newVar(ctx);
-    doc.write(`const ${outputVar} = ${helperConst}(${accessor});`);
-    doc.write(`if (${outputVar} === INVALID) return INVALID;`);
-    return outputVar;
-  }
-  return accessor;
-}
-
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
@@ -27766,10 +16888,6 @@ function snapshotChecks(def) {
 // @__NO_SIDE_EFFECTS__
 function _string(Class2, params) {
   return new Class2(snapshotChecks({ type: "string", ...normalizeParams(params) }));
-}
-// @__NO_SIDE_EFFECTS__
-function _coercedString(Class2, params) {
-  return new Class2(snapshotChecks({ type: "string", coerce: true, ...normalizeParams(params) }));
 }
 // @__NO_SIDE_EFFECTS__
 function _email(Class2, params) {
@@ -27935,16 +17053,6 @@ function _ipv6(Class2, params) {
   });
 }
 // @__NO_SIDE_EFFECTS__
-function _mac(Class2, params) {
-  return new Class2({
-    type: "string",
-    format: "mac",
-    check: "string_format",
-    abort: false,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
 function _cidrv4(Class2, params) {
   return new Class2({
     type: "string",
@@ -27995,26 +17103,6 @@ function _e164(Class2, params) {
   });
 }
 // @__NO_SIDE_EFFECTS__
-function _creditCard(Class2, params) {
-  return new Class2({
-    type: "string",
-    format: "credit_card",
-    check: "string_format",
-    abort: false,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _iban(Class2, params) {
-  return new Class2({
-    type: "string",
-    format: "iban",
-    check: "string_format",
-    abort: false,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
 function _jwt(Class2, params) {
   return new Class2({
     type: "string",
@@ -28024,13 +17112,6 @@ function _jwt(Class2, params) {
     ...normalizeParams(params)
   });
 }
-var TimePrecision = {
-  Any: null,
-  Minute: -1,
-  Second: 0,
-  Millisecond: 3,
-  Microsecond: 6
-};
 // @__NO_SIDE_EFFECTS__
 function _isoDateTime(Class2, params) {
   return new Class2({
@@ -28076,10 +17157,6 @@ function _number(Class2, params) {
   return new Class2(snapshotChecks({ type: "number", checks: [], ...normalizeParams(params) }));
 }
 // @__NO_SIDE_EFFECTS__
-function _coercedNumber(Class2, params) {
-  return new Class2(snapshotChecks({ type: "number", coerce: true, checks: [], ...normalizeParams(params) }));
-}
-// @__NO_SIDE_EFFECTS__
 function _int(Class2, params) {
   return new Class2({
     type: "number",
@@ -28090,120 +17167,10 @@ function _int(Class2, params) {
   });
 }
 // @__NO_SIDE_EFFECTS__
-function _float32(Class2, params) {
-  return new Class2({
-    type: "number",
-    check: "number_format",
-    abort: false,
-    format: "float32",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _float64(Class2, params) {
-  return new Class2({
-    type: "number",
-    check: "number_format",
-    abort: false,
-    format: "float64",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _int32(Class2, params) {
-  return new Class2({
-    type: "number",
-    check: "number_format",
-    abort: false,
-    format: "int32",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _uint32(Class2, params) {
-  return new Class2({
-    type: "number",
-    check: "number_format",
-    abort: false,
-    format: "uint32",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
 function _boolean(Class2, params) {
   return new Class2({
     type: "boolean",
     ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _coercedBoolean(Class2, params) {
-  return new Class2({
-    type: "boolean",
-    coerce: true,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _bigint(Class2, params) {
-  return new Class2({
-    type: "bigint",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _coercedBigint(Class2, params) {
-  return new Class2({
-    type: "bigint",
-    coerce: true,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _int64(Class2, params) {
-  return new Class2({
-    type: "bigint",
-    check: "bigint_format",
-    abort: false,
-    format: "int64",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _uint64(Class2, params) {
-  return new Class2({
-    type: "bigint",
-    check: "bigint_format",
-    abort: false,
-    format: "uint64",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _symbol(Class2, params) {
-  return new Class2({
-    type: "symbol",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _undefined2(Class2, params) {
-  return new Class2({
-    type: "undefined",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _null2(Class2, params) {
-  return new Class2({
-    type: "null",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _any(Class2) {
-  return new Class2({
-    type: "any"
   });
 }
 // @__NO_SIDE_EFFECTS__
@@ -28216,35 +17183,6 @@ function _unknown(Class2) {
 function _never(Class2, params) {
   return new Class2({
     type: "never",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _void(Class2, params) {
-  return new Class2({
-    type: "void",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _date(Class2, params) {
-  return new Class2({
-    type: "date",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _coercedDate(Class2, params) {
-  return new Class2({
-    type: "date",
-    coerce: true,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _nan(Class2, params) {
-  return new Class2({
-    type: "nan",
     ...normalizeParams(params)
   });
 }
@@ -28285,51 +17223,11 @@ function _gte(value, params) {
   });
 }
 // @__NO_SIDE_EFFECTS__
-function _positive(params) {
-  return /* @__PURE__ */ _gt(0, params);
-}
-// @__NO_SIDE_EFFECTS__
-function _negative(params) {
-  return /* @__PURE__ */ _lt(0, params);
-}
-// @__NO_SIDE_EFFECTS__
-function _nonpositive(params) {
-  return /* @__PURE__ */ _lte(0, params);
-}
-// @__NO_SIDE_EFFECTS__
-function _nonnegative(params) {
-  return /* @__PURE__ */ _gte(0, params);
-}
-// @__NO_SIDE_EFFECTS__
 function _multipleOf(value, params) {
   return new $ZodCheckMultipleOf({
     check: "multiple_of",
     ...normalizeParams(params),
     value
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _maxSize(maximum, params) {
-  return new $ZodCheckMaxSize({
-    check: "max_size",
-    ...normalizeParams(params),
-    maximum
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _minSize(minimum, params) {
-  return new $ZodCheckMinSize({
-    check: "min_size",
-    ...normalizeParams(params),
-    minimum
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _size(size, params) {
-  return new $ZodCheckSizeEquals({
-    check: "size_equals",
-    ...normalizeParams(params),
-    size
   });
 }
 // @__NO_SIDE_EFFECTS__
@@ -28410,31 +17308,6 @@ function _endsWith(suffix, params) {
   });
 }
 // @__NO_SIDE_EFFECTS__
-function _property(property, schema, params) {
-  return new $ZodCheckProperty({
-    check: "property",
-    property,
-    schema,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _properties(shape, params) {
-  return new $ZodCheckProperties({
-    check: "properties",
-    shape,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _mime(types, params) {
-  return new $ZodCheckMimeType({
-    check: "mime_type",
-    mime: types,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
 function _overwrite(tx) {
   return new $ZodCheckOverwrite({
     check: "overwrite",
@@ -28443,23 +17316,23 @@ function _overwrite(tx) {
 }
 // @__NO_SIDE_EFFECTS__
 function _normalize(form) {
-  return /* @__PURE__ */ _overwrite((input2) => input2.normalize(form));
+  return /* @__PURE__ */ _overwrite((input) => input.normalize(form));
 }
 // @__NO_SIDE_EFFECTS__
 function _trim() {
-  return /* @__PURE__ */ _overwrite((input2) => input2.trim());
+  return /* @__PURE__ */ _overwrite((input) => input.trim());
 }
 // @__NO_SIDE_EFFECTS__
 function _toLowerCase() {
-  return /* @__PURE__ */ _overwrite((input2) => input2.toLowerCase());
+  return /* @__PURE__ */ _overwrite((input) => input.toLowerCase());
 }
 // @__NO_SIDE_EFFECTS__
 function _toUpperCase() {
-  return /* @__PURE__ */ _overwrite((input2) => input2.toUpperCase());
+  return /* @__PURE__ */ _overwrite((input) => input.toUpperCase());
 }
 // @__NO_SIDE_EFFECTS__
 function _slugify() {
-  return /* @__PURE__ */ _overwrite((input2) => slugify(input2));
+  return /* @__PURE__ */ _overwrite((input) => slugify(input));
 }
 // @__NO_SIDE_EFFECTS__
 function _array(Class2, element, params) {
@@ -28471,212 +17344,6 @@ function _array(Class2, element, params) {
     // },
     ...normalizeParams(params)
   });
-}
-// @__NO_SIDE_EFFECTS__
-function _union(Class2, options, params) {
-  return new Class2({
-    type: "union",
-    options,
-    ...normalizeParams(params)
-  });
-}
-function _xor(Class2, options, params) {
-  return new Class2({
-    type: "union",
-    options,
-    inclusive: false,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _discriminatedUnion(Class2, discriminator, options, params) {
-  return new Class2({
-    type: "union",
-    options,
-    discriminator,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _intersection(Class2, left, right) {
-  return new Class2({
-    type: "intersection",
-    left,
-    right
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _tuple(Class2, items, _paramsOrRest, _params) {
-  const hasRest = _paramsOrRest instanceof $ZodType;
-  const params = hasRest ? _params : _paramsOrRest;
-  const rest = hasRest ? _paramsOrRest : null;
-  return new Class2({
-    type: "tuple",
-    items,
-    rest,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _record(Class2, keyType, valueType, params) {
-  return new Class2({
-    type: "record",
-    keyType,
-    valueType,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _map(Class2, keyType, valueType, params) {
-  return new Class2({
-    type: "map",
-    keyType,
-    valueType,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _set(Class2, valueType, params) {
-  return new Class2({
-    type: "set",
-    valueType,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _enum(Class2, values, params) {
-  const entries = Array.isArray(values) ? Object.fromEntries(values.map((v) => [v, v])) : values;
-  return new Class2({
-    type: "enum",
-    entries,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _nativeEnum(Class2, entries, params) {
-  return new Class2({
-    type: "enum",
-    entries,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _literal(Class2, value, params) {
-  return new Class2({
-    type: "literal",
-    values: Array.isArray(value) ? value : [value],
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _file(Class2, params) {
-  return new Class2({
-    type: "file",
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _transform(Class2, fn) {
-  return new Class2({
-    type: "transform",
-    transform: fn
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _optional(Class2, innerType) {
-  return new Class2({
-    type: "optional",
-    innerType
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _nullable(Class2, innerType) {
-  return new Class2({
-    type: "nullable",
-    innerType
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _default(Class2, innerType, defaultValue) {
-  return new Class2({
-    type: "default",
-    innerType,
-    get defaultValue() {
-      return typeof defaultValue === "function" ? defaultValue() : shallowClone(defaultValue);
-    }
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _nonoptional(Class2, innerType, params) {
-  return new Class2({
-    type: "nonoptional",
-    innerType,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _success(Class2, innerType) {
-  return new Class2({
-    type: "success",
-    innerType
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _catch(Class2, innerType, catchValue) {
-  return new Class2({
-    type: "catch",
-    innerType,
-    catchValue: typeof catchValue === "function" ? catchValue : constantCatch(catchValue)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _pipe(Class2, in_, out) {
-  return new Class2({
-    type: "pipe",
-    in: in_,
-    out
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _readonly(Class2, innerType) {
-  return new Class2({
-    type: "readonly",
-    innerType
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _templateLiteral(Class2, parts, params) {
-  return new Class2({
-    type: "template_literal",
-    parts,
-    ...normalizeParams(params)
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _lazy(Class2, getter) {
-  return new Class2({
-    type: "lazy",
-    getter
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _promise(Class2, innerType) {
-  return new Class2({
-    type: "promise",
-    innerType
-  });
-}
-// @__NO_SIDE_EFFECTS__
-function _custom(Class2, fn, _params) {
-  const norm = normalizeParams(_params);
-  norm.abort ?? (norm.abort = true);
-  const schema = new Class2({
-    type: "custom",
-    check: "custom",
-    fn,
-    ...norm
-  });
-  return schema;
 }
 // @__NO_SIDE_EFFECTS__
 function _refine(Class2, fn, _params) {
@@ -28719,102 +17386,6 @@ function _check(fn, params) {
   ch._zod.check = fn;
   return ch;
 }
-// @__NO_SIDE_EFFECTS__
-function describe(description) {
-  const ch = new $ZodCheck({ check: "describe" });
-  ch._zod.onattach = [
-    (inst) => {
-      const existing = globalRegistry.get(inst) ?? {};
-      globalRegistry.add(inst, { ...existing, description });
-    }
-  ];
-  ch._zod.check = () => {
-  };
-  return ch;
-}
-// @__NO_SIDE_EFFECTS__
-function meta(metadata) {
-  const ch = new $ZodCheck({ check: "meta" });
-  ch._zod.onattach = [
-    (inst) => {
-      const existing = globalRegistry.get(inst) ?? {};
-      globalRegistry.add(inst, { ...existing, ...metadata });
-    }
-  ];
-  ch._zod.check = () => {
-  };
-  return ch;
-}
-// @__NO_SIDE_EFFECTS__
-function _stringbool(Classes, _params) {
-  const params = normalizeParams(_params);
-  let truthyArray = params.truthy ?? ["true", "1", "yes", "on", "y", "enabled"];
-  let falsyArray = params.falsy ?? ["false", "0", "no", "off", "n", "disabled"];
-  if (params.case !== "sensitive") {
-    truthyArray = truthyArray.map((v) => typeof v === "string" ? v.toLowerCase() : v);
-    falsyArray = falsyArray.map((v) => typeof v === "string" ? v.toLowerCase() : v);
-  }
-  const truthySet = new Set(truthyArray);
-  const falsySet = new Set(falsyArray);
-  const _Codec = Classes.Codec ?? $ZodCodec;
-  const _Boolean = Classes.Boolean ?? $ZodBoolean;
-  const _String = Classes.String ?? $ZodString;
-  const stringSchema = new _String({ type: "string", error: params.error });
-  const booleanSchema = new _Boolean({ type: "boolean", error: params.error });
-  const codec2 = new _Codec({
-    type: "pipe",
-    in: stringSchema,
-    out: booleanSchema,
-    transform: ((input2, payload) => {
-      let data = input2;
-      if (params.case !== "sensitive")
-        data = data.toLowerCase();
-      if (truthySet.has(data)) {
-        return true;
-      } else if (falsySet.has(data)) {
-        return false;
-      } else {
-        payload.issues.push({
-          code: "invalid_value",
-          expected: "stringbool",
-          values: [...truthySet, ...falsySet],
-          input: payload.value,
-          inst: codec2,
-          continue: false
-        });
-        return {};
-      }
-    }),
-    reverseTransform: ((input2, _payload) => {
-      if (input2 === true) {
-        return truthyArray[0] || "true";
-      } else {
-        return falsyArray[0] || "false";
-      }
-    }),
-    error: params.error
-  });
-  codec2._zod.bag.truthy = truthyArray;
-  codec2._zod.bag.falsy = falsyArray;
-  codec2._zod.bag.case = params.case ?? "insensitive";
-  return codec2;
-}
-// @__NO_SIDE_EFFECTS__
-function _stringFormat(Class2, format3, fnOrRegex, _params = {}) {
-  const params = normalizeParams(_params);
-  const def = {
-    check: "string_format",
-    type: "string",
-    format: format3,
-    fn: typeof fnOrRegex === "function" ? fnOrRegex : (val) => fnOrRegex.test(val),
-    ...params
-  };
-  if (fnOrRegex instanceof RegExp) {
-    def.pattern = fnOrRegex;
-  }
-  const inst = new Class2(def);
-  return inst;
-}
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
@@ -28852,13 +17423,13 @@ function initializeContext(params) {
     external: params?.external ?? void 0
   };
 }
-function handleUnrepresentable(schema, ctx, json2, params, message) {
+function handleUnrepresentable(schema, ctx, json, params, message) {
   const result = typeof ctx.unrepresentable === "function" ? ctx.unrepresentable({ zodSchema: schema, path: params.path, message }) : ctx.unrepresentable;
   if (result === "any")
     return false;
   if (result === void 0 || result === "throw")
     throw new Error(message);
-  Object.assign(json2, result);
+  Object.assign(json, result);
   return true;
 }
 function processSchema(schema, ctx, _params = { path: [], schemaPath: [] }) {
@@ -28904,9 +17475,9 @@ function processSchema(schema, ctx, _params = { path: [], schemaPath: [] }) {
       ctx.seen.get(parent).isParent = true;
     }
   }
-  const meta3 = ctx.metadataRegistry.get(schema);
-  if (meta3)
-    assignProps(result.schema, meta3);
+  const meta2 = ctx.metadataRegistry.get(schema);
+  if (meta2)
+    assignProps(result.schema, meta2);
   if (ctx.io === "input" && isTransforming(schema)) {
     delete result.schema.examples;
     delete result.schema.default;
@@ -29094,12 +17665,12 @@ function foldObjects(members3) {
   }
   return folded;
 }
-function foldIntersection(json2) {
-  const allOf = json2.allOf;
+function foldIntersection(json) {
+  const allOf = json.allOf;
   if (!Array.isArray(allOf) || allOf.length < 2)
     return;
   for (const key of FOLDABLE_KEYS)
-    if (key in json2)
+    if (key in json)
       return;
   const unions = allOf.filter((m) => UNION_KEYS.some((k) => Array.isArray(m[k])));
   let folded = null;
@@ -29118,8 +17689,8 @@ function foldIntersection(json2) {
   }
   if (!folded)
     return;
-  delete json2.allOf;
-  assignProps(json2, folded);
+  delete json.allOf;
+  assignProps(json, folded);
 }
 function finalize(ctx, schema) {
   const root = ctx.seen.get(schema);
@@ -29201,20 +17772,20 @@ function finalize(ctx, schema) {
     if (ctx.intersections.length) {
       const carriers = /* @__PURE__ */ new Map();
       for (const seen of ctx.seen.values()) {
-        for (const json2 of [seen.schema, seen.def]) {
-          const allOf = json2?.allOf;
+        for (const json of [seen.schema, seen.def]) {
+          const allOf = json?.allOf;
           if (!Array.isArray(allOf))
             continue;
           const existing = carriers.get(allOf);
           if (existing)
-            existing.push(json2);
+            existing.push(json);
           else
-            carriers.set(allOf, [json2]);
+            carriers.set(allOf, [json]);
         }
       }
       for (const allOf of ctx.intersections) {
-        for (const json2 of carriers.get(allOf) ?? [])
-          foldIntersection(json2);
+        for (const json of carriers.get(allOf) ?? [])
+          foldIntersection(json);
       }
     }
   }
@@ -29449,29 +18020,29 @@ var exactPatterns = /* @__PURE__ */ new Map([
 ]);
 var exactPattern = (p) => exactPatterns.get(p) ?? p;
 var stringProcessor = (schema, ctx, _json, _params) => {
-  const json2 = _json;
-  json2.type = "string";
+  const json = _json;
+  json.type = "string";
   const { minimum, maximum, format: format3, patterns, contentEncoding, laxFormat } = aggregateChecks(schema);
   if (typeof minimum === "number")
-    json2.minLength = minimum;
+    json.minLength = minimum;
   if (typeof maximum === "number")
-    json2.maxLength = maximum;
+    json.maxLength = maximum;
   if (format3) {
-    json2.format = formatMap[format3] ?? format3;
-    if (json2.format === "")
-      delete json2.format;
+    json.format = formatMap[format3] ?? format3;
+    if (json.format === "")
+      delete json.format;
     if (format3 === "time" || laxFormat) {
-      delete json2.format;
+      delete json.format;
     }
   }
   if (contentEncoding)
-    json2.contentEncoding = contentEncoding;
+    json.contentEncoding = contentEncoding;
   if (patterns && patterns.size > 0) {
     const patternList = [...patterns].map(exactPattern);
     if (patternList.length === 1)
-      json2.pattern = patternList[0].source;
+      json.pattern = patternList[0].source;
     else if (patternList.length > 1) {
-      json2.allOf = [
+      json.allOf = [
         ...patternList.map((regex) => ({
           ...ctx.target === "draft-07" || ctx.target === "draft-04" || ctx.target === "openapi-3.0" ? { type: "string" } : {},
           pattern: regex.source
@@ -29481,31 +18052,31 @@ var stringProcessor = (schema, ctx, _json, _params) => {
   }
 };
 var numberProcessor = (schema, ctx, _json, params) => {
-  const json2 = _json;
+  const json = _json;
   const { minimum, maximum, multipleOf, exclusiveMaximum, exclusiveMinimum, isInt } = aggregateChecks(schema);
-  json2.type = isInt ? "integer" : "number";
+  json.type = isInt ? "integer" : "number";
   const exMin = typeof exclusiveMinimum === "number" && exclusiveMinimum >= (minimum ?? Number.NEGATIVE_INFINITY);
   const exMax = typeof exclusiveMaximum === "number" && exclusiveMaximum <= (maximum ?? Number.POSITIVE_INFINITY);
   const legacy = ctx.target === "draft-04" || ctx.target === "openapi-3.0";
   if (exMin) {
     if (legacy) {
-      json2.minimum = exclusiveMinimum;
-      json2.exclusiveMinimum = true;
+      json.minimum = exclusiveMinimum;
+      json.exclusiveMinimum = true;
     } else {
-      json2.exclusiveMinimum = exclusiveMinimum;
+      json.exclusiveMinimum = exclusiveMinimum;
     }
   } else if (typeof minimum === "number") {
-    json2.minimum = minimum;
+    json.minimum = minimum;
   }
   if (exMax) {
     if (legacy) {
-      json2.maximum = exclusiveMaximum;
-      json2.exclusiveMaximum = true;
+      json.maximum = exclusiveMaximum;
+      json.exclusiveMaximum = true;
     } else {
-      json2.exclusiveMaximum = exclusiveMaximum;
+      json.exclusiveMaximum = exclusiveMaximum;
     }
   } else if (typeof maximum === "number") {
-    json2.maximum = maximum;
+    json.maximum = maximum;
   }
   if (multipleOf) {
     const divisors = /* @__PURE__ */ new Set();
@@ -29513,75 +18084,75 @@ var numberProcessor = (schema, ctx, _json, params) => {
       if (Number.isFinite(divisor) && divisor !== 0)
         divisors.add(Math.abs(divisor));
       else
-        handleUnrepresentable(schema, ctx, json2, params, `A multipleOf divisor of ${divisor} cannot be represented in JSON Schema`);
+        handleUnrepresentable(schema, ctx, json, params, `A multipleOf divisor of ${divisor} cannot be represented in JSON Schema`);
     }
     const [first, ...rest] = divisors;
     if (first !== void 0)
-      json2.multipleOf = first;
+      json.multipleOf = first;
     if (rest.length)
-      json2.allOf = [...json2.allOf ?? [], ...rest.map((m) => ({ multipleOf: m }))];
+      json.allOf = [...json.allOf ?? [], ...rest.map((m) => ({ multipleOf: m }))];
   }
 };
-var booleanProcessor = (_schema, _ctx, json2, _params) => {
-  json2.type = "boolean";
+var booleanProcessor = (_schema, _ctx, json, _params) => {
+  json.type = "boolean";
 };
-var bigintProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "BigInt cannot be represented in JSON Schema");
+var bigintProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "BigInt cannot be represented in JSON Schema");
 };
-var symbolProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "Symbols cannot be represented in JSON Schema");
+var symbolProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "Symbols cannot be represented in JSON Schema");
 };
-var nullProcessor = (_schema, ctx, json2, _params) => {
+var nullProcessor = (_schema, ctx, json, _params) => {
   if (ctx.target === "openapi-3.0") {
-    json2.type = "string";
-    json2.nullable = true;
-    json2.enum = [null];
+    json.type = "string";
+    json.nullable = true;
+    json.enum = [null];
   } else {
-    json2.type = "null";
+    json.type = "null";
   }
 };
-var undefinedProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "Undefined cannot be represented in JSON Schema");
+var undefinedProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "Undefined cannot be represented in JSON Schema");
 };
-var voidProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "Void cannot be represented in JSON Schema");
+var voidProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "Void cannot be represented in JSON Schema");
 };
-var neverProcessor = (_schema, _ctx, json2, _params) => {
-  json2.not = {};
+var neverProcessor = (_schema, _ctx, json, _params) => {
+  json.not = {};
 };
 var anyProcessor = (_schema, _ctx, _json, _params) => {
 };
 var unknownProcessor = (_schema, _ctx, _json, _params) => {
 };
-var dateProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "Date cannot be represented in JSON Schema");
+var dateProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "Date cannot be represented in JSON Schema");
 };
-var enumProcessor = (schema, _ctx, json2, _params) => {
+var enumProcessor = (schema, _ctx, json, _params) => {
   const def = schema._zod.def;
   const values = getEnumValues(def.entries);
   if (values.length === 0) {
-    json2.not = {};
+    json.not = {};
     return;
   }
   if (values.every((v) => typeof v === "number"))
-    json2.type = "number";
+    json.type = "number";
   if (values.every((v) => typeof v === "string"))
-    json2.type = "string";
-  json2.enum = values;
+    json.type = "string";
+  json.enum = values;
 };
-var literalProcessor = (schema, ctx, json2, params) => {
+var literalProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   if (def.values.length === 0) {
-    json2.not = {};
+    json.not = {};
     return;
   }
   const vals = [];
   for (const val of def.values) {
     if (val === void 0) {
-      if (handleUnrepresentable(schema, ctx, json2, params, "Literal `undefined` cannot be represented in JSON Schema"))
+      if (handleUnrepresentable(schema, ctx, json, params, "Literal `undefined` cannot be represented in JSON Schema"))
         return;
     } else if (typeof val === "bigint") {
-      if (handleUnrepresentable(schema, ctx, json2, params, "BigInt literals cannot be represented in JSON Schema"))
+      if (handleUnrepresentable(schema, ctx, json, params, "BigInt literals cannot be represented in JSON Schema"))
         return;
       vals.push(Number(val));
     } else {
@@ -29591,37 +18162,37 @@ var literalProcessor = (schema, ctx, json2, params) => {
   if (vals.length === 0) {
   } else if (vals.length === 1) {
     const val = vals[0];
-    json2.type = val === null ? "null" : typeof val;
+    json.type = val === null ? "null" : typeof val;
     if (ctx.target === "draft-04" || ctx.target === "openapi-3.0") {
-      json2.enum = [val];
+      json.enum = [val];
     } else {
-      json2.const = val;
+      json.const = val;
     }
   } else {
     if (vals.every((v) => typeof v === "number"))
-      json2.type = "number";
+      json.type = "number";
     if (vals.every((v) => typeof v === "string"))
-      json2.type = "string";
+      json.type = "string";
     if (vals.every((v) => typeof v === "boolean"))
-      json2.type = "boolean";
+      json.type = "boolean";
     if (vals.every((v) => v === null))
-      json2.type = "null";
-    json2.enum = vals;
+      json.type = "null";
+    json.enum = vals;
   }
 };
-var nanProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "NaN cannot be represented in JSON Schema");
+var nanProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "NaN cannot be represented in JSON Schema");
 };
-var templateLiteralProcessor = (schema, _ctx, json2, _params) => {
-  const _json = json2;
+var templateLiteralProcessor = (schema, _ctx, json, _params) => {
+  const _json = json;
   const pattern = schema._zod.pattern;
   if (!pattern)
     throw new Error("Pattern not found in template literal");
   _json.type = "string";
   _json.pattern = pattern.source;
 };
-var fileProcessor = (schema, _ctx, json2, _params) => {
-  const _json = json2;
+var fileProcessor = (schema, _ctx, json, _params) => {
+  const _json = json;
   _json.type = "string";
   _json.format = "binary";
   _json.contentEncoding = "binary";
@@ -29639,34 +18210,34 @@ var fileProcessor = (schema, _ctx, json2, _params) => {
   else
     _json.anyOf = mime.map((m) => ({ contentMediaType: m }));
 };
-var successProcessor = (_schema, _ctx, json2, _params) => {
-  json2.type = "boolean";
+var successProcessor = (_schema, _ctx, json, _params) => {
+  json.type = "boolean";
 };
-var customProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "Custom types cannot be represented in JSON Schema");
+var customProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "Custom types cannot be represented in JSON Schema");
 };
-var functionProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "Function types cannot be represented in JSON Schema");
+var functionProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "Function types cannot be represented in JSON Schema");
 };
-var transformProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "Transforms cannot be represented in JSON Schema");
+var transformProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "Transforms cannot be represented in JSON Schema");
 };
-var mapProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "Map cannot be represented in JSON Schema");
+var mapProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "Map cannot be represented in JSON Schema");
 };
-var setProcessor = (schema, ctx, json2, params) => {
-  handleUnrepresentable(schema, ctx, json2, params, "Set cannot be represented in JSON Schema");
+var setProcessor = (schema, ctx, json, params) => {
+  handleUnrepresentable(schema, ctx, json, params, "Set cannot be represented in JSON Schema");
 };
 var arrayProcessor = (schema, ctx, _json, params) => {
-  const json2 = _json;
+  const json = _json;
   const def = schema._zod.def;
   const { minimum, maximum } = aggregateChecks(schema);
   if (typeof minimum === "number")
-    json2.minItems = minimum;
+    json.minItems = minimum;
   if (typeof maximum === "number")
-    json2.maxItems = maximum;
-  json2.type = "array";
-  json2.items = processSchema(def.element, ctx, {
+    json.maxItems = maximum;
+  json.type = "array";
+  json.items = processSchema(def.element, ctx, {
     ...params,
     path: [...params.path, "items"]
   });
@@ -29682,17 +18253,17 @@ function inputOptin(schema) {
   return schema._zod.optin;
 }
 var objectProcessor = (schema, ctx, _json, params) => {
-  const json2 = _json;
+  const json = _json;
   const def = schema._zod.def;
   const shape = def.shape;
   const symbolKeys = Object.getOwnPropertySymbols(shape);
-  if (symbolKeys.length && handleUnrepresentable(schema, ctx, json2, params, "Symbol keys cannot be represented in JSON Schema")) {
+  if (symbolKeys.length && handleUnrepresentable(schema, ctx, json, params, "Symbol keys cannot be represented in JSON Schema")) {
     return;
   }
-  json2.type = "object";
-  json2.properties = {};
+  json.type = "object";
+  json.properties = {};
   for (const key in shape) {
-    assignProp(json2.properties, key, processSchema(shape[key], ctx, {
+    assignProp(json.properties, key, processSchema(shape[key], ctx, {
       ...params,
       path: [...params.path, "properties", key]
     }));
@@ -29705,21 +18276,21 @@ var objectProcessor = (schema, ctx, _json, params) => {
     }
   }
   if (requiredKeys.length > 0) {
-    json2.required = requiredKeys;
+    json.required = requiredKeys;
   }
   if (def.catchall?._zod.def.type === "never") {
-    json2.additionalProperties = false;
+    json.additionalProperties = false;
   } else if (!def.catchall) {
     if (ctx.io === "output")
-      json2.additionalProperties = false;
+      json.additionalProperties = false;
   } else if (def.catchall) {
-    json2.additionalProperties = processSchema(def.catchall, ctx, {
+    json.additionalProperties = processSchema(def.catchall, ctx, {
       ...params,
       path: [...params.path, "additionalProperties"]
     });
   }
 };
-var unionProcessor = (schema, ctx, json2, params) => {
+var unionProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   const isExclusive = def.inclusive === false;
   const options = def.options.map((x, i) => processSchema(x, ctx, {
@@ -29727,12 +18298,12 @@ var unionProcessor = (schema, ctx, json2, params) => {
     path: [...params.path, isExclusive ? "oneOf" : "anyOf", i]
   }));
   if (isExclusive) {
-    json2.oneOf = options;
+    json.oneOf = options;
   } else {
-    json2.anyOf = options;
+    json.anyOf = options;
   }
 };
-var intersectionProcessor = (schema, ctx, json2, params) => {
+var intersectionProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   const a = processSchema(def.left, ctx, {
     ...params,
@@ -29747,13 +18318,13 @@ var intersectionProcessor = (schema, ctx, json2, params) => {
     ...isSimpleIntersection(a) ? a.allOf : [a],
     ...isSimpleIntersection(b) ? b.allOf : [b]
   ];
-  json2.allOf = allOf;
+  json.allOf = allOf;
   ctx.intersections.push(allOf);
 };
 var tupleProcessor = (schema, ctx, _json, params) => {
-  const json2 = _json;
+  const json = _json;
   const def = schema._zod.def;
-  json2.type = "array";
+  json.type = "array";
   const prefixPath = ctx.target === "draft-2020-12" ? "prefixItems" : "items";
   const restPath = ctx.target === "draft-2020-12" ? "items" : ctx.target === "openapi-3.0" ? "items" : "additionalItems";
   const prefixItems = def.items.map((x, i) => processSchema(x, ctx, {
@@ -29775,70 +18346,70 @@ var tupleProcessor = (schema, ctx, _json, params) => {
   const maxItems = def.items.length;
   const isClosed = !def.rest;
   if (ctx.target === "draft-2020-12") {
-    json2.prefixItems = prefixItems;
+    json.prefixItems = prefixItems;
     if (isClosed) {
-      json2.items = false;
+      json.items = false;
     } else if (rest) {
-      json2.items = rest;
+      json.items = rest;
     }
     if (minItems > 0)
-      json2.minItems = minItems;
+      json.minItems = minItems;
     if (isClosed)
-      json2.maxItems = maxItems;
+      json.maxItems = maxItems;
   } else if (ctx.target === "openapi-3.0") {
-    json2.items = {
+    json.items = {
       anyOf: prefixItems
     };
     if (rest) {
-      json2.items.anyOf.push(rest);
+      json.items.anyOf.push(rest);
     }
     if (minItems > 0)
-      json2.minItems = minItems;
+      json.minItems = minItems;
     if (isClosed)
-      json2.maxItems = maxItems;
+      json.maxItems = maxItems;
   } else {
-    json2.items = prefixItems;
+    json.items = prefixItems;
     if (isClosed) {
-      json2.additionalItems = false;
+      json.additionalItems = false;
     } else if (rest) {
-      json2.additionalItems = rest;
+      json.additionalItems = rest;
     }
     if (minItems > 0)
-      json2.minItems = minItems;
+      json.minItems = minItems;
     if (isClosed)
-      json2.maxItems = maxItems;
+      json.maxItems = maxItems;
   }
   const { minimum, maximum } = aggregateChecks(schema);
   if (typeof minimum === "number")
-    json2.minItems = minimum;
+    json.minItems = minimum;
   if (typeof maximum === "number")
-    json2.maxItems = maximum;
+    json.maxItems = maximum;
 };
-function stringifyKeyNames(bySchema, json2, visited) {
-  if (json2.$ref) {
-    if (visited.has(json2))
-      return json2;
-    visited.add(json2);
-    const def = bySchema.get(json2)?.def;
+function stringifyKeyNames(bySchema, json, visited) {
+  if (json.$ref) {
+    if (visited.has(json))
+      return json;
+    visited.add(json);
+    const def = bySchema.get(json)?.def;
     if (!def)
-      return json2;
+      return json;
     const inlined = stringifyKeyNames(bySchema, def, visited);
-    return inlined === def ? json2 : inlined;
+    return inlined === def ? json : inlined;
   }
   for (const keyword of ["anyOf", "oneOf"]) {
-    const branches = json2[keyword];
+    const branches = json[keyword];
     if (!Array.isArray(branches))
       continue;
     const mapped = branches.map((branch) => stringifyKeyNames(bySchema, branch, visited));
     if (mapped.some((branch, i) => branch !== branches[i]))
-      json2 = { ...json2, [keyword]: mapped };
+      json = { ...json, [keyword]: mapped };
   }
-  const types = Array.isArray(json2.type) ? json2.type : [json2.type];
+  const types = Array.isArray(json.type) ? json.type : [json.type];
   const numericType = !types.includes("string") && types.some((t) => t === "number" || t === "integer");
-  const values = json2.enum ?? (json2.const !== void 0 ? [json2.const] : void 0);
+  const values = json.enum ?? (json.const !== void 0 ? [json.const] : void 0);
   if (!numericType && !values?.some((v) => typeof v === "number"))
-    return json2;
-  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format: format3, id, ...rest } = json2;
+    return json;
+  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format: format3, id, ...rest } = json;
   if (rest.enum)
     rest.enum = rest.enum.map((v) => typeof v === "number" ? String(v) : v);
   else if (typeof rest.const === "number")
@@ -29878,9 +18449,9 @@ function rewriteKeyNames(ctx) {
   }
 }
 var recordProcessor = (schema, ctx, _json, params) => {
-  const json2 = _json;
+  const json = _json;
   const def = schema._zod.def;
-  json2.type = "object";
+  json.type = "object";
   const keyType = def.keyType;
   const patterns = aggregateChecks(keyType).patterns;
   if (def.mode === "loose" && patterns && patterns.size > 0) {
@@ -29888,13 +18459,13 @@ var recordProcessor = (schema, ctx, _json, params) => {
       ...params,
       path: [...params.path, "patternProperties", "*"]
     });
-    json2.patternProperties = {};
+    json.patternProperties = {};
     for (const pattern of patterns) {
-      assignProp(json2.patternProperties, exactPattern(pattern).source, valueSchema);
+      assignProp(json.patternProperties, exactPattern(pattern).source, valueSchema);
     }
   } else {
     if (ctx.target === "draft-07" || ctx.target === "draft-2020-12") {
-      json2.propertyNames = processSchema(def.keyType, ctx, {
+      json.propertyNames = processSchema(def.keyType, ctx, {
         ...params,
         path: [...params.path, "propertyNames"]
       });
@@ -29906,7 +18477,7 @@ var recordProcessor = (schema, ctx, _json, params) => {
       }
       pending.push(schema);
     }
-    json2.additionalProperties = processSchema(def.valueType, ctx, {
+    json.additionalProperties = processSchema(def.valueType, ctx, {
       ...params,
       path: [...params.path, "additionalProperties"]
     });
@@ -29916,19 +18487,19 @@ var recordProcessor = (schema, ctx, _json, params) => {
   if (keyValues && !def.partial && !omittableOnInput) {
     const validKeyValues = [...keyValues].filter((v) => typeof v === "string" || typeof v === "number");
     if (validKeyValues.length > 0) {
-      json2.required = validKeyValues.map(String);
+      json.required = validKeyValues.map(String);
     }
   }
 };
-var nullableProcessor = (schema, ctx, json2, params) => {
+var nullableProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   const inner = processSchema(def.innerType, ctx, params);
   const seen = ctx.seen.get(schema);
   if (ctx.target === "openapi-3.0") {
     seen.ref = def.innerType;
-    json2.nullable = true;
+    json.nullable = true;
   } else {
-    json2.anyOf = [inner, { type: "null" }];
+    json.anyOf = [inner, { type: "null" }];
   }
 };
 var nonoptionalProcessor = (schema, ctx, _json, params) => {
@@ -29938,7 +18509,7 @@ var nonoptionalProcessor = (schema, ctx, _json, params) => {
   seen.ref = def.innerType;
 };
 var UNREPRESENTABLE_DEFAULT = Symbol();
-function serializeDefaultValue(value, schema, ctx, json2, params) {
+function serializeDefaultValue(value, schema, ctx, json, params) {
   let unrepresentable = false;
   const serialized = JSON.stringify(value, (_, val) => {
     if (typeof val !== "bigint")
@@ -29948,30 +18519,30 @@ function serializeDefaultValue(value, schema, ctx, json2, params) {
   });
   if (!unrepresentable)
     return JSON.parse(serialized);
-  handleUnrepresentable(schema, ctx, json2, params, "BigInt defaults cannot be represented in JSON Schema");
+  handleUnrepresentable(schema, ctx, json, params, "BigInt defaults cannot be represented in JSON Schema");
   return UNREPRESENTABLE_DEFAULT;
 }
-var defaultProcessor = (schema, ctx, json2, params) => {
+var defaultProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
   const seen = ctx.seen.get(schema);
   seen.ref = def.innerType;
-  const value = serializeDefaultValue(def.defaultValue, schema, ctx, json2, params);
+  const value = serializeDefaultValue(def.defaultValue, schema, ctx, json, params);
   if (value !== UNREPRESENTABLE_DEFAULT)
-    json2.default = value;
+    json.default = value;
 };
-var prefaultProcessor = (schema, ctx, json2, params) => {
+var prefaultProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
   const seen = ctx.seen.get(schema);
   seen.ref = def.innerType;
   if (ctx.io !== "input")
     return;
-  const value = serializeDefaultValue(def.defaultValue, schema, ctx, json2, params);
+  const value = serializeDefaultValue(def.defaultValue, schema, ctx, json, params);
   if (value !== UNREPRESENTABLE_DEFAULT)
-    json2._prefault = value;
+    json._prefault = value;
 };
-var catchProcessor = (schema, ctx, json2, params) => {
+var catchProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
   const seen = ctx.seen.get(schema);
@@ -29980,10 +18551,10 @@ var catchProcessor = (schema, ctx, json2, params) => {
   try {
     catchValue = def.catchValue(void 0);
   } catch {
-    handleUnrepresentable(schema, ctx, json2, params, "Dynamic catch values are not supported in JSON Schema");
+    handleUnrepresentable(schema, ctx, json, params, "Dynamic catch values are not supported in JSON Schema");
     return;
   }
-  json2.default = catchValue;
+  json.default = catchValue;
 };
 var pipeProcessor = (schema, ctx, _json, params) => {
   const def = schema._zod.def;
@@ -29993,12 +18564,12 @@ var pipeProcessor = (schema, ctx, _json, params) => {
   const seen = ctx.seen.get(schema);
   seen.ref = innerType;
 };
-var readonlyProcessor = (schema, ctx, json2, params) => {
+var readonlyProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
   const seen = ctx.seen.get(schema);
   seen.ref = def.innerType;
-  json2.readOnly = true;
+  json.readOnly = true;
 };
 var promiseProcessor = (schema, ctx, _json, params) => {
   const def = schema._zod.def;
@@ -30059,9 +18630,9 @@ var allProcessors = {
   optional: optionalProcessor,
   lazy: lazyProcessor
 };
-function toJSONSchema(input2, params) {
-  if ("_idmap" in input2) {
-    const registry2 = input2;
+function toJSONSchema(input, params) {
+  if ("_idmap" in input) {
+    const registry2 = input;
     const ctx2 = initializeContext({ ...params, processors: allProcessors });
     const defs = {};
     for (const entry of registry2._idmap.entries()) {
@@ -30089,307 +18660,10 @@ function toJSONSchema(input2, params) {
     return { schemas };
   }
   const ctx = initializeContext({ ...params, processors: allProcessors });
-  processSchema(input2, ctx);
-  extractDefs(ctx, input2);
-  return finalize(ctx, input2);
+  processSchema(input, ctx);
+  extractDefs(ctx, input);
+  return finalize(ctx, input);
 }
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/json-schema-generator.js
-var JSONSchemaGenerator = class {
-  /** @deprecated Access via ctx instead */
-  get metadataRegistry() {
-    return this.ctx.metadataRegistry;
-  }
-  /** @deprecated Access via ctx instead */
-  get target() {
-    return this.ctx.target;
-  }
-  // annotated so the .d.cts emits an indexed access rather than an inline `import()` of an ESM path
-  /** @deprecated Access via ctx instead */
-  get unrepresentable() {
-    return this.ctx.unrepresentable;
-  }
-  /** @deprecated Access via ctx instead */
-  get override() {
-    return this.ctx.override;
-  }
-  /** @deprecated Access via ctx instead */
-  get io() {
-    return this.ctx.io;
-  }
-  /** @deprecated Access via ctx instead */
-  get counter() {
-    return this.ctx.counter;
-  }
-  set counter(value) {
-    this.ctx.counter = value;
-  }
-  /** @deprecated Access via ctx instead */
-  get seen() {
-    return this.ctx.seen;
-  }
-  constructor(params) {
-    let normalizedTarget = params?.target ?? "draft-2020-12";
-    if (normalizedTarget === "draft-4")
-      normalizedTarget = "draft-04";
-    if (normalizedTarget === "draft-7")
-      normalizedTarget = "draft-07";
-    this.ctx = initializeContext({
-      processors: allProcessors,
-      target: normalizedTarget,
-      ...params?.metadata && { metadata: params.metadata },
-      ...params?.unrepresentable && { unrepresentable: params.unrepresentable },
-      ...params?.override && { override: params.override },
-      ...params?.io && { io: params.io }
-    });
-  }
-  /**
-   * Process a schema to prepare it for JSON Schema generation.
-   * This must be called before emit().
-   */
-  process(schema, _params = { path: [], schemaPath: [] }) {
-    return processSchema(schema, this.ctx, _params);
-  }
-  /**
-   * Emit the final JSON Schema after processing.
-   * Must call process() first.
-   */
-  emit(schema, _params) {
-    if (_params) {
-      if (_params.cycles)
-        this.ctx.cycles = _params.cycles;
-      if (_params.reused)
-        this.ctx.reused = _params.reused;
-      if (_params.external)
-        this.ctx.external = _params.external;
-    }
-    this.ctx.sharedDefsExtractedFor = void 0;
-    this.ctx.sharedEmitDoneFor = void 0;
-    extractDefs(this.ctx, schema);
-    const result = finalize(this.ctx, schema);
-    const { "~standard": _, ...plainResult } = result;
-    return plainResult;
-  }
-};
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/json-schema.js
-var json_schema_exports = {};
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/schemas.js
-var schemas_exports2 = {};
-__export(schemas_exports2, {
-  ZodAny: () => ZodAny,
-  ZodArray: () => ZodArray,
-  ZodBase64: () => ZodBase64,
-  ZodBase64URL: () => ZodBase64URL,
-  ZodBigInt: () => ZodBigInt,
-  ZodBigIntFormat: () => ZodBigIntFormat,
-  ZodBoolean: () => ZodBoolean,
-  ZodCIDRv4: () => ZodCIDRv4,
-  ZodCIDRv6: () => ZodCIDRv6,
-  ZodCUID: () => ZodCUID,
-  ZodCUID2: () => ZodCUID2,
-  ZodCatch: () => ZodCatch,
-  ZodCodec: () => ZodCodec,
-  ZodCreditCard: () => ZodCreditCard,
-  ZodCustom: () => ZodCustom,
-  ZodCustomStringFormat: () => ZodCustomStringFormat,
-  ZodDate: () => ZodDate,
-  ZodDefault: () => ZodDefault,
-  ZodDiscriminatedUnion: () => ZodDiscriminatedUnion,
-  ZodE164: () => ZodE164,
-  ZodEmail: () => ZodEmail,
-  ZodEmoji: () => ZodEmoji,
-  ZodEnum: () => ZodEnum,
-  ZodExactOptional: () => ZodExactOptional,
-  ZodFile: () => ZodFile,
-  ZodFunction: () => ZodFunction,
-  ZodGUID: () => ZodGUID,
-  ZodIBAN: () => ZodIBAN,
-  ZodIPv4: () => ZodIPv4,
-  ZodIPv6: () => ZodIPv6,
-  ZodISODate: () => ZodISODate,
-  ZodISODateTime: () => ZodISODateTime,
-  ZodISODuration: () => ZodISODuration,
-  ZodISOTime: () => ZodISOTime,
-  ZodInstanceOf: () => ZodInstanceOf,
-  ZodIntersection: () => ZodIntersection,
-  ZodJWT: () => ZodJWT,
-  ZodKSUID: () => ZodKSUID,
-  ZodLazy: () => ZodLazy,
-  ZodLiteral: () => ZodLiteral,
-  ZodMAC: () => ZodMAC,
-  ZodMap: () => ZodMap,
-  ZodNaN: () => ZodNaN,
-  ZodNanoID: () => ZodNanoID,
-  ZodNever: () => ZodNever,
-  ZodNonOptional: () => ZodNonOptional,
-  ZodNull: () => ZodNull,
-  ZodNullable: () => ZodNullable,
-  ZodNumber: () => ZodNumber,
-  ZodNumberFormat: () => ZodNumberFormat,
-  ZodObject: () => ZodObject,
-  ZodOptional: () => ZodOptional,
-  ZodPipe: () => ZodPipe,
-  ZodPrefault: () => ZodPrefault,
-  ZodPreprocess: () => ZodPreprocess,
-  ZodPromise: () => ZodPromise,
-  ZodReadonly: () => ZodReadonly,
-  ZodRecord: () => ZodRecord,
-  ZodSet: () => ZodSet,
-  ZodString: () => ZodString,
-  ZodStringFormat: () => ZodStringFormat,
-  ZodSuccess: () => ZodSuccess,
-  ZodSymbol: () => ZodSymbol,
-  ZodTemplateLiteral: () => ZodTemplateLiteral,
-  ZodTransform: () => ZodTransform,
-  ZodTuple: () => ZodTuple,
-  ZodType: () => ZodType,
-  ZodULID: () => ZodULID,
-  ZodURL: () => ZodURL,
-  ZodUUID: () => ZodUUID,
-  ZodUndefined: () => ZodUndefined,
-  ZodUnion: () => ZodUnion,
-  ZodUnknown: () => ZodUnknown,
-  ZodVoid: () => ZodVoid,
-  ZodXID: () => ZodXID,
-  ZodXor: () => ZodXor,
-  _ZodString: () => _ZodString,
-  _default: () => _default2,
-  _function: () => _function,
-  any: () => any,
-  array: () => array,
-  base64: () => base642,
-  base64url: () => base64url2,
-  bigint: () => bigint2,
-  boolean: () => boolean2,
-  catch: () => _catch2,
-  check: () => check,
-  cidrv4: () => cidrv42,
-  cidrv6: () => cidrv62,
-  codec: () => codec,
-  creditCard: () => creditCard2,
-  cuid: () => cuid3,
-  cuid2: () => cuid22,
-  currencyCode: () => currencyCode2,
-  custom: () => custom,
-  date: () => date2,
-  describe: () => describe2,
-  discriminatedUnion: () => discriminatedUnion,
-  e164: () => e1642,
-  email: () => email2,
-  emoji: () => emoji2,
-  enum: () => _enum2,
-  exactOptional: () => exactOptional,
-  file: () => file,
-  float32: () => float32,
-  float64: () => float64,
-  function: () => _function,
-  guid: () => guid2,
-  hash: () => hash,
-  hex: () => hex2,
-  hostname: () => hostname2,
-  httpUrl: () => httpUrl,
-  iban: () => iban2,
-  instanceof: () => _instanceof,
-  int: () => int,
-  int32: () => int32,
-  int64: () => int64,
-  intersection: () => intersection,
-  invertCodec: () => invertCodec,
-  ipv4: () => ipv42,
-  ipv6: () => ipv62,
-  json: () => json,
-  jwt: () => jwt,
-  keyof: () => keyof,
-  ksuid: () => ksuid2,
-  lazy: () => lazy,
-  literal: () => literal,
-  looseObject: () => looseObject,
-  looseRecord: () => looseRecord,
-  mac: () => mac2,
-  map: () => map,
-  meta: () => meta2,
-  nan: () => nan,
-  nanoid: () => nanoid2,
-  nativeEnum: () => nativeEnum,
-  never: () => never,
-  nonoptional: () => nonoptional,
-  null: () => _null3,
-  nullable: () => nullable,
-  nullish: () => nullish2,
-  number: () => number2,
-  object: () => object,
-  optional: () => optional,
-  partialRecord: () => partialRecord,
-  pipe: () => pipe,
-  prefault: () => prefault,
-  preprocess: () => preprocess,
-  promise: () => promise,
-  readonly: () => readonly,
-  record: () => record,
-  refine: () => refine,
-  set: () => set,
-  strictObject: () => strictObject,
-  string: () => string2,
-  stringFormat: () => stringFormat,
-  stringbool: () => stringbool,
-  success: () => success,
-  superRefine: () => superRefine,
-  symbol: () => symbol,
-  templateLiteral: () => templateLiteral,
-  transform: () => transform,
-  tuple: () => tuple,
-  uint32: () => uint32,
-  uint64: () => uint64,
-  ulid: () => ulid2,
-  undefined: () => _undefined3,
-  union: () => union,
-  unknown: () => unknown,
-  url: () => url,
-  uuid: () => uuid2,
-  uuidv4: () => uuidv4,
-  uuidv6: () => uuidv6,
-  uuidv7: () => uuidv7,
-  void: () => _void2,
-  xid: () => xid2,
-  xor: () => xor
-});
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/checks.js
-var checks_exports2 = {};
-__export(checks_exports2, {
-  endsWith: () => _endsWith,
-  gt: () => _gt,
-  gte: () => _gte,
-  includes: () => _includes,
-  length: () => _length,
-  lowercase: () => _lowercase,
-  lt: () => _lt,
-  lte: () => _lte,
-  maxLength: () => _maxLength,
-  maxSize: () => _maxSize,
-  mime: () => _mime,
-  minLength: () => _minLength,
-  minSize: () => _minSize,
-  multipleOf: () => _multipleOf,
-  negative: () => _negative,
-  nonnegative: () => _nonnegative,
-  nonpositive: () => _nonpositive,
-  normalize: () => _normalize,
-  overwrite: () => _overwrite,
-  positive: () => _positive,
-  properties: () => _properties,
-  property: () => _property,
-  regex: () => _regex,
-  size: () => _size,
-  slugify: () => _slugify,
-  startsWith: () => _startsWith,
-  toLowerCase: () => _toLowerCase,
-  toUpperCase: () => _toUpperCase,
-  trim: () => _trim,
-  uppercase: () => _uppercase
-});
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
@@ -30432,24 +18706,23 @@ var initializer2 = (inst, issues) => {
     }
   });
 };
-var ZodError = /* @__PURE__ */ $constructor("ZodError", initializer2);
 var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0, {
   Parent: Error
 });
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/parse.js
-var parse2 = /* @__PURE__ */ _parse(ZodRealError);
-var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
-var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
-var safeParseAsync2 = /* @__PURE__ */ _safeParseAsync(ZodRealError);
-var encode2 = /* @__PURE__ */ _encode(ZodRealError);
-var decode2 = /* @__PURE__ */ _decode(ZodRealError);
-var encodeAsync2 = /* @__PURE__ */ _encodeAsync(ZodRealError);
-var decodeAsync2 = /* @__PURE__ */ _decodeAsync(ZodRealError);
-var safeEncode2 = /* @__PURE__ */ _safeEncode(ZodRealError);
-var safeDecode2 = /* @__PURE__ */ _safeDecode(ZodRealError);
-var safeEncodeAsync2 = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
-var safeDecodeAsync2 = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
+var parse = /* @__PURE__ */ _parse(ZodRealError);
+var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
+var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
+var safeParseAsync = /* @__PURE__ */ _safeParseAsync(ZodRealError);
+var encode = /* @__PURE__ */ _encode(ZodRealError);
+var decode = /* @__PURE__ */ _decode(ZodRealError);
+var encodeAsync = /* @__PURE__ */ _encodeAsync(ZodRealError);
+var decodeAsync = /* @__PURE__ */ _decodeAsync(ZodRealError);
+var safeEncode = /* @__PURE__ */ _safeEncode(ZodRealError);
+var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
+var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
+var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
@@ -30485,12 +18758,12 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
   brand() {
     return this;
   },
-  register(reg, meta3) {
-    reg.add(this, meta3);
+  register(reg, meta2) {
+    reg.add(this, meta2);
     return this;
   },
-  refine(check2, params) {
-    return this.check(refine(check2, params));
+  refine(check, params) {
+    return this.check(refine(check, params));
   },
   superRefine(refinement, params) {
     return this.check(superRefine(refinement, params));
@@ -30526,13 +18799,13 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     return pipe(this, transform(tx));
   },
   default(d) {
-    return _default2(this, d);
+    return _default(this, d);
   },
   prefault(d) {
     return prefault(this, d);
   },
   catch(params) {
-    return _catch2(this, params);
+    return _catch(this, params);
   },
   pipe(target) {
     return pipe(this, target);
@@ -30575,16 +18848,16 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     util_exports.own(this, "~standard", value);
   },
   parse: function _parse2(data, params) {
-    return parse2(this, data, params, { callee: _parse2 });
+    return parse(this, data, params, { callee: _parse2 });
   },
   parseAsync: async function _parseAsync2(data, params) {
-    return await parseAsync2(this, data, params, { callee: _parseAsync2 });
+    return await parseAsync(this, data, params, { callee: _parseAsync2 });
   },
   safeParse(data, params) {
-    return safeParse2(this, data, params);
+    return safeParse(this, data, params);
   },
   async safeParseAsync(data, params) {
-    return safeParseAsync2(this, data, params);
+    return safeParseAsync(this, data, params);
   },
   // `spa` is an alias: same function object as `safeParseAsync`, as before.
   get spa() {
@@ -30600,28 +18873,28 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     return validateAsync(this, data, params);
   },
   encode: function _encode2(data, params) {
-    return encode2(this, data, params, { callee: _encode2 });
+    return encode(this, data, params, { callee: _encode2 });
   },
   decode: function _decode2(data, params) {
-    return decode2(this, data, params, { callee: _decode2 });
+    return decode(this, data, params, { callee: _decode2 });
   },
   encodeAsync: async function _encodeAsync2(data, params) {
-    return await encodeAsync2(this, data, params, { callee: _encodeAsync2 });
+    return await encodeAsync(this, data, params, { callee: _encodeAsync2 });
   },
   decodeAsync: async function _decodeAsync2(data, params) {
-    return await decodeAsync2(this, data, params, { callee: _decodeAsync2 });
+    return await decodeAsync(this, data, params, { callee: _decodeAsync2 });
   },
   safeEncode(data, params) {
-    return safeEncode2(this, data, params);
+    return safeEncode(this, data, params);
   },
   safeDecode(data, params) {
-    return safeDecode2(this, data, params);
+    return safeDecode(this, data, params);
   },
   async safeEncodeAsync(data, params) {
-    return safeEncodeAsync2(this, data, params);
+    return safeEncodeAsync(this, data, params);
   },
   async safeDecodeAsync(data, params) {
-    return safeDecodeAsync2(this, data, params);
+    return safeDecodeAsync(this, data, params);
   },
   toJSONSchema(params) {
     return createToJSONSchemaMethod(this, {})(params);
@@ -30640,7 +18913,7 @@ var _ZodString = /* @__PURE__ */ $constructor(
   (inst, def) => {
     $ZodString.init(inst, def);
     ZodType.init(inst, def);
-    inst._zod.processJSONSchema = (ctx, json2, params) => stringProcessor(inst, ctx, json2, params);
+    inst._zod.processJSONSchema = (ctx, json, params) => stringProcessor(inst, ctx, json, params);
   },
   /* @__PURE__ */ util_exports.derived({
     format: (inst) => aggregateChecks(inst).format ?? null,
@@ -30804,202 +19077,84 @@ var ZodEmail = /* @__PURE__ */ $constructor("ZodEmail", (inst, def) => {
   $ZodEmail.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function email2(params) {
-  return _email(ZodEmail, params);
-}
 var ZodGUID = /* @__PURE__ */ $constructor("ZodGUID", (inst, def) => {
   $ZodGUID.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function guid2(params) {
-  return _guid(ZodGUID, params);
-}
 var ZodUUID = /* @__PURE__ */ $constructor("ZodUUID", (inst, def) => {
   $ZodUUID.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function uuid2(params) {
-  return _uuid(ZodUUID, params);
-}
-function uuidv4(params) {
-  return _uuidv4(ZodUUID, params);
-}
-function uuidv6(params) {
-  return _uuidv6(ZodUUID, params);
-}
-function uuidv7(params) {
-  return _uuidv7(ZodUUID, params);
-}
 var ZodURL = /* @__PURE__ */ $constructor("ZodURL", (inst, def) => {
   $ZodURL.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function url(params) {
-  return _url(ZodURL, params);
-}
-function httpUrl(params) {
-  return _url(ZodURL, {
-    protocol: httpProtocol,
-    hostname: domain,
-    ...util_exports.normalizeParams(params)
-  });
-}
 var ZodEmoji = /* @__PURE__ */ $constructor("ZodEmoji", (inst, def) => {
   $ZodEmoji.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function emoji2(params) {
-  return _emoji2(ZodEmoji, params);
-}
 var ZodNanoID = /* @__PURE__ */ $constructor("ZodNanoID", (inst, def) => {
   $ZodNanoID.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function nanoid2(params) {
-  return _nanoid(ZodNanoID, params);
-}
 var ZodCUID = /* @__PURE__ */ $constructor("ZodCUID", (inst, def) => {
   $ZodCUID.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function cuid3(params) {
-  return _cuid(ZodCUID, params);
-}
 var ZodCUID2 = /* @__PURE__ */ $constructor("ZodCUID2", (inst, def) => {
   $ZodCUID2.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function cuid22(params) {
-  return _cuid2(ZodCUID2, params);
-}
 var ZodULID = /* @__PURE__ */ $constructor("ZodULID", (inst, def) => {
   $ZodULID.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function ulid2(params) {
-  return _ulid(ZodULID, params);
-}
 var ZodXID = /* @__PURE__ */ $constructor("ZodXID", (inst, def) => {
   $ZodXID.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function xid2(params) {
-  return _xid(ZodXID, params);
-}
 var ZodKSUID = /* @__PURE__ */ $constructor("ZodKSUID", (inst, def) => {
   $ZodKSUID.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function ksuid2(params) {
-  return _ksuid(ZodKSUID, params);
-}
 var ZodIPv4 = /* @__PURE__ */ $constructor("ZodIPv4", (inst, def) => {
   $ZodIPv4.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function ipv42(params) {
-  return _ipv4(ZodIPv4, params);
-}
-var ZodMAC = /* @__PURE__ */ $constructor("ZodMAC", (inst, def) => {
-  $ZodMAC.init(inst, def);
-  ZodStringFormat.init(inst, def);
-});
-function mac2(params) {
-  return _mac(ZodMAC, params);
-}
 var ZodIPv6 = /* @__PURE__ */ $constructor("ZodIPv6", (inst, def) => {
   $ZodIPv6.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function ipv62(params) {
-  return _ipv6(ZodIPv6, params);
-}
 var ZodCIDRv4 = /* @__PURE__ */ $constructor("ZodCIDRv4", (inst, def) => {
   $ZodCIDRv4.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function cidrv42(params) {
-  return _cidrv4(ZodCIDRv4, params);
-}
 var ZodCIDRv6 = /* @__PURE__ */ $constructor("ZodCIDRv6", (inst, def) => {
   $ZodCIDRv6.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function cidrv62(params) {
-  return _cidrv6(ZodCIDRv6, params);
-}
 var ZodBase64 = /* @__PURE__ */ $constructor("ZodBase64", (inst, def) => {
   $ZodBase64.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function base642(params) {
-  return _base64(ZodBase64, params);
-}
 var ZodBase64URL = /* @__PURE__ */ $constructor("ZodBase64URL", (inst, def) => {
   $ZodBase64URL.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function base64url2(params) {
-  return _base64url(ZodBase64URL, params);
-}
 var ZodE164 = /* @__PURE__ */ $constructor("ZodE164", (inst, def) => {
   $ZodE164.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function e1642(params) {
-  return _e164(ZodE164, params);
-}
-var ZodCreditCard = /* @__PURE__ */ $constructor("ZodCreditCard", (inst, def) => {
-  $ZodCreditCard.init(inst, def);
-  ZodStringFormat.init(inst, def);
-});
-function creditCard2(params) {
-  return _creditCard(ZodCreditCard, params);
-}
-var ZodIBAN = /* @__PURE__ */ $constructor("ZodIBAN", (inst, def) => {
-  $ZodIBAN.init(inst, def);
-  ZodStringFormat.init(inst, def);
-});
-function iban2(params) {
-  return _iban(ZodIBAN, params);
-}
 var ZodJWT = /* @__PURE__ */ $constructor("ZodJWT", (inst, def) => {
   $ZodJWT.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
-function jwt(params) {
-  return _jwt(ZodJWT, params);
-}
-var ZodCustomStringFormat = /* @__PURE__ */ $constructor("ZodCustomStringFormat", (inst, def) => {
-  $ZodCustomStringFormat.init(inst, def);
-  ZodStringFormat.init(inst, def);
-});
-function stringFormat(format3, fnOrRegex, _params = {}) {
-  return _stringFormat(ZodCustomStringFormat, format3, fnOrRegex, _params);
-}
-function hostname2(_params) {
-  return _stringFormat(ZodCustomStringFormat, "hostname", hostname, _params);
-}
-function hex2(_params) {
-  return _stringFormat(ZodCustomStringFormat, "hex", hex, _params);
-}
-function currencyCode2(_params) {
-  return _stringFormat(ZodCustomStringFormat, "currency_code", currencyCode, _params);
-}
-function hash(alg, params) {
-  const enc = params?.enc ?? "hex";
-  const format3 = `${alg}_${enc}`;
-  const regex = regexes_exports[format3];
-  if (!regex)
-    throw new Error(`Unrecognized hash format: ${format3}`);
-  return _stringFormat(ZodCustomStringFormat, format3, regex, params);
-}
 var ZodNumber = /* @__PURE__ */ $constructor(
   "ZodNumber",
   (inst, def) => {
     $ZodNumber.init(inst, def);
     ZodType.init(inst, def);
-    inst._zod.processJSONSchema = (ctx, json2, params) => numberProcessor(inst, ctx, json2, params);
+    inst._zod.processJSONSchema = (ctx, json, params) => numberProcessor(inst, ctx, json, params);
     inst.isFinite = true;
   },
   /* @__PURE__ */ util_exports.derived({
@@ -31074,122 +19229,18 @@ var ZodNumberFormat = /* @__PURE__ */ $constructor("ZodNumberFormat", (inst, def
 function int(params) {
   return _int(ZodNumberFormat, params);
 }
-function float32(params) {
-  return _float32(ZodNumberFormat, params);
-}
-function float64(params) {
-  return _float64(ZodNumberFormat, params);
-}
-function int32(params) {
-  return _int32(ZodNumberFormat, params);
-}
-function uint32(params) {
-  return _uint32(ZodNumberFormat, params);
-}
 var ZodBoolean = /* @__PURE__ */ $constructor("ZodBoolean", (inst, def) => {
   $ZodBoolean.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => booleanProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => booleanProcessor(inst, ctx, json, params);
 });
 function boolean2(params) {
   return _boolean(ZodBoolean, params);
 }
-var ZodBigInt = /* @__PURE__ */ $constructor(
-  "ZodBigInt",
-  (inst, def) => {
-    $ZodBigInt.init(inst, def);
-    ZodType.init(inst, def);
-    inst._zod.processJSONSchema = (ctx, json2, params) => bigintProcessor(inst, ctx, json2, params);
-  },
-  /* @__PURE__ */ util_exports.derived({
-    minValue: (inst) => aggregateChecks(inst).minimum ?? null,
-    maxValue: (inst) => aggregateChecks(inst).maximum ?? null,
-    format: (inst) => aggregateChecks(inst).format ?? null
-  }, {
-    gte(value, params) {
-      return this.check(_gte(value, params));
-    },
-    min(value, params) {
-      return this.check(_gte(value, params));
-    },
-    gt(value, params) {
-      return this.check(_gt(value, params));
-    },
-    lt(value, params) {
-      return this.check(_lt(value, params));
-    },
-    lte(value, params) {
-      return this.check(_lte(value, params));
-    },
-    max(value, params) {
-      return this.check(_lte(value, params));
-    },
-    positive(params) {
-      return this.check(_gt(BigInt(0), params));
-    },
-    negative(params) {
-      return this.check(_lt(BigInt(0), params));
-    },
-    nonpositive(params) {
-      return this.check(_lte(BigInt(0), params));
-    },
-    nonnegative(params) {
-      return this.check(_gte(BigInt(0), params));
-    },
-    multipleOf(value, params) {
-      return this.check(_multipleOf(value, params));
-    }
-  })
-);
-function bigint2(params) {
-  return _bigint(ZodBigInt, params);
-}
-var ZodBigIntFormat = /* @__PURE__ */ $constructor("ZodBigIntFormat", (inst, def) => {
-  $ZodBigIntFormat.init(inst, def);
-  ZodBigInt.init(inst, def);
-});
-function int64(params) {
-  return _int64(ZodBigIntFormat, params);
-}
-function uint64(params) {
-  return _uint64(ZodBigIntFormat, params);
-}
-var ZodSymbol = /* @__PURE__ */ $constructor("ZodSymbol", (inst, def) => {
-  $ZodSymbol.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => symbolProcessor(inst, ctx, json2, params);
-});
-function symbol(params) {
-  return _symbol(ZodSymbol, params);
-}
-var ZodUndefined = /* @__PURE__ */ $constructor("ZodUndefined", (inst, def) => {
-  $ZodUndefined.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => undefinedProcessor(inst, ctx, json2, params);
-});
-function _undefined3(params) {
-  return _undefined2(ZodUndefined, params);
-}
-var ZodNull = /* @__PURE__ */ $constructor("ZodNull", (inst, def) => {
-  $ZodNull.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => nullProcessor(inst, ctx, json2, params);
-});
-function _null3(params) {
-  return _null2(ZodNull, params);
-}
-var ZodAny = /* @__PURE__ */ $constructor("ZodAny", (inst, def) => {
-  $ZodAny.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => anyProcessor(inst, ctx, json2, params);
-});
-function any() {
-  return _any(ZodAny);
-}
 var ZodUnknown = /* @__PURE__ */ $constructor("ZodUnknown", (inst, def) => {
   $ZodUnknown.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => unknownProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => unknownProcessor(inst, ctx, json, params);
 });
 function unknown() {
   return _unknown(ZodUnknown);
@@ -31197,47 +19248,16 @@ function unknown() {
 var ZodNever = /* @__PURE__ */ $constructor("ZodNever", (inst, def) => {
   $ZodNever.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => neverProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => neverProcessor(inst, ctx, json, params);
 });
 function never(params) {
   return _never(ZodNever, params);
-}
-var ZodVoid = /* @__PURE__ */ $constructor("ZodVoid", (inst, def) => {
-  $ZodVoid.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => voidProcessor(inst, ctx, json2, params);
-});
-function _void2(params) {
-  return _void(ZodVoid, params);
-}
-var ZodDate = /* @__PURE__ */ $constructor(
-  "ZodDate",
-  (inst, def) => {
-    $ZodDate.init(inst, def);
-    ZodType.init(inst, def);
-    inst._zod.processJSONSchema = (ctx, json2, params) => dateProcessor(inst, ctx, json2, params);
-    inst.min = (value, params) => inst.check(_gte(value, params));
-    inst.max = (value, params) => inst.check(_lte(value, params));
-  },
-  /* @__PURE__ */ util_exports.derived({
-    minDate: (inst) => {
-      const { minimum } = aggregateChecks(inst);
-      return minimum ? new Date(minimum) : null;
-    },
-    maxDate: (inst) => {
-      const { maximum } = aggregateChecks(inst);
-      return maximum ? new Date(maximum) : null;
-    }
-  }, {})
-);
-function date2(params) {
-  return _date(ZodDate, params);
 }
 var ZodArray = /* @__PURE__ */ $constructor("ZodArray", (inst, def) => {
   _ensureDefaultMemoizer();
   $ZodArray.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => arrayProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => arrayProcessor(inst, ctx, json, params);
   inst.element = def.element;
 }, {
   min(n, params) {
@@ -31259,19 +19279,15 @@ var ZodArray = /* @__PURE__ */ $constructor("ZodArray", (inst, def) => {
 function array(element, params) {
   return _array(ZodArray, element, params);
 }
-function keyof(schema) {
-  const shape = schema._zod.def.shape;
-  return _enum2(Object.keys(shape));
-}
 var ZodObject = /* @__PURE__ */ $constructor("ZodObject", (inst, def) => {
   _ensureDefaultMemoizer();
   $ZodObjectJIT.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => objectProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => objectProcessor(inst, ctx, json, params);
   util_exports.installLazyProp(inst, "shape", (self) => self._zod.def.shape, false);
 }, {
   keyof() {
-    return _enum2(Object.keys(this._zod.def.shape));
+    return _enum(Object.keys(this._zod.def.shape));
   },
   catchall(catchall) {
     return this.clone(util_exports.mergeDefs(this._zod.def, { catchall }));
@@ -31329,18 +19345,10 @@ function strictObject(shape, params) {
     ...util_exports.normalizeParams(params)
   });
 }
-function looseObject(shape, params) {
-  return new ZodObject({
-    type: "object",
-    shape,
-    catchall: unknown(),
-    ...util_exports.normalizeParams(params)
-  });
-}
 var ZodUnion = /* @__PURE__ */ $constructor("ZodUnion", (inst, def) => {
   $ZodUnion.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => unionProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => unionProcessor(inst, ctx, json, params);
   inst.options = def.options;
 });
 function union(options, params) {
@@ -31350,36 +19358,10 @@ function union(options, params) {
     ...util_exports.normalizeParams(params)
   });
 }
-var ZodXor = /* @__PURE__ */ $constructor("ZodXor", (inst, def) => {
-  ZodUnion.init(inst, def);
-  $ZodXor.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => unionProcessor(inst, ctx, json2, params);
-  inst.options = def.options;
-});
-function xor(options, params) {
-  return new ZodXor({
-    type: "union",
-    options,
-    inclusive: false,
-    ...util_exports.normalizeParams(params)
-  });
-}
-var ZodDiscriminatedUnion = /* @__PURE__ */ $constructor("ZodDiscriminatedUnion", (inst, def) => {
-  ZodUnion.init(inst, def);
-  $ZodDiscriminatedUnion.init(inst, def);
-});
-function discriminatedUnion(discriminator, options, params) {
-  return new ZodDiscriminatedUnion({
-    type: "union",
-    options,
-    discriminator,
-    ...util_exports.normalizeParams(params)
-  });
-}
 var ZodIntersection = /* @__PURE__ */ $constructor("ZodIntersection", (inst, def) => {
   $ZodIntersection.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => intersectionProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => intersectionProcessor(inst, ctx, json, params);
 });
 function intersection(left, right) {
   return new ZodIntersection({
@@ -31388,44 +19370,11 @@ function intersection(left, right) {
     right
   });
 }
-var ZodTuple = /* @__PURE__ */ $constructor("ZodTuple", (inst, def) => {
-  _ensureDefaultMemoizer();
-  $ZodTuple.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => tupleProcessor(inst, ctx, json2, params);
-}, {
-  rest(rest) {
-    return this.clone({
-      ...this._zod.def,
-      rest
-    });
-  },
-  partial() {
-    const def = this._zod.def;
-    if (def.checks?.length)
-      throw new Error(".partial() cannot be used on tuple schemas containing refinements");
-    return this.clone({
-      ...def,
-      items: def.items.map((item) => new ZodOptional({ type: "optional", innerType: item }))
-    });
-  }
-});
-function tuple(items, _paramsOrRest, _params) {
-  const hasRest = _paramsOrRest instanceof $ZodType;
-  const params = hasRest ? _params : _paramsOrRest;
-  const rest = hasRest ? _paramsOrRest : null;
-  return new ZodTuple({
-    type: "tuple",
-    items,
-    rest,
-    ...util_exports.normalizeParams(params)
-  });
-}
 var ZodRecord = /* @__PURE__ */ $constructor("ZodRecord", (inst, def) => {
   _ensureDefaultMemoizer();
   $ZodRecord.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => recordProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => recordProcessor(inst, ctx, json, params);
   inst.keyType = def.keyType;
   inst.valueType = def.valueType;
 });
@@ -31445,65 +19394,10 @@ function record(keyType, valueType, params) {
     ...util_exports.normalizeParams(params)
   });
 }
-function partialRecord(keyType, valueType, params) {
-  return new ZodRecord({
-    type: "record",
-    keyType,
-    valueType,
-    ...util_exports.normalizeParams(params),
-    partial: true
-  });
-}
-function looseRecord(keyType, valueType, params) {
-  return new ZodRecord({
-    type: "record",
-    keyType,
-    valueType,
-    mode: "loose",
-    ...util_exports.normalizeParams(params)
-  });
-}
-var ZodMap = /* @__PURE__ */ $constructor("ZodMap", (inst, def) => {
-  _ensureDefaultMemoizer();
-  $ZodMap.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => mapProcessor(inst, ctx, json2, params);
-  inst.keyType = def.keyType;
-  inst.valueType = def.valueType;
-  inst.min = (...args) => inst.check(_minSize(...args));
-  inst.nonempty = (params) => inst.check(_minSize(1, params));
-  inst.max = (...args) => inst.check(_maxSize(...args));
-  inst.size = (...args) => inst.check(_size(...args));
-});
-function map(keyType, valueType, params) {
-  return new ZodMap({
-    type: "map",
-    keyType,
-    valueType,
-    ...util_exports.normalizeParams(params)
-  });
-}
-var ZodSet = /* @__PURE__ */ $constructor("ZodSet", (inst, def) => {
-  _ensureDefaultMemoizer();
-  $ZodSet.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => setProcessor(inst, ctx, json2, params);
-  inst.min = (...args) => inst.check(_minSize(...args));
-  inst.nonempty = (params) => inst.check(_minSize(1, params));
-  inst.max = (...args) => inst.check(_maxSize(...args));
-  inst.size = (...args) => inst.check(_size(...args));
-});
-function set(valueType, params) {
-  return new ZodSet({
-    type: "set",
-    valueType,
-    ...util_exports.normalizeParams(params)
-  });
-}
 var ZodEnum = /* @__PURE__ */ $constructor("ZodEnum", (inst, def) => {
   $ZodEnum.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => enumProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => enumProcessor(inst, ctx, json, params);
   inst.enum = def.entries;
   inst.options = [...inst._zod.values];
   const keys = new Set(Object.keys(def.entries));
@@ -31538,15 +19432,8 @@ var ZodEnum = /* @__PURE__ */ $constructor("ZodEnum", (inst, def) => {
     });
   };
 });
-function _enum2(values, params) {
+function _enum(values, params) {
   const entries = Array.isArray(values) ? Object.fromEntries(values.map((v) => [v, v])) : values;
-  return new ZodEnum({
-    type: "enum",
-    entries,
-    ...util_exports.normalizeParams(params)
-  });
-}
-function nativeEnum(entries, params) {
   return new ZodEnum({
     type: "enum",
     entries,
@@ -31556,7 +19443,7 @@ function nativeEnum(entries, params) {
 var ZodLiteral = /* @__PURE__ */ $constructor("ZodLiteral", (inst, def) => {
   $ZodLiteral.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => literalProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => literalProcessor(inst, ctx, json, params);
   inst.values = new Set(def.values);
   Object.defineProperty(inst, "value", {
     get() {
@@ -31574,22 +19461,11 @@ function literal(value, params) {
     ...util_exports.normalizeParams(params)
   });
 }
-var ZodFile = /* @__PURE__ */ $constructor("ZodFile", (inst, def) => {
-  $ZodFile.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => fileProcessor(inst, ctx, json2, params);
-  inst.min = (size, params) => inst.check(_minSize(size, params));
-  inst.max = (size, params) => inst.check(_maxSize(size, params));
-  inst.mime = (types, params) => inst.check(_mime(Array.isArray(types) ? types : [types], params));
-});
-function file(params) {
-  return _file(ZodFile, params);
-}
 var ZodTransform = /* @__PURE__ */ $constructor("ZodTransform", (inst, def) => {
   _ensureDefaultMemoizer();
   $ZodTransform.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => transformProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => transformProcessor(inst, ctx, json, params);
   inst._zod.parse = (payload, _ctx) => {
     if (_ctx.direction === "backward") {
       throw new $ZodEncodeError(inst.constructor.name);
@@ -31608,14 +19484,14 @@ var ZodTransform = /* @__PURE__ */ $constructor("ZodTransform", (inst, def) => {
         payload.issues.push(util_exports.issue(_issue));
       }
     };
-    const output2 = def.transform(payload.value, payload);
-    if (output2 instanceof Promise) {
-      return output2.then((output3) => {
-        payload.value = output3;
+    const output = def.transform(payload.value, payload);
+    if (output instanceof Promise) {
+      return output.then((output2) => {
+        payload.value = output2;
         return payload;
       });
     }
-    payload.value = output2;
+    payload.value = output;
     return payload;
   };
 });
@@ -31628,7 +19504,7 @@ function transform(fn) {
 var ZodOptional = /* @__PURE__ */ $constructor("ZodOptional", (inst, def) => {
   $ZodOptional.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => optionalProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => optionalProcessor(inst, ctx, json, params);
   inst.unwrap = () => inst._zod.def.innerType;
 });
 function optional(innerType) {
@@ -31640,7 +19516,7 @@ function optional(innerType) {
 var ZodExactOptional = /* @__PURE__ */ $constructor("ZodExactOptional", (inst, def) => {
   $ZodExactOptional.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => optionalProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => optionalProcessor(inst, ctx, json, params);
   inst.unwrap = () => inst._zod.def.innerType;
 });
 function exactOptional(innerType) {
@@ -31652,7 +19528,7 @@ function exactOptional(innerType) {
 var ZodNullable = /* @__PURE__ */ $constructor("ZodNullable", (inst, def) => {
   $ZodNullable.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => nullableProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => nullableProcessor(inst, ctx, json, params);
   inst.unwrap = () => inst._zod.def.innerType;
 });
 function nullable(innerType) {
@@ -31661,17 +19537,14 @@ function nullable(innerType) {
     innerType
   });
 }
-function nullish2(innerType) {
-  return optional(nullable(innerType));
-}
 var ZodDefault = /* @__PURE__ */ $constructor("ZodDefault", (inst, def) => {
   $ZodDefault.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => defaultProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => defaultProcessor(inst, ctx, json, params);
   inst.unwrap = () => inst._zod.def.innerType;
   inst.removeDefault = inst.unwrap;
 });
-function _default2(innerType, defaultValue) {
+function _default(innerType, defaultValue) {
   return new ZodDefault({
     type: "default",
     innerType,
@@ -31683,7 +19556,7 @@ function _default2(innerType, defaultValue) {
 var ZodPrefault = /* @__PURE__ */ $constructor("ZodPrefault", (inst, def) => {
   $ZodPrefault.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => prefaultProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => prefaultProcessor(inst, ctx, json, params);
   inst.unwrap = () => inst._zod.def.innerType;
 });
 function prefault(innerType, defaultValue) {
@@ -31698,7 +19571,7 @@ function prefault(innerType, defaultValue) {
 var ZodNonOptional = /* @__PURE__ */ $constructor("ZodNonOptional", (inst, def) => {
   $ZodNonOptional.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => nonoptionalProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => nonoptionalProcessor(inst, ctx, json, params);
   inst.unwrap = () => inst._zod.def.innerType;
 });
 function nonoptional(innerType, params) {
@@ -31708,44 +19581,24 @@ function nonoptional(innerType, params) {
     ...util_exports.normalizeParams(params)
   });
 }
-var ZodSuccess = /* @__PURE__ */ $constructor("ZodSuccess", (inst, def) => {
-  $ZodSuccess.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => successProcessor(inst, ctx, json2, params);
-  inst.unwrap = () => inst._zod.def.innerType;
-});
-function success(innerType) {
-  return new ZodSuccess({
-    type: "success",
-    innerType
-  });
-}
 var ZodCatch = /* @__PURE__ */ $constructor("ZodCatch", (inst, def) => {
   $ZodCatch.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => catchProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => catchProcessor(inst, ctx, json, params);
   inst.unwrap = () => inst._zod.def.innerType;
   inst.removeCatch = inst.unwrap;
 });
-function _catch2(innerType, catchValue) {
+function _catch(innerType, catchValue) {
   return new ZodCatch({
     type: "catch",
     innerType,
     catchValue: typeof catchValue === "function" ? catchValue : util_exports.constantCatch(catchValue)
   });
 }
-var ZodNaN = /* @__PURE__ */ $constructor("ZodNaN", (inst, def) => {
-  $ZodNaN.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => nanProcessor(inst, ctx, json2, params);
-});
-function nan(params) {
-  return _nan(ZodNaN, params);
-}
 var ZodPipe = /* @__PURE__ */ $constructor("ZodPipe", (inst, def) => {
   $ZodPipe.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => pipeProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => pipeProcessor(inst, ctx, json, params);
   inst.in = def.in;
   inst.out = def.out;
 });
@@ -31757,37 +19610,10 @@ function pipe(in_, out) {
     // ...util.normalizeParams(params),
   });
 }
-var ZodCodec = /* @__PURE__ */ $constructor("ZodCodec", (inst, def) => {
-  ZodPipe.init(inst, def);
-  $ZodCodec.init(inst, def);
-});
-function codec(in_, out, params) {
-  return new ZodCodec({
-    type: "pipe",
-    in: in_,
-    out,
-    transform: params.decode,
-    reverseTransform: params.encode
-  });
-}
-function invertCodec(codec2) {
-  const def = codec2._zod.def;
-  return new ZodCodec({
-    type: "pipe",
-    in: def.out,
-    out: def.in,
-    transform: def.reverseTransform,
-    reverseTransform: def.transform
-  });
-}
-var ZodPreprocess = /* @__PURE__ */ $constructor("ZodPreprocess", (inst, def) => {
-  ZodPipe.init(inst, def);
-  $ZodPreprocess.init(inst, def);
-});
 var ZodReadonly = /* @__PURE__ */ $constructor("ZodReadonly", (inst, def) => {
   $ZodReadonly.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => readonlyProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => readonlyProcessor(inst, ctx, json, params);
   inst.unwrap = () => inst._zod.def.innerType;
 });
 function readonly(innerType) {
@@ -31796,1130 +19622,16 @@ function readonly(innerType) {
     innerType
   });
 }
-var ZodTemplateLiteral = /* @__PURE__ */ $constructor("ZodTemplateLiteral", (inst, def) => {
-  $ZodTemplateLiteral.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => templateLiteralProcessor(inst, ctx, json2, params);
-});
-function templateLiteral(parts, params) {
-  return new ZodTemplateLiteral({
-    type: "template_literal",
-    parts,
-    ...util_exports.normalizeParams(params)
-  });
-}
-var ZodLazy = /* @__PURE__ */ $constructor("ZodLazy", (inst, def) => {
-  $ZodLazy.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => lazyProcessor(inst, ctx, json2, params);
-  inst.unwrap = () => inst._zod.def.getter();
-});
-function lazy(getter) {
-  return new ZodLazy({
-    type: "lazy",
-    getter
-  });
-}
-var ZodPromise = /* @__PURE__ */ $constructor("ZodPromise", (inst, def) => {
-  $ZodPromise.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => promiseProcessor(inst, ctx, json2, params);
-  inst.unwrap = () => inst._zod.def.innerType;
-});
-function promise(innerType) {
-  return new ZodPromise({
-    type: "promise",
-    innerType
-  });
-}
-var ZodFunction = /* @__PURE__ */ $constructor("ZodFunction", (inst, def) => {
-  $ZodFunction.init(inst, def);
-  ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => functionProcessor(inst, ctx, json2, params);
-});
-function _function(params) {
-  return new ZodFunction({
-    type: "function",
-    input: Array.isArray(params?.input) ? tuple(params?.input) : params?.input ?? array(unknown()),
-    output: params?.output ?? unknown()
-  });
-}
 var ZodCustom = /* @__PURE__ */ $constructor("ZodCustom", (inst, def) => {
   $ZodCustom.init(inst, def);
   ZodType.init(inst, def);
-  inst._zod.processJSONSchema = (ctx, json2, params) => customProcessor(inst, ctx, json2, params);
+  inst._zod.processJSONSchema = (ctx, json, params) => customProcessor(inst, ctx, json, params);
 });
-function check(fn) {
-  const ch = new $ZodCheck({
-    check: "custom"
-    // ...util.normalizeParams(params),
-  });
-  ch._zod.check = fn;
-  return ch;
-}
-function custom(fn, _params) {
-  return _custom(ZodCustom, fn ?? (() => true), _params);
-}
 function refine(fn, _params = {}) {
   return _refine(ZodCustom, fn, _params);
 }
 function superRefine(fn, params) {
   return _superRefine(fn, params);
-}
-var describe2 = describe;
-var meta2 = meta;
-var ZodInstanceOf = /* @__PURE__ */ $constructor("ZodInstanceOf", (inst, def) => {
-  ZodCustom.init(inst, def);
-}, {
-  properties(shape, params) {
-    return this.check(_properties(shape, params));
-  }
-});
-function _instanceof(cls, params = {}) {
-  const inst = new ZodInstanceOf({
-    type: "custom",
-    check: "custom",
-    fn: (data) => data instanceof cls,
-    abort: true,
-    ...util_exports.normalizeParams(params)
-  });
-  inst._zod.bag.Class = cls;
-  inst._zod.check = (payload) => {
-    if (!(payload.value instanceof cls)) {
-      payload.issues.push({
-        code: "invalid_type",
-        expected: cls.name,
-        input: payload.value,
-        inst,
-        path: [...inst._zod.def.path ?? []]
-      });
-    }
-  };
-  return inst;
-}
-var stringbool = (...args) => _stringbool({
-  Codec: ZodCodec,
-  Boolean: ZodBoolean,
-  String: ZodString
-}, ...args);
-function json(params) {
-  const jsonSchema = lazy(() => {
-    return union([string2(params), number2(), boolean2(), _null3(), array(jsonSchema), record(string2(), jsonSchema)]);
-  });
-  return jsonSchema;
-}
-function preprocess(fn, schema) {
-  return new ZodPreprocess({
-    type: "pipe",
-    in: transform(fn),
-    out: schema
-  });
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/compat.js
-var ZodIssueCode = {
-  invalid_type: "invalid_type",
-  too_big: "too_big",
-  too_small: "too_small",
-  invalid_format: "invalid_format",
-  not_multiple_of: "not_multiple_of",
-  unrecognized_keys: "unrecognized_keys",
-  invalid_union: "invalid_union",
-  invalid_key: "invalid_key",
-  invalid_element: "invalid_element",
-  invalid_value: "invalid_value",
-  custom: "custom"
-};
-function setErrorMap(map2) {
-  config({
-    customError: map2
-  });
-}
-function getErrorMap() {
-  return config().customError;
-}
-var ZodFirstPartyTypeKind;
-/* @__PURE__ */ (function(ZodFirstPartyTypeKind2) {
-})(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/iso.js
-var iso_exports = {};
-__export(iso_exports, {
-  ZodISODate: () => ZodISODate,
-  ZodISODateTime: () => ZodISODateTime,
-  ZodISODuration: () => ZodISODuration,
-  ZodISOTime: () => ZodISOTime,
-  date: () => date3,
-  datetime: () => datetime2,
-  duration: () => duration2,
-  time: () => time2
-});
-function datetime2(params) {
-  return _isoDateTime(ZodISODateTime, params);
-}
-function date3(params) {
-  return _isoDate(ZodISODate, params);
-}
-function time2(params) {
-  return _isoTime(ZodISOTime, params);
-}
-function duration2(params) {
-  return _isoDuration(ZodISODuration, params);
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/from-json-schema.js
-var z = {
-  ...schemas_exports2,
-  ...checks_exports2,
-  iso: iso_exports
-};
-var RECOGNIZED_KEYS = /* @__PURE__ */ new Set([
-  // Schema identification
-  "$schema",
-  "$ref",
-  "$defs",
-  "definitions",
-  // Core schema keywords
-  "$id",
-  "id",
-  "$comment",
-  "$anchor",
-  "$vocabulary",
-  "$dynamicRef",
-  "$dynamicAnchor",
-  // Type
-  "type",
-  "enum",
-  "const",
-  // Composition
-  "anyOf",
-  "oneOf",
-  "allOf",
-  "not",
-  // Object
-  "properties",
-  "required",
-  "additionalProperties",
-  "patternProperties",
-  "propertyNames",
-  "minProperties",
-  "maxProperties",
-  // Array
-  "items",
-  "prefixItems",
-  "additionalItems",
-  "minItems",
-  "maxItems",
-  "uniqueItems",
-  "contains",
-  "minContains",
-  "maxContains",
-  // String
-  "minLength",
-  "maxLength",
-  "pattern",
-  "format",
-  // Number
-  "minimum",
-  "maximum",
-  "exclusiveMinimum",
-  "exclusiveMaximum",
-  "multipleOf",
-  // Already handled metadata
-  "description",
-  "default",
-  // Content
-  "contentEncoding",
-  "contentMediaType",
-  "contentSchema",
-  // Unsupported (error-throwing)
-  "unevaluatedItems",
-  "unevaluatedProperties",
-  "if",
-  "then",
-  "else",
-  "dependentSchemas",
-  "dependentRequired",
-  // OpenAPI
-  "nullable",
-  "readOnly"
-]);
-function detectVersion(schema, defaultTarget) {
-  const $schema = schema.$schema;
-  if ($schema === "https://json-schema.org/draft/2020-12/schema") {
-    return "draft-2020-12";
-  }
-  if ($schema === "http://json-schema.org/draft-07/schema#") {
-    return "draft-7";
-  }
-  if ($schema === "http://json-schema.org/draft-04/schema#") {
-    return "draft-4";
-  }
-  return defaultTarget ?? "draft-2020-12";
-}
-function applyMinItems(items, minItems) {
-  return items.map((item, index) => index < minItems ? item : item.optional());
-}
-function decodeJSONPointerSegment(segment) {
-  return segment.replace(/~1/g, "/").replace(/~0/g, "~");
-}
-function resolveRef(ref, ctx) {
-  if (!ref.startsWith("#")) {
-    throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
-  }
-  const path2 = ref.slice(1).split("/").filter(Boolean);
-  if (path2.length === 0) {
-    return ctx.rootSchema;
-  }
-  const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path2[0] === defsKey) {
-    const key = path2[1] === void 0 ? void 0 : decodeJSONPointerSegment(path2[1]);
-    if (!key || !ctx.defs[key]) {
-      throw new Error(`Reference not found: ${ref}`);
-    }
-    return ctx.defs[key];
-  }
-  throw new Error(`Reference not found: ${ref}`);
-}
-function checkObjectGuards(objectSchema, guards) {
-  const guard = z.transform((value) => value).check((payload) => {
-    const value = payload.value;
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-      return;
-    const keys = Object.getOwnPropertyNames(value);
-    if (guards.minProperties !== void 0 && keys.length < guards.minProperties) {
-      payload.issues.push({
-        origin: "object",
-        code: "too_small",
-        minimum: guards.minProperties,
-        inclusive: true,
-        message: `Too small: expected object to have >=${guards.minProperties} properties`,
-        input: value,
-        inst: objectSchema,
-        continue: true
-      });
-    }
-    if (guards.maxProperties !== void 0 && keys.length > guards.maxProperties) {
-      payload.issues.push({
-        origin: "object",
-        code: "too_big",
-        maximum: guards.maxProperties,
-        inclusive: true,
-        message: `Too big: expected object to have <=${guards.maxProperties} properties`,
-        input: value,
-        inst: objectSchema,
-        continue: true
-      });
-    }
-    if (guards.keySchema) {
-      for (const key of keys) {
-        const result = guards.keySchema.safeParse(key);
-        if (result.success)
-          continue;
-        payload.issues.push({
-          code: "invalid_key",
-          origin: "record",
-          issues: result.error.issues,
-          input: key,
-          path: [key],
-          continue: true
-        });
-      }
-    }
-  });
-  return guard.pipe(objectSchema);
-}
-function canonicalKey(value, seen) {
-  if (value === null)
-    return "z";
-  const type = typeof value;
-  if (type !== "object") {
-    if (type === "number" && Number.isNaN(value))
-      return null;
-    const raw = String(value);
-    return `${type[0]}${raw.length}:${raw}`;
-  }
-  if (seen.has(value))
-    return null;
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      const parts2 = [];
-      for (const item of value) {
-        const key = canonicalKey(item, seen);
-        if (key === null)
-          return null;
-        parts2.push(key);
-      }
-      return `a${parts2.length}:[${parts2.join(",")}]`;
-    }
-    const keys = Object.keys(value).sort();
-    const parts = [];
-    for (const k of keys) {
-      const key = canonicalKey(value[k], seen);
-      if (key === null)
-        return null;
-      parts.push(`${k.length}:${k}=${key}`);
-    }
-    return `o${parts.length}:{${parts.join(",")}}`;
-  } finally {
-    seen.delete(value);
-  }
-}
-var SCHEMA_KEYWORDS = /* @__PURE__ */ new Set([
-  "items",
-  "prefixItems",
-  "additionalItems",
-  "additionalProperties",
-  "contains",
-  "propertyNames",
-  "not",
-  "if",
-  "then",
-  "else",
-  "allOf",
-  "anyOf",
-  "oneOf",
-  "unevaluatedItems",
-  "unevaluatedProperties",
-  "contentSchema"
-]);
-var SCHEMA_MAP_KEYWORDS = /* @__PURE__ */ new Set([
-  "properties",
-  "patternProperties",
-  "dependentSchemas",
-  "dependencies",
-  "$defs",
-  "definitions"
-]);
-function containsRef(value) {
-  if (typeof value !== "object" || value === null)
-    return false;
-  if (Array.isArray(value))
-    return value.some(containsRef);
-  if (typeof value.$ref === "string")
-    return true;
-  return Object.entries(value).some(([key, sub]) => {
-    if (SCHEMA_KEYWORDS.has(key))
-      return containsRef(sub);
-    if (!SCHEMA_MAP_KEYWORDS.has(key) || typeof sub !== "object" || sub === null)
-      return false;
-    return Object.values(sub).some(containsRef);
-  });
-}
-function plural(n) {
-  return n === 1 ? "element" : "elements";
-}
-function checkArrayGuards(arraySchema, guards) {
-  const guard = z.transform((value) => value).check((payload) => {
-    const items = payload.value;
-    if (!Array.isArray(items))
-      return;
-    if (guards.uniqueItems === true) {
-      const firstSeen = /* @__PURE__ */ new Map();
-      for (let i = 0; i < items.length; i++) {
-        const key = canonicalKey(items[i], /* @__PURE__ */ new Set());
-        if (key === null)
-          continue;
-        const first = firstSeen.get(key);
-        if (first === void 0) {
-          firstSeen.set(key, i);
-          continue;
-        }
-        payload.issues.push({
-          code: "custom",
-          message: `Array items must be unique: element at index ${i} duplicates the one at index ${first}`,
-          input: items,
-          path: [i],
-          continue: true
-        });
-      }
-    }
-    if (guards.containsSchema) {
-      const minContains = guards.minContains ?? 1;
-      const ceiling = guards.maxContains !== void 0 ? guards.maxContains + 1 : Number.POSITIVE_INFINITY;
-      let matches = 0;
-      for (const item of items) {
-        if (guards.containsSchema.safeParse(item).success && ++matches >= ceiling)
-          break;
-      }
-      if (matches < minContains) {
-        payload.issues.push({
-          code: "custom",
-          message: `Array must contain at least ${minContains} matching ${plural(minContains)}; found ${matches}`,
-          input: items,
-          continue: true
-        });
-      }
-      if (guards.maxContains !== void 0 && matches > guards.maxContains) {
-        payload.issues.push({
-          code: "custom",
-          message: `Array must contain at most ${guards.maxContains} matching ${plural(guards.maxContains)}`,
-          input: items,
-          continue: true
-        });
-      }
-    }
-  });
-  return guard.pipe(arraySchema);
-}
-function getTupleRest(restSchema, ctx) {
-  if (restSchema === false) {
-    return void 0;
-  }
-  if (restSchema === void 0 || restSchema === true) {
-    return z.any();
-  }
-  return convertSchema(restSchema, ctx);
-}
-var fullTime = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
-function convertBaseSchema(schema, ctx) {
-  if (schema.not !== void 0) {
-    if (typeof schema.not === "object" && Object.keys(schema.not).length === 0) {
-      return z.never();
-    }
-    throw new Error("not is not supported in Zod (except { not: {} } for never)");
-  }
-  if (schema.unevaluatedItems !== void 0) {
-    throw new Error("unevaluatedItems is not supported");
-  }
-  if (schema.unevaluatedProperties !== void 0) {
-    throw new Error("unevaluatedProperties is not supported");
-  }
-  if (schema.if !== void 0 || schema.then !== void 0 || schema.else !== void 0) {
-    throw new Error("Conditional schemas (if/then/else) are not supported");
-  }
-  if (schema.dependentSchemas !== void 0 || schema.dependentRequired !== void 0) {
-    throw new Error("dependentSchemas and dependentRequired are not supported");
-  }
-  if (schema.$ref) {
-    const refPath = schema.$ref;
-    if (ctx.refs.has(refPath)) {
-      return ctx.refs.get(refPath);
-    }
-    if (ctx.processing.has(refPath)) {
-      return z.lazy(() => {
-        if (!ctx.refs.has(refPath)) {
-          throw new Error(`Circular reference not resolved: ${refPath}`);
-        }
-        return ctx.refs.get(refPath);
-      });
-    }
-    ctx.processing.add(refPath);
-    const resolved = resolveRef(refPath, ctx);
-    const zodSchema2 = convertSchema(resolved, ctx);
-    ctx.refs.set(refPath, zodSchema2);
-    ctx.processing.delete(refPath);
-    return zodSchema2;
-  }
-  if (schema.enum !== void 0) {
-    const enumValues = schema.enum;
-    if (ctx.version === "openapi-3.0" && schema.nullable === true && enumValues.length === 1 && enumValues[0] === null) {
-      return z.null();
-    }
-    if (enumValues.length === 0) {
-      return z.never();
-    }
-    if (enumValues.length === 1) {
-      return z.literal(enumValues[0]);
-    }
-    if (enumValues.every((v) => typeof v === "string")) {
-      return z.enum(enumValues);
-    }
-    const literalSchemas = enumValues.map((v) => z.literal(v));
-    if (literalSchemas.length < 2) {
-      return literalSchemas[0];
-    }
-    return z.union([literalSchemas[0], literalSchemas[1], ...literalSchemas.slice(2)]);
-  }
-  if (schema.const !== void 0) {
-    return z.literal(schema.const);
-  }
-  const type = schema.type;
-  if (Array.isArray(type)) {
-    const typeSchemas = type.map((t) => {
-      const typeSchema = { ...schema, type: t };
-      return convertBaseSchema(typeSchema, ctx);
-    });
-    if (typeSchemas.length === 0) {
-      return z.never();
-    }
-    if (typeSchemas.length === 1) {
-      return typeSchemas[0];
-    }
-    return z.union(typeSchemas);
-  }
-  if (!type) {
-    return z.any();
-  }
-  let zodSchema;
-  switch (type) {
-    case "string": {
-      let stringSchema = z.string();
-      if (schema.format) {
-        const format3 = schema.format;
-        if (format3 === "email") {
-          stringSchema = stringSchema.check(z.email());
-        } else if (format3 === "uri" || format3 === "uri-reference") {
-          stringSchema = stringSchema.check(z.url());
-        } else if (format3 === "uuid" || format3 === "guid") {
-          stringSchema = stringSchema.check(z.uuid());
-        } else if (format3 === "date-time") {
-          stringSchema = stringSchema.check(z.iso.datetime({ offset: true }));
-        } else if (format3 === "date") {
-          stringSchema = stringSchema.check(z.iso.date());
-        } else if (format3 === "time") {
-          stringSchema = stringSchema.check(z.regex(fullTime));
-        } else if (format3 === "duration") {
-          stringSchema = stringSchema.check(z.iso.duration());
-        } else if (format3 === "hostname") {
-          stringSchema = stringSchema.check(z.hostname());
-        } else if (format3 === "ipv4") {
-          stringSchema = stringSchema.check(z.ipv4());
-        } else if (format3 === "ipv6") {
-          stringSchema = stringSchema.check(z.ipv6());
-        } else if (format3 === "mac") {
-          stringSchema = stringSchema.check(z.mac());
-        } else if (format3 === "cidr") {
-          stringSchema = stringSchema.check(z.cidrv4());
-        } else if (format3 === "cidr-v6") {
-          stringSchema = stringSchema.check(z.cidrv6());
-        } else if (format3 === "base64") {
-          stringSchema = stringSchema.check(z.base64());
-        } else if (format3 === "base64url") {
-          stringSchema = stringSchema.check(z.base64url());
-        } else if (format3 === "e164") {
-          stringSchema = stringSchema.check(z.e164());
-        } else if (format3 === "credit_card") {
-          stringSchema = stringSchema.check(z.creditCard());
-        } else if (format3 === "iban") {
-          stringSchema = stringSchema.check(z.iban());
-        } else if (format3 === "jwt") {
-          stringSchema = stringSchema.check(z.jwt());
-        } else if (format3 === "emoji") {
-          stringSchema = stringSchema.check(z.emoji());
-        } else if (format3 === "nanoid") {
-          stringSchema = stringSchema.check(z.nanoid());
-        } else if (format3 === "cuid") {
-          stringSchema = stringSchema.check(z.cuid());
-        } else if (format3 === "cuid2") {
-          stringSchema = stringSchema.check(z.cuid2());
-        } else if (format3 === "ulid") {
-          stringSchema = stringSchema.check(z.ulid());
-        } else if (format3 === "xid") {
-          stringSchema = stringSchema.check(z.xid());
-        } else if (format3 === "ksuid") {
-          stringSchema = stringSchema.check(z.ksuid());
-        }
-      }
-      if (typeof schema.minLength === "number") {
-        stringSchema = stringSchema.min(schema.minLength);
-      }
-      if (typeof schema.maxLength === "number") {
-        stringSchema = stringSchema.max(schema.maxLength);
-      }
-      if (schema.pattern) {
-        stringSchema = stringSchema.regex(new RegExp(schema.pattern));
-      }
-      zodSchema = stringSchema;
-      break;
-    }
-    case "number":
-    case "integer": {
-      let numberSchema = type === "integer" ? z.number().int() : z.number();
-      if (typeof schema.minimum === "number" && schema.exclusiveMinimum !== true) {
-        numberSchema = numberSchema.min(schema.minimum);
-      }
-      if (typeof schema.maximum === "number" && schema.exclusiveMaximum !== true) {
-        numberSchema = numberSchema.max(schema.maximum);
-      }
-      if (typeof schema.exclusiveMinimum === "number") {
-        numberSchema = numberSchema.gt(schema.exclusiveMinimum);
-      } else if (schema.exclusiveMinimum === true && typeof schema.minimum === "number") {
-        numberSchema = numberSchema.gt(schema.minimum);
-      }
-      if (typeof schema.exclusiveMaximum === "number") {
-        numberSchema = numberSchema.lt(schema.exclusiveMaximum);
-      } else if (schema.exclusiveMaximum === true && typeof schema.maximum === "number") {
-        numberSchema = numberSchema.lt(schema.maximum);
-      }
-      if (typeof schema.multipleOf === "number") {
-        numberSchema = numberSchema.multipleOf(schema.multipleOf);
-      }
-      zodSchema = numberSchema;
-      break;
-    }
-    case "boolean": {
-      zodSchema = z.boolean();
-      break;
-    }
-    case "null": {
-      zodSchema = z.null();
-      break;
-    }
-    case "object": {
-      const shape = {};
-      const properties2 = schema.properties || {};
-      const requiredSet = new Set(schema.required || []);
-      const additionalSchema = typeof schema.additionalProperties === "object" ? convertSchema(schema.additionalProperties, ctx) : void 0;
-      for (const [key, propSchema] of Object.entries(properties2)) {
-        const propZodSchema = convertSchema(propSchema, ctx);
-        assignProp(shape, key, requiredSet.has(key) ? propZodSchema : propZodSchema.optional());
-      }
-      if (schema.patternProperties) {
-        const patternProps = schema.patternProperties;
-        const patternKeys = Object.keys(patternProps);
-        const looseRecords = [];
-        for (const pattern of patternKeys) {
-          const patternValue = convertSchema(patternProps[pattern], ctx);
-          const keySchema = z.string().regex(new RegExp(pattern));
-          looseRecords.push(z.looseRecord(keySchema, patternValue));
-        }
-        const schemasToIntersect = [];
-        if (Object.keys(shape).length > 0) {
-          schemasToIntersect.push(z.object(shape).passthrough());
-        }
-        schemasToIntersect.push(...looseRecords);
-        if (schemasToIntersect.length === 0) {
-          zodSchema = z.object({}).passthrough();
-        } else if (schemasToIntersect.length === 1) {
-          zodSchema = schemasToIntersect[0];
-        } else {
-          let result = z.intersection(schemasToIntersect[0], schemasToIntersect[1]);
-          for (let i = 2; i < schemasToIntersect.length; i++) {
-            result = z.intersection(result, schemasToIntersect[i]);
-          }
-          zodSchema = result;
-        }
-        if (schema.additionalProperties === false) {
-          const propertyKeys = Object.keys(shape);
-          const patterns = patternKeys.map((p) => new RegExp(p));
-          const basePatternSchema = zodSchema;
-          zodSchema = zodSchema.check((payload) => {
-            if (!isPlainObject2(payload.value))
-              return;
-            const unrecognized = [];
-            for (const key of Object.keys(payload.value)) {
-              if (propertyKeys.includes(key))
-                continue;
-              if (patterns.some((regex) => regex.test(key)))
-                continue;
-              unrecognized.push(key);
-            }
-            if (unrecognized.length) {
-              payload.issues.push({
-                code: "unrecognized_keys",
-                keys: unrecognized,
-                input: payload.value,
-                inst: basePatternSchema
-              });
-            }
-          });
-        }
-      } else {
-        const objectSchema = z.object(shape);
-        if (schema.additionalProperties === false) {
-          zodSchema = objectSchema.strict();
-        } else if (additionalSchema) {
-          zodSchema = objectSchema.catchall(additionalSchema);
-        } else {
-          zodSchema = objectSchema.passthrough();
-        }
-      }
-      const hasKeyGuard = schema.propertyNames !== void 0 && schema.propertyNames !== true;
-      const minProperties = typeof schema.minProperties === "number" ? schema.minProperties : void 0;
-      const maxProperties = typeof schema.maxProperties === "number" ? schema.maxProperties : void 0;
-      if (hasKeyGuard || minProperties !== void 0 || maxProperties !== void 0) {
-        let keySchema;
-        if (hasKeyGuard) {
-          const keyJSONSchema = typeof schema.propertyNames === "object" && schema.propertyNames.type === void 0 ? { type: "string", ...schema.propertyNames } : schema.propertyNames;
-          keySchema = convertSchema(keyJSONSchema, ctx);
-        }
-        zodSchema = checkObjectGuards(zodSchema, { keySchema, minProperties, maxProperties });
-      }
-      break;
-    }
-    case "array": {
-      const prefixItems = schema.prefixItems;
-      const items = schema.items;
-      if (prefixItems && Array.isArray(prefixItems)) {
-        const minItems = typeof schema.minItems === "number" ? schema.minItems : 0;
-        const tupleItems = prefixItems.map((item) => convertSchema(item, ctx));
-        const positionalItems = applyMinItems(tupleItems, minItems);
-        const rest = !Array.isArray(items) ? getTupleRest(items, ctx) : void 0;
-        const tupleSchema = z.tuple(positionalItems);
-        zodSchema = rest ? tupleSchema.rest(rest) : tupleSchema;
-        if (typeof schema.minItems === "number") {
-          zodSchema = zodSchema.check(z.minLength(schema.minItems));
-        }
-        if (typeof schema.maxItems === "number") {
-          zodSchema = zodSchema.check(z.maxLength(schema.maxItems));
-        }
-      } else if (Array.isArray(items)) {
-        const minItems = typeof schema.minItems === "number" ? schema.minItems : 0;
-        const tupleItems = items.map((item) => convertSchema(item, ctx));
-        const positionalItems = applyMinItems(tupleItems, minItems);
-        const rest = getTupleRest(schema.additionalItems, ctx);
-        const tupleSchema = z.tuple(positionalItems);
-        zodSchema = rest ? tupleSchema.rest(rest) : tupleSchema;
-        if (typeof schema.minItems === "number") {
-          zodSchema = zodSchema.check(z.minLength(schema.minItems));
-        }
-        if (typeof schema.maxItems === "number") {
-          zodSchema = zodSchema.check(z.maxLength(schema.maxItems));
-        }
-      } else if (items !== void 0) {
-        const element = convertSchema(items, ctx);
-        let arraySchema = z.array(element);
-        if (typeof schema.minItems === "number") {
-          arraySchema = arraySchema.min(schema.minItems);
-        }
-        if (typeof schema.maxItems === "number") {
-          arraySchema = arraySchema.max(schema.maxItems);
-        }
-        zodSchema = arraySchema;
-      } else {
-        zodSchema = z.array(z.any());
-      }
-      if (schema.uniqueItems === true || schema.contains !== void 0) {
-        zodSchema = checkArrayGuards(zodSchema, {
-          uniqueItems: schema.uniqueItems === true,
-          containsSchema: schema.contains !== void 0 ? convertSchema(schema.contains, ctx) : void 0,
-          minContains: typeof schema.minContains === "number" ? schema.minContains : void 0,
-          maxContains: typeof schema.maxContains === "number" ? schema.maxContains : void 0
-        });
-      }
-      break;
-    }
-    default:
-      throw new Error(`Unsupported type: ${type}`);
-  }
-  return zodSchema;
-}
-function convertSchema(schema, ctx) {
-  if (typeof schema === "boolean") {
-    return schema ? z.any() : z.never();
-  }
-  let baseSchema = convertBaseSchema(schema, ctx);
-  const hasExplicitType = schema.type || schema.enum !== void 0 || schema.const !== void 0;
-  if (schema.anyOf && Array.isArray(schema.anyOf)) {
-    const options = schema.anyOf.map((s) => convertSchema(s, ctx));
-    const anyOfUnion = z.union(options);
-    baseSchema = hasExplicitType ? z.intersection(baseSchema, anyOfUnion) : anyOfUnion;
-  }
-  if (schema.oneOf && Array.isArray(schema.oneOf)) {
-    const options = schema.oneOf.map((s) => convertSchema(s, ctx));
-    const oneOfUnion = z.xor(options);
-    baseSchema = hasExplicitType ? z.intersection(baseSchema, oneOfUnion) : oneOfUnion;
-  }
-  if (schema.allOf && Array.isArray(schema.allOf)) {
-    if (schema.allOf.length === 0) {
-      baseSchema = hasExplicitType ? baseSchema : z.any();
-    } else {
-      let result = hasExplicitType ? baseSchema : convertSchema(schema.allOf[0], ctx);
-      const startIdx = hasExplicitType ? 0 : 1;
-      for (let i = startIdx; i < schema.allOf.length; i++) {
-        result = z.intersection(result, convertSchema(schema.allOf[i], ctx));
-      }
-      baseSchema = result;
-    }
-  }
-  if (schema.nullable === true && ctx.version === "openapi-3.0") {
-    baseSchema = z.nullable(baseSchema);
-  }
-  if (schema.readOnly === true) {
-    baseSchema = z.readonly(baseSchema);
-  }
-  if (schema.default !== void 0) {
-    baseSchema = baseSchema.default(schema.default);
-  }
-  const extraMeta = {};
-  const coreMetadataKeys = ["$id", "id", "$comment", "$anchor", "$vocabulary", "$dynamicRef", "$dynamicAnchor"];
-  for (const key of coreMetadataKeys) {
-    if (key in schema) {
-      extraMeta[key] = schema[key];
-    }
-  }
-  const contentMetadataKeys = ["contentEncoding", "contentMediaType", "contentSchema"];
-  for (const key of contentMetadataKeys) {
-    if (key in schema) {
-      extraMeta[key] = schema[key];
-    }
-  }
-  if (schema.type === "object" && schema.$ref === void 0) {
-    if (schema.propertyNames !== void 0 && !containsRef(schema.propertyNames)) {
-      extraMeta.propertyNames = schema.propertyNames;
-    }
-    for (const key of ["minProperties", "maxProperties"]) {
-      if (schema[key] !== void 0)
-        extraMeta[key] = schema[key];
-    }
-  }
-  if (schema.type === "array" && schema.$ref === void 0) {
-    if (schema.contains !== void 0 && !containsRef(schema.contains)) {
-      extraMeta.contains = schema.contains;
-    }
-    for (const key of ["uniqueItems", "minContains", "maxContains"]) {
-      if (schema[key] !== void 0)
-        extraMeta[key] = schema[key];
-    }
-  }
-  for (const key of Object.keys(schema)) {
-    if (!RECOGNIZED_KEYS.has(key)) {
-      assignProp(extraMeta, key, schema[key]);
-    }
-  }
-  if (Object.keys(extraMeta).length > 0) {
-    ctx.registry.add(baseSchema, extraMeta);
-  }
-  if (schema.description) {
-    baseSchema = baseSchema.describe(schema.description);
-  }
-  return baseSchema;
-}
-function fromJSONSchema(schema, params) {
-  if (typeof schema === "boolean") {
-    return schema ? z.any() : z.never();
-  }
-  let normalized;
-  try {
-    normalized = JSON.parse(JSON.stringify(schema));
-  } catch {
-    throw new Error("fromJSONSchema input is not valid JSON (possibly cyclic); use $defs/$ref for recursive schemas");
-  }
-  const version2 = detectVersion(normalized, params?.defaultTarget);
-  const defs = normalized.$defs || normalized.definitions || {};
-  const ctx = {
-    version: version2,
-    defs,
-    refs: /* @__PURE__ */ new Map(),
-    processing: /* @__PURE__ */ new Set(),
-    rootSchema: normalized,
-    registry: params?.registry ?? globalRegistry
-  };
-  return convertSchema(normalized, ctx);
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/visit.js
-var RESOLVING = Symbol("z.visit/resolving");
-function visit(schema, fnOrHandlers) {
-  const fn = typeof fnOrHandlers === "function" ? fnOrHandlers : (node2, rewritten) => {
-    const h = fnOrHandlers[node2._zod.def.type];
-    return h ? h(node2, rewritten) : node2;
-  };
-  const cache = /* @__PURE__ */ new Map();
-  function run2(s) {
-    const cached2 = cache.get(s);
-    if (cached2 === RESOLVING) {
-      return new $ZodLazy({
-        type: "lazy",
-        getter: () => cache.get(s)
-      });
-    }
-    if (cached2 !== void 0)
-      return cached2;
-    cache.set(s, RESOLVING);
-    const inner = mapInner(s);
-    const mapped = fn(inner, inner !== s);
-    cache.set(s, mapped);
-    return mapped;
-  }
-  function mapInner(s) {
-    const def = s._zod.def;
-    const kind = def.type;
-    switch (kind) {
-      case "object": {
-        const oldShape = def.shape;
-        const keys = Object.keys(oldShape);
-        let changed = false;
-        const newShape = {};
-        for (const k of keys) {
-          const mapped = run2(oldShape[k]);
-          if (mapped !== oldShape[k])
-            changed = true;
-          newShape[k] = mapped;
-        }
-        let newCatchall = def.catchall;
-        if (def.catchall) {
-          newCatchall = run2(def.catchall);
-          if (newCatchall !== def.catchall)
-            changed = true;
-        }
-        return changed ? clone(s, { ...def, shape: newShape, catchall: newCatchall }) : s;
-      }
-      case "array": {
-        const mapped = run2(def.element);
-        return mapped === def.element ? s : clone(s, { ...def, element: mapped });
-      }
-      case "tuple": {
-        const oldItems = def.items;
-        let changed = false;
-        const newItems = [];
-        for (const item of oldItems) {
-          const mapped = run2(item);
-          if (mapped !== item)
-            changed = true;
-          newItems.push(mapped);
-        }
-        let newRest = def.rest;
-        if (def.rest) {
-          newRest = run2(def.rest);
-          if (newRest !== def.rest)
-            changed = true;
-        }
-        return changed ? clone(s, { ...def, items: newItems, rest: newRest }) : s;
-      }
-      case "record":
-      case "map": {
-        const newKey = run2(def.keyType);
-        const newVal = run2(def.valueType);
-        return newKey === def.keyType && newVal === def.valueType ? s : clone(s, { ...def, keyType: newKey, valueType: newVal });
-      }
-      case "set": {
-        const newVal = run2(def.valueType);
-        return newVal === def.valueType ? s : clone(s, { ...def, valueType: newVal });
-      }
-      case "union": {
-        const oldOptions = def.options;
-        let changed = false;
-        const newOptions = [];
-        for (const opt of oldOptions) {
-          const mapped = run2(opt);
-          if (mapped !== opt)
-            changed = true;
-          newOptions.push(mapped);
-        }
-        return changed ? clone(s, { ...def, options: newOptions }) : s;
-      }
-      case "intersection": {
-        const newLeft = run2(def.left);
-        const newRight = run2(def.right);
-        return newLeft === def.left && newRight === def.right ? s : clone(s, { ...def, left: newLeft, right: newRight });
-      }
-      case "optional":
-      case "nullable":
-      case "default":
-      case "prefault":
-      case "catch":
-      case "readonly":
-      case "nonoptional":
-      case "promise":
-      case "success": {
-        const newInner = run2(def.innerType);
-        return newInner === def.innerType ? s : clone(s, { ...def, innerType: newInner });
-      }
-      case "pipe": {
-        const newIn = run2(def.in);
-        const newOut = run2(def.out);
-        return newIn === def.in && newOut === def.out ? s : clone(s, { ...def, in: newIn, out: newOut });
-      }
-      case "function": {
-        const newInput = run2(def.input);
-        const newOutput = run2(def.output);
-        return newInput === def.input && newOutput === def.output ? s : clone(s, { ...def, input: newInput, output: newOutput });
-      }
-      case "lazy": {
-        const original = def.getter;
-        const { _cachedInner, ...rest } = def;
-        return clone(s, { ...rest, getter: () => run2(original()) });
-      }
-      // A leaf by choice: `parts` are regex fragments, not data positions.
-      case "template_literal":
-      // Leaves.
-      case "string":
-      case "number":
-      case "int":
-      case "boolean":
-      case "bigint":
-      case "symbol":
-      case "undefined":
-      case "null":
-      case "void":
-      case "never":
-      case "any":
-      case "unknown":
-      case "date":
-      case "nan":
-      case "enum":
-      case "literal":
-      case "file":
-      case "transform":
-      case "custom":
-        return s;
-      default: {
-        kind;
-        return s;
-      }
-    }
-  }
-  return run2(schema);
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/deep-partial.js
-function deepPartial(schema) {
-  return visit(schema, {
-    object: (s) => s.partial(),
-    // Every partialed option now admits `undefined`, which the constructor rejects as a duplicate.
-    union: (s) => {
-      const def = s._zod.def;
-      return def.discriminator === void 0 ? s : union(def.options);
-    }
-  });
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/in-out.js
-function withChecks(side, checks) {
-  if (!checks?.length)
-    return side;
-  const def = side._zod.def;
-  return clone(side, mergeDefs(def, { checks: [...def.checks ?? [], ...checks] }), { parent: true });
-}
-function outSide(def) {
-  return withChecks(def.out, def.checks);
-}
-function inSide(def) {
-  return def.in._zod.traits.has("$ZodTransform") ? outSide(def) : def.in;
-}
-function input(schema) {
-  return visit(schema, {
-    pipe: (s) => inSide(s._zod.def),
-    // A default value belongs to the output side, so a rewritten inner type leaves it stranded. `.default()` widens the declared input type with `undefined`, and `optional` is what carries that across.
-    default: (s, rewritten) => rewritten ? optional(s._zod.def.innerType) : s,
-    // A catch value is output-side too, but `.catch()` leaves the declared input type alone, so the inner schema stands on its own.
-    catch: (s, rewritten) => rewritten ? s._zod.def.innerType : s
-  });
-}
-function output(schema) {
-  return visit(schema, {
-    pipe: (s) => outSide(s._zod.def),
-    // A prefault value is fed through the schema, which makes it input-side, so a rewritten inner type leaves it stranded.
-    prefault: (s, rewritten) => rewritten ? s._zod.def.innerType : s
-  });
-}
-
-// node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/coerce.js
-var coerce_exports = {};
-__export(coerce_exports, {
-  bigint: () => bigint3,
-  boolean: () => boolean3,
-  date: () => date4,
-  number: () => number3,
-  string: () => string3
-});
-function string3(params) {
-  return _coercedString(ZodString, params);
-}
-function number3(params) {
-  return _coercedNumber(ZodNumber, params);
-}
-function boolean3(params) {
-  return _coercedBoolean(ZodBoolean, params);
-}
-function bigint3(params) {
-  return _coercedBigint(ZodBigInt, params);
-}
-function date4(params) {
-  return _coercedDate(ZodDate, params);
 }
 
 // packages/v7/src/app/remember.ts
@@ -32939,10 +19651,10 @@ var RememberService = class {
   constructor(deps) {
     this.deps = deps;
   }
-  async remember(input2, options = {}) {
-    const shape = entityFieldError(input2.kind, input2);
+  async remember(input, options = {}) {
+    const shape = entityFieldError(input.kind, input);
     if (shape !== void 0) return err(shape);
-    const normalized = normalizeWrite(input2);
+    const normalized = normalizeWrite(input);
     if (!normalized.ok) return err(validationError(normalized.errors));
     const derived2 = {
       searchText: deriveSearchText(normalized.value.attributes),
@@ -33122,25 +19834,25 @@ function createTrustPolicy(options = {}) {
   const sourceCaps = options.sourceCaps ?? DEFAULT_SOURCE_CAPS;
   const mediumThreshold = options.mediumRiskThreshold ?? 0.3;
   const highThreshold = options.highRiskThreshold ?? 0.6;
-  const classify2 = (input2) => {
-    const origin = input2.origin ?? defaultOriginOf(input2.source);
+  const classify2 = (input) => {
+    const origin = input.origin ?? defaultOriginOf(input.source);
     const actorKind = actorKindOfOrigin(origin);
     const level = clamp01(levels[actorKind]);
-    const cap = clamp01(sourceCaps[input2.source]);
-    const scan = scanInjectionRisk(input2.text, { mediumRiskThreshold: mediumThreshold, highRiskThreshold: highThreshold });
+    const cap = clamp01(sourceCaps[input.source]);
+    const scan = scanInjectionRisk(input.text, { mediumRiskThreshold: mediumThreshold, highRiskThreshold: highThreshold });
     return {
       // 取 min：内容不能靠自称来源把自己的信任抬到来源上限之上。
       trust: Math.min(level, cap),
       provenance: {
-        source: input2.source,
+        source: input.source,
         actorKind,
         origin,
-        ...input2.entityIds === void 0 ? {} : { entityIds: input2.entityIds }
+        ...input.entityIds === void 0 ? {} : { entityIds: input.entityIds }
       },
       injectionRisk: scan.risk,
       riskScore: scan.score,
       riskReasons: scan.reasons,
-      scope: input2.scope ?? { kind: "global" }
+      scope: input.scope ?? { kind: "global" }
     };
   };
   return {
@@ -33202,10 +19914,10 @@ function normalizeLocalPath(value) {
 }
 function fileUrlPath(value) {
   try {
-    const url2 = new URL(value);
-    let pathname = decodeURIComponent(url2.pathname);
+    const url = new URL(value);
+    let pathname = decodeURIComponent(url.pathname);
     if (/^\/[a-z]:\//iu.test(pathname)) pathname = pathname.slice(1);
-    if (url2.host.length > 0) pathname = `//${url2.host}${pathname}`;
+    if (url.host.length > 0) pathname = `//${url.host}${pathname}`;
     return pathname;
   } catch {
     return void 0;
@@ -33215,22 +19927,22 @@ function normalizeGitRemoteUrl(raw) {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return void 0;
   if (PROTOCOL.test(trimmed)) {
-    let url2;
+    let url;
     try {
-      url2 = new URL(trimmed);
+      url = new URL(trimmed);
     } catch {
       return void 0;
     }
-    if (url2.protocol === "file:") {
+    if (url.protocol === "file:") {
       const pathname = fileUrlPath(trimmed);
       return pathname === void 0 ? void 0 : normalizeLocalPath(pathname);
     }
-    if (url2.protocol !== "https:" && url2.protocol !== "http:" && url2.protocol !== "ssh:" && url2.protocol !== "git:") {
+    if (url.protocol !== "https:" && url.protocol !== "http:" && url.protocol !== "ssh:" && url.protocol !== "git:") {
       return void 0;
     }
-    const host = url2.hostname.trim().toLowerCase();
+    const host = url.hostname.trim().toLowerCase();
     if (host.length === 0) return void 0;
-    const path2 = stripGitSuffix(url2.pathname.replace(LEADING_SLASHES, ""));
+    const path2 = stripGitSuffix(url.pathname.replace(LEADING_SLASHES, ""));
     return path2.length === 0 ? host : `${host}/${path2}`;
   }
   if (isLocalPath(trimmed)) return normalizeLocalPath(trimmed);
@@ -33331,13 +20043,13 @@ async function readFacts(cwd, run2) {
   };
 }
 async function readGitRepository(cwd, run2) {
-  let output2;
+  let output;
   try {
-    output2 = await run2(cwd, ["rev-parse", "--show-toplevel", "--git-common-dir"]);
+    output = await run2(cwd, ["rev-parse", "--show-toplevel", "--git-common-dir"]);
   } catch {
     return void 0;
   }
-  const lines = output2.split(/\r?\n/u).map((line2) => line2.trim()).filter((line2) => line2.length > 0);
+  const lines = output.split(/\r?\n/u).map((line2) => line2.trim()).filter((line2) => line2.length > 0);
   const root = lines[0];
   const commonDir = lines[1];
   if (root === void 0 || commonDir === void 0) return void 0;
@@ -33351,14 +20063,14 @@ async function readGitRepository(cwd, run2) {
   };
 }
 async function readRemoteUrl(root, run2) {
-  let output2;
+  let output;
   try {
-    output2 = await run2(root, ["config", "--get-regexp", "^remote\\..*\\.url$"]);
+    output = await run2(root, ["config", "--get-regexp", "^remote\\..*\\.url$"]);
   } catch {
     return void 0;
   }
   const remotes = /* @__PURE__ */ new Map();
-  for (const line2 of output2.split(/\r?\n/u)) {
+  for (const line2 of output.split(/\r?\n/u)) {
     const match = /^remote\.(.+)\.url\s+(.+)$/u.exec(line2.trim());
     if (match === null) continue;
     const name = match[1] ?? "";
@@ -33411,17 +20123,17 @@ function uniqueKeys(keys) {
 function memoize(cache, key, load, maxEntries) {
   const existing = cache.get(key);
   if (existing !== void 0) return existing;
-  const promise2 = load();
-  cache.set(key, promise2);
+  const promise = load();
+  cache.set(key, promise);
   while (cache.size > maxEntries) {
     const oldest = cache.keys().next().value;
     if (oldest === void 0) break;
     cache.delete(oldest);
   }
-  void promise2.catch(() => {
+  void promise.catch(() => {
     cache.delete(key);
   });
-  return promise2;
+  return promise;
 }
 
 // packages/v7/src/adapters/dsh/tools.ts
@@ -33431,7 +20143,7 @@ var OUTPUT_SCHEMA = Object.freeze({
   required: ["ok", "text"],
   additionalProperties: false
 });
-var JSON_VALUE = external_exports.unknown();
+var JSON_VALUE = unknown();
 var MAX_ID_CHARS = 64;
 var MAX_GROUP_ITEMS = MAX_CHAIN_MEMBERS;
 var MAX_STATUS_ITEMS = 32;
@@ -33441,88 +20153,88 @@ var MAX_ORIGIN_CHARS = 512;
 var MAX_ERROR_ISSUES = 3;
 var MAX_ERROR_ISSUE_CHARS = 240;
 var MAX_ERROR_CHARS = 1024;
-var statusValue2 = external_exports.enum(STATE_STATUSES);
-var idText = external_exports.string().min(1).max(MAX_ID_CHARS);
-var members2 = external_exports.array(idText).max(MAX_GROUP_ITEMS);
+var statusValue2 = _enum(STATE_STATUSES);
+var idText = string2().min(1).max(MAX_ID_CHARS);
+var members2 = array(idText).max(MAX_GROUP_ITEMS);
 var properties = {
-  title: external_exports.string().max(MAX_TITLE).optional(),
+  title: string2().max(MAX_TITLE).optional(),
   status: statusValue2.optional().describe("completed/discarded 自动归档"),
-  time: external_exports.string().max(MAX_TIME_CHARS).optional(),
-  category: external_exports.enum(CATEGORIES).optional(),
-  pinned: external_exports.boolean().optional(),
-  confidence: external_exports.number().min(0).max(1).optional()
+  time: string2().max(MAX_TIME_CHARS).optional(),
+  category: _enum(CATEGORIES).optional(),
+  pinned: boolean2().optional(),
+  confidence: number2().min(0).max(1).optional()
 };
-var rememberSchema = external_exports.strictObject({
-  kind: external_exports.enum(["memory", "state", "chain"]),
+var rememberSchema = strictObject({
+  kind: _enum(["memory", "state", "chain"]),
   ...properties,
-  scope: external_exports.enum(["global", "project"]).optional().describe("默认当前项目"),
+  scope: _enum(["global", "project"]).optional().describe("默认当前项目"),
   group: members2.optional().describe("成员 id，可嵌套链"),
-  profile: external_exports.enum(["user", "workspace"]).optional().describe("仅 chain：跨项目用户画像或当前工作区稳定约定"),
-  attrs: external_exports.record(external_exports.string(), JSON_VALUE).optional().describe('正文 body；偏好另加 tags:["偏好"]，跨项目读取'),
-  origin: external_exports.string().max(MAX_ORIGIN_CHARS).optional().describe("已废弃，来源由宿主确定")
+  profile: _enum(["user", "workspace"]).optional().describe("仅 chain：跨项目用户画像或当前工作区稳定约定"),
+  attrs: record(string2(), JSON_VALUE).optional().describe('正文 body；偏好另加 tags:["偏好"]，跨项目读取'),
+  origin: string2().max(MAX_ORIGIN_CHARS).optional().describe("已废弃，来源由宿主确定")
 });
-var recallSchema = external_exports.object({
-  query: external_exports.string().min(1).max(MAX_QUERY_CHARS),
-  scope: external_exports.enum(["global", "project"]).optional(),
-  category: external_exports.enum(CATEGORIES).optional(),
-  status: external_exports.array(statusValue2).max(MAX_STATUS_ITEMS).optional(),
-  includeArchived: external_exports.boolean().optional(),
-  includeHistory: external_exports.boolean().optional().describe("含状态快照"),
-  includeSuperseded: external_exports.boolean().optional().describe("含已取代/证伪的旧事实；指定时间窗时默认开启"),
-  expand: external_exports.enum(["none", "links", "chain", "both"]).optional(),
-  hops: external_exports.union([external_exports.literal(1), external_exports.literal(2)]).optional(),
-  limit: external_exports.number().int().min(1).max(50).optional(),
-  timeFrom: external_exports.string().max(MAX_TIME_CHARS).optional(),
-  timeTo: external_exports.string().max(MAX_TIME_CHARS).optional(),
-  explain: external_exports.boolean().optional().describe("显示通道、分数和依据"),
-  passage: external_exports.string().min(1).max(80).optional().describe("沿用原查询和筛选，传 explain 返回的定位串，仅读该原窗")
+var recallSchema = object({
+  query: string2().min(1).max(MAX_QUERY_CHARS),
+  scope: _enum(["global", "project"]).optional(),
+  category: _enum(CATEGORIES).optional(),
+  status: array(statusValue2).max(MAX_STATUS_ITEMS).optional(),
+  includeArchived: boolean2().optional(),
+  includeHistory: boolean2().optional().describe("含状态快照"),
+  includeSuperseded: boolean2().optional().describe("含已取代/证伪的旧事实；指定时间窗时默认开启"),
+  expand: _enum(["none", "links", "chain", "both"]).optional(),
+  hops: union([literal(1), literal(2)]).optional(),
+  limit: number2().int().min(1).max(50).optional(),
+  timeFrom: string2().max(MAX_TIME_CHARS).optional(),
+  timeTo: string2().max(MAX_TIME_CHARS).optional(),
+  explain: boolean2().optional().describe("显示通道、分数和依据"),
+  passage: string2().min(1).max(80).optional().describe("沿用原查询和筛选，传 explain 返回的定位串，仅读该原窗")
 });
-var updateSchema = external_exports.strictObject({
+var updateSchema = strictObject({
   id: idText,
-  expectedRevision: external_exports.number().int().positive().describe("取写入回执或 omb_history 的当前 revision；冲突先复核"),
+  expectedRevision: number2().int().positive().describe("取写入回执或 omb_history 的当前 revision；冲突先复核"),
   ...properties,
-  attrs: external_exports.record(external_exports.string(), JSON_VALUE).optional().describe("按键修改，null 删除"),
+  attrs: record(string2(), JSON_VALUE).optional().describe("按键修改，null 删除"),
   appendGroup: members2.min(1).optional().describe("仅 chain：保留旧成员，按序去重追加；与 group 互斥"),
   group: members2.optional().describe("整体替换，遗漏即删除；[] 清空")
 });
-var linkSchema = external_exports.object({
+var linkSchema = object({
   from: idText.optional(),
   to: idText.optional(),
-  relation: external_exports.string().min(1).max(64).optional(),
-  directed: external_exports.boolean().optional(),
-  strength: external_exports.number().min(0).max(1).optional(),
-  allowArchived: external_exports.boolean().optional(),
-  reason: external_exports.string().min(1).max(200).optional(),
-  effectiveAt: external_exports.string().max(MAX_TIME_CHARS).optional().describe("取代生效时间，ISO 8601"),
+  relation: string2().min(1).max(64).optional(),
+  directed: boolean2().optional(),
+  strength: number2().min(0).max(1).optional(),
+  allowArchived: boolean2().optional(),
+  reason: string2().min(1).max(200).optional(),
+  effectiveAt: string2().max(MAX_TIME_CHARS).optional().describe("取代生效时间，ISO 8601"),
   unlinkId: idText.optional()
 }).refine((value) => value.unlinkId !== void 0 || value.from !== void 0 && value.to !== void 0 && value.relation !== void 0, {
   message: "要么给 unlinkId，要么给 from/to/relation"
 });
-var historySchema = external_exports.object({
+var historySchema = object({
   id: idText,
-  limit: external_exports.number().int().min(0).max(100).optional().describe("最多返回的状态快照数，0 只查当前")
+  limit: number2().int().min(0).max(100).optional().describe("最多返回的状态快照数，0 只查当前")
 });
-var adminSchema = external_exports.object({
-  action: external_exports.enum(["audit", "rollback", "archive", "unarchive", "supersede", "retract", "replay"]),
-  auditId: external_exports.number().int().positive().optional(),
+var adminSchema = object({
+  action: _enum(["audit", "rollback", "archive", "unarchive", "supersede", "retract", "replay"]),
+  auditId: number2().int().positive().optional(),
   targetId: idText.optional().describe("归档/恢复/取代/证伪的目标（旧）"),
   newId: idText.optional().describe("supersede 的新实体"),
-  effectiveAt: external_exports.string().max(MAX_TIME_CHARS).optional().describe("取代/证伪生效时间，ISO 8601"),
-  topic: external_exports.string().min(1).max(MAX_ID_CHARS).optional().describe("replay 按主题，与 outboxId 二选一"),
-  outboxId: external_exports.number().int().positive().optional().describe("replay 单条"),
-  reason: external_exports.string().min(1).max(200).optional(),
-  limit: external_exports.number().int().min(1).max(100).optional()
+  effectiveAt: string2().max(MAX_TIME_CHARS).optional().describe("取代/证伪生效时间，ISO 8601"),
+  topic: string2().min(1).max(MAX_ID_CHARS).optional().describe("replay 按主题，与 outboxId 二选一"),
+  outboxId: number2().int().positive().optional().describe("replay 单条"),
+  reason: string2().min(1).max(200).optional(),
+  limit: number2().int().min(1).max(100).optional()
 });
 function toolParameters(schema) {
-  const raw = external_exports.toJSONSchema(schema);
+  const raw = toJSONSchema(schema);
   const copy = { ...raw };
   delete copy["$schema"];
   return copy;
 }
-function formatError2(error62) {
-  const head = `${error62.code}: ${error62.message}`;
-  if (error62.code !== "conflict" || !isPlainObject(error62.details)) return head;
-  const details = error62.details;
+function formatError2(error2) {
+  const head = `${error2.code}: ${error2.message}`;
+  if (error2.code !== "conflict" || !isPlainObject(error2.details)) return head;
+  const details = error2.details;
   const scalar = (key) => {
     const value = details[key];
     return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : void 0;
@@ -33583,11 +20295,11 @@ function arrayLimitViolation(rawArgs, limits) {
   }
   return void 0;
 }
-function summarizeIssues(error62) {
+function summarizeIssues(error2) {
   const prefix = "invalid-input: ";
   const details = [];
   let budget = MAX_ERROR_CHARS - prefix.length - 32;
-  for (const issue3 of error62.issues.slice(0, MAX_ERROR_ISSUES)) {
+  for (const issue3 of error2.issues.slice(0, MAX_ERROR_ISSUES)) {
     const path2 = issue3.path.map((segment) => String(segment)).join(".");
     const raw = path2.length === 0 ? issue3.message : `${path2}: ${issue3.message}`;
     const detail = raw.length > MAX_ERROR_ISSUE_CHARS ? `${raw.slice(0, MAX_ERROR_ISSUE_CHARS)}…` : raw;
@@ -33596,7 +20308,7 @@ function summarizeIssues(error62) {
     details.push(detail);
     budget -= cost;
   }
-  const hidden = error62.issues.length - details.length;
+  const hidden = error2.issues.length - details.length;
   const suffix = hidden > 0 ? `（另有 ${hidden} 个问题）` : "";
   return details.length === 0 ? `${prefix}参数格式不正确${suffix}` : `${prefix}${details.join("；")}${suffix}`;
 }
@@ -33615,64 +20327,64 @@ function projectScope(context, scope) {
 function reservedBinding(attrs) {
   return Object.keys(attrs ?? {}).some((name) => ["chainRole", "profileOwner", "profileKey"].includes(name.trim()));
 }
-function buildRemember(input2, context) {
-  const shape = entityFieldError(input2.kind, input2);
+function buildRemember(input, context) {
+  const shape = entityFieldError(input.kind, input);
   if (shape !== void 0) return { error: `invalid-input: ${shape.message}` };
-  if (reservedBinding(input2.attrs)) return { error: "invalid-input: 画像绑定由宿主生成，创建时只传顶层 profile" };
-  if (input2.profile !== void 0 && input2.kind !== "chain") {
+  if (reservedBinding(input.attrs)) return { error: "invalid-input: 画像绑定由宿主生成，创建时只传顶层 profile" };
+  if (input.profile !== void 0 && input.kind !== "chain") {
     return { error: "invalid-input: profile 只能用于 kind=chain" };
   }
-  const profileScope = input2.profile === "user" ? { kind: "global" } : void 0;
-  const scope = profileScope ?? projectScope(context, input2.scope);
+  const profileScope = input.profile === "user" ? { kind: "global" } : void 0;
+  const scope = profileScope ?? projectScope(context, input.scope);
   if (scope === void 0) return { error: "invalid-input: 缺少项目作用域（需要 session cwd）" };
-  let attrs = input2.attrs;
-  if (input2.kind === "memory" && input2.title !== void 0 && attrs?.["title"] === void 0) {
-    attrs = { ...attrs ?? {}, title: input2.title };
+  let attrs = input.attrs;
+  if (input.kind === "memory" && input.title !== void 0 && attrs?.["title"] === void 0) {
+    attrs = { ...attrs ?? {}, title: input.title };
   }
-  if (input2.profile !== void 0) {
-    const key = input2.profile === "user" ? "default" : context.projectIdentity?.workspaceId ?? context.projectKey ?? context.cwd;
+  if (input.profile !== void 0) {
+    const key = input.profile === "user" ? "default" : context.projectIdentity?.workspaceId ?? context.projectKey ?? context.cwd;
     if (key === void 0 || key.trim().length === 0) {
       return { error: "invalid-input: 无法确定工作区画像绑定（缺少 workspaceId/projectKey/cwd）" };
     }
     attrs = {
       ...attrs ?? {},
       chainRole: "profile",
-      profileOwner: input2.profile,
+      profileOwner: input.profile,
       profileKey: key
     };
   }
   const base = {
     scope,
     ...attrs !== void 0 ? { attrs } : {},
-    ...input2.confidence !== void 0 ? { confidence: input2.confidence } : {},
-    ...input2.pinned !== void 0 ? { pinned: input2.pinned } : {},
-    ...input2.origin !== void 0 ? { origin: input2.origin } : {}
+    ...input.confidence !== void 0 ? { confidence: input.confidence } : {},
+    ...input.pinned !== void 0 ? { pinned: input.pinned } : {},
+    ...input.origin !== void 0 ? { origin: input.origin } : {}
   };
-  if (input2.kind === "memory") {
-    if (input2.category === void 0) {
+  if (input.kind === "memory") {
+    if (input.category === void 0) {
       return {
         error: "invalid-input: kind=memory 必须给 category（fact/clue/event）；问题/过程/结论写 attrs.body，标题可选"
       };
     }
-    return { input: { ...base, kind: "memory", category: input2.category } };
+    return { input: { ...base, kind: "memory", category: input.category } };
   }
-  if (input2.kind === "state") {
-    if (input2.title === void 0 || input2.status === void 0 || input2.time === void 0) {
+  if (input.kind === "state") {
+    if (input.title === void 0 || input.status === void 0 || input.time === void 0) {
       return {
         error: 'invalid-input: kind=state 需要顶层 title、status、time；不要放进 attrs（例如 {"kind":"state","title":"...","status":"in_progress","time":"..."}）'
       };
     }
-    return { input: { ...base, kind: "state", title: input2.title, status: input2.status, time: input2.time } };
+    return { input: { ...base, kind: "state", title: input.title, status: input.status, time: input.time } };
   }
-  if (input2.title === void 0) {
+  if (input.title === void 0) {
     return { error: "invalid-input: kind=chain 需要顶层 title；group 可为空，施工中再逐步追加成员" };
   }
   return {
     input: {
       ...base,
       kind: "chain",
-      title: input2.title,
-      ...input2.group !== void 0 ? { group: input2.group } : {}
+      title: input.title,
+      ...input.group !== void 0 ? { group: input.group } : {}
     }
   };
 }
@@ -33779,7 +20491,7 @@ function createToolDefinitions(runtime) {
           ...parsed.data.effectiveAt !== void 0 ? { effectiveAt: parsed.data.effectiveAt } : {}
         }, context, "omb_link"));
       }
-      const input2 = {
+      const input = {
         fromId: parsed.data.from,
         toId: parsed.data.to,
         relation: parsed.data.relation,
@@ -33787,7 +20499,7 @@ function createToolDefinitions(runtime) {
         ...parsed.data.strength !== void 0 ? { strength: parsed.data.strength } : {},
         ...parsed.data.allowArchived !== void 0 ? { allowArchived: parsed.data.allowArchived } : {}
       };
-      return resultOf(await runtime.link(input2, context));
+      return resultOf(await runtime.link(input, context));
     }
   );
   add(
@@ -33806,7 +20518,7 @@ function createToolDefinitions(runtime) {
   add(
     "omb_status",
     "检查数据库、队列、嵌入和索引可用性。",
-    toolParameters(external_exports.object({})),
+    toolParameters(object({})),
     async () => resultOf(await runtime.status())
   );
   add(
@@ -33840,8 +20552,8 @@ function registerTools(ctx, runtime, logger) {
       const returned = surface.register(definition);
       registered.push(definition.name);
       if (typeof returned === "function") disposers.push(returned);
-    } catch (error62) {
-      const reason = error62 instanceof Error ? error62.message : String(error62);
+    } catch (error2) {
+      const reason = error2 instanceof Error ? error2.message : String(error2);
       unavailable.push({ name: definition.name, reason });
       logger?.warn(`工具注册失败：${definition.name}`, reason);
     }
@@ -33964,8 +20676,8 @@ var DynamicService = class {
       let failure2;
       try {
         value = await this.deps.resolver.resolve(attribute.value.spec, context);
-      } catch (error62) {
-        failure2 = toOmbError(error62).message;
+      } catch (error2) {
+        failure2 = toOmbError(error2).message;
       }
       options.signal?.throwIfAborted();
       await this.deps.store.setAttributeCache(entity.id, attribute.name, attribute.ordinal, value, now, failure2, {
@@ -34560,17 +21272,17 @@ function stripProjectNames(text2, aliases) {
 function isStopword(text2) {
   return STOPWORDS.has(normalizeText(text2));
 }
-function strictSource(input2) {
+function strictSource(input) {
   for (const source of ["error", "intent", "context"]) {
-    const text2 = input2.focus?.[source]?.trim();
+    const text2 = input.focus?.[source]?.trim();
     if (text2) return { text: source === "intent" ? memoryRequestTopic(text2) ?? text2 : text2, source };
   }
-  const tool = input2.focus?.tool?.trim();
-  return tool ? { text: input2.query.trim() || tool, source: "tool" } : { text: input2.query.trim(), source: "query" };
+  const tool = input.focus?.tool?.trim();
+  return tool ? { text: input.query.trim() || tool, source: "tool" } : { text: input.query.trim(), source: "query" };
 }
-function extractRecallFacets(input2) {
-  const { config: config2 } = input2;
-  const identities = uniqueStrings([input2.projectKey ?? "", input2.projectRoot ?? ""]);
+function extractRecallFacets(input) {
+  const { config: config2 } = input;
+  const identities = uniqueStrings([input.projectKey ?? "", input.projectRoot ?? ""]);
   const names = identities.map(projectNameAliases);
   const aliases = uniqueStrings(names.flatMap((name) => name.aliases));
   const projectTokens = uniqueStrings(names.flatMap((name) => name.tokens));
@@ -34580,7 +21292,7 @@ function extractRecallFacets(input2) {
     `(^|[^A-Za-z0-9_.-])${escapeRegExp(value)}(?=$|[^A-Za-z0-9_.-])`,
     "giu"
   ));
-  const part = strictSource(input2);
+  const part = strictSource(input);
   let text2 = slash(part.text);
   for (const root of roots) text2 = text2.replace(root, "$1 ");
   const anchors = [];
@@ -34681,14 +21393,26 @@ function requiredFacetHits(facetCount, config2) {
 }
 function buildSearchable(candidate) {
   const raw = slash(normalizeText([candidate.title ?? "", candidate.snippet].filter((part) => part.length > 0).join(" ")));
-  const tokens = new Set(tokenize(raw));
-  const extra = candidate.searchText?.trim();
-  if (extra !== void 0 && extra.length > 0) {
-    for (const token of extra.split(/\s+/u)) {
-      if (token.length > 0) tokens.add(normalizeText(token));
+  let extra;
+  let projection;
+  let tokens;
+  const searchText2 = () => extra ??= candidate.searchText?.trim() ?? "";
+  return {
+    raw,
+    get projection() {
+      const text2 = searchText2();
+      return projection ??= text2 ? ` ${normalizeText(text2)} ` : "";
+    },
+    get tokens() {
+      if (tokens) return tokens;
+      tokens = new Set(tokenize(raw));
+      const text2 = searchText2();
+      if (text2) {
+        for (const token of text2.split(/\s+/u)) tokens.add(normalizeText(token));
+      }
+      return tokens;
     }
-  }
-  return { raw, tokens, projection: extra ? ` ${normalizeText(extra)} ` : "" };
+  };
 }
 function isCjkText(text2) {
   return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u.test(text2);
@@ -34753,14 +21477,15 @@ function anchorPattern(kind, text2) {
 function matchAnchor(facet, searchable) {
   const text2 = slash(normalizeText(facet.text));
   if (text2.length < 2) return void 0;
-  const { raw, projection } = searchable;
+  const { raw } = searchable;
   if (raw.includes(text2) || facet.kind === "error-code" && /^\d{3}$/u.test(text2)) {
     return anchorPattern(facet.kind, text2).test(raw) ? { facet, score: 1, via: "text" } : void 0;
   }
-  if ((facet.kind === "error-code" || facet.kind === "commit") && /^[a-z0-9]+$/u.test(text2) && projection.includes(` ${text2} `)) return { facet, score: 1, via: "tokens" };
+  if ((facet.kind === "error-code" || facet.kind === "commit") && /^[a-z0-9]+$/u.test(text2) && searchable.projection.includes(` ${text2} `)) return { facet, score: 1, via: "tokens" };
   if (facet.kind === "path") {
+    if (!searchable.projection) return void 0;
     const terms2 = tokenize(text2);
-    if (terms2.length >= 2 && projection.includes(` ${terms2.join(" ")} `)) return { facet, score: 1, via: "tokens" };
+    if (terms2.length >= 2 && searchable.projection.includes(` ${terms2.join(" ")} `)) return { facet, score: 1, via: "tokens" };
   }
   return void 0;
 }
@@ -34911,16 +21636,16 @@ function zonedMidnightMs(timeZone, year, month, day) {
 function localDayStartMs(timeZone, epochMs) {
   const temporal = temporalDayStartMs(timeZone, epochMs, 0);
   if (temporal !== void 0) return temporal;
-  const date5 = localDateAt(timeZone, epochMs);
-  return zonedMidnightMs(timeZone, date5.year, date5.month, date5.day);
+  const date2 = localDateAt(timeZone, epochMs);
+  return zonedMidnightMs(timeZone, date2.year, date2.month, date2.day);
 }
 function localDayStartDaysAgo(timeZone, epochMs, daysAgo) {
   const days = Math.trunc(daysAgo);
   if (days === 0) return localDayStartMs(timeZone, epochMs);
   const temporal = temporalDayStartMs(timeZone, epochMs, days);
   if (temporal !== void 0) return temporal;
-  const date5 = localDateAt(timeZone, epochMs);
-  const shifted = new Date(Date.UTC(date5.year, date5.month - 1, date5.day - days));
+  const date2 = localDateAt(timeZone, epochMs);
+  const shifted = new Date(Date.UTC(date2.year, date2.month - 1, date2.day - days));
   return zonedMidnightMs(timeZone, shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, shifted.getUTCDate());
 }
 
@@ -35030,11 +21755,11 @@ function compileQueries(request) {
     return { fulltext: request.query, vector: request.query, singleChar: request.query, trigger: request.query };
   }
   const intent = cleanFocusPart(focus.intent);
-  const error62 = cleanFocusPart(focus.error);
+  const error2 = cleanFocusPart(focus.error);
   const tool = cleanFocusPart(focus.tool);
   const context = cleanFocusPart(focus.context);
-  const fulltext = joinFocusParts([error62, tool, intent]) || request.query;
-  const vector = joinFocusParts([intent, context]) || error62 || tool || request.query;
+  const fulltext = joinFocusParts([error2, tool, intent]) || request.query;
+  const vector = joinFocusParts([intent, context]) || error2 || tool || request.query;
   const singleChar = intent ?? context ?? request.query;
   return { fulltext, vector, singleChar, trigger: fulltext };
 }
@@ -35215,15 +21940,15 @@ function canonicalize(value) {
 function stableStringify(value) {
   return JSON.stringify(canonicalize(value));
 }
-function fnv1a64(input2) {
-  let hash4 = 0xcbf29ce484222325n;
+function fnv1a64(input) {
+  let hash3 = 0xcbf29ce484222325n;
   const prime = 0x100000001b3n;
   const mask = 0xffffffffffffffffn;
-  for (let index = 0; index < input2.length; index += 1) {
-    hash4 ^= BigInt(input2.charCodeAt(index));
-    hash4 = hash4 * prime & mask;
+  for (let index = 0; index < input.length; index += 1) {
+    hash3 ^= BigInt(input.charCodeAt(index));
+    hash3 = hash3 * prime & mask;
   }
-  return hash4.toString(16).padStart(16, "0");
+  return hash3.toString(16).padStart(16, "0");
 }
 function fingerprint2(body) {
   return fnv1a64(stableStringify(body));
@@ -35329,11 +22054,11 @@ function parseRetrievalPlan(value) {
   for (const key of ["terms", "phrases", "providers"]) {
     if (!Array.isArray(value[key])) fail(invalid(`RetrievalPlan.${key} 必须是数组`));
   }
-  const time3 = value.time;
-  if (typeof time3.timezone !== "string" || !isValidTimeZone(time3.timezone)) {
-    fail(invalid(`RetrievalPlan.time.timezone 必须是可解析的 IANA 时区，实际：${String(time3.timezone)}`));
+  const time2 = value.time;
+  if (typeof time2.timezone !== "string" || !isValidTimeZone(time2.timezone)) {
+    fail(invalid(`RetrievalPlan.time.timezone 必须是可解析的 IANA 时区，实际：${String(time2.timezone)}`));
   }
-  if (typeof time3.queryDerived !== "boolean") {
+  if (typeof time2.queryDerived !== "boolean") {
     fail(invalid("RetrievalPlan.time.queryDerived 必须是布尔值"));
   }
   const queries = value.queries;
@@ -35452,12 +22177,12 @@ function createDeadline(budgetMs, startedAtPerf = performance.now()) {
 }
 function timeoutPromise(ms) {
   let timer;
-  const promise2 = new Promise((_resolve, reject) => {
+  const promise = new Promise((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error(`deadline ${ms}ms`)), Math.max(1, Math.ceil(ms)));
     timer.unref?.();
   });
   return {
-    promise: promise2,
+    promise,
     cancel: () => {
       if (timer !== void 0) clearTimeout(timer);
     }
@@ -35480,8 +22205,8 @@ async function runWithinDeadline(deadline, label, work) {
   const pending = (async () => {
     try {
       settled = await work(timeoutMs);
-    } catch (error62) {
-      failure2 = error62;
+    } catch (error2) {
+      failure2 = error2;
     }
   })();
   try {
@@ -35777,20 +22502,20 @@ var RecallService = class {
       ]
     };
   }
-  async recall(input2, context) {
-    if (input2.query.trim().length === 0) return err({ code: "invalid-input", message: "query 不能为空" });
-    const passage = input2.passage;
+  async recall(input, context) {
+    if (input.query.trim().length === 0) return err({ code: "invalid-input", message: "query 不能为空" });
+    const passage = input.passage;
     if (passage !== void 0 && !validPassage(passage)) {
       return err({ code: "invalid-input", message: "passage 需要 explain 返回的原窗定位串" });
     }
     const projectKey = context.projectKey ?? context.cwd;
     const projectRoot = context.projectIdentity?.projectRoot ?? (context.projectIdentity === void 0 ? projectKey : void 0);
-    if (input2.scope !== "global" && projectKey === void 0) {
+    if (input.scope !== "global" && projectKey === void 0) {
       return err({ code: "invalid-input", message: "缺少项目作用域（session cwd）" });
     }
-    const timeWindow = input2.timeFrom !== void 0 || input2.timeTo !== void 0 ? {
-      from: input2.timeFrom ?? "1970-01-01T00:00:00.000Z",
-      to: input2.timeTo ?? (/* @__PURE__ */ new Date()).toISOString()
+    const timeWindow = input.timeFrom !== void 0 || input.timeTo !== void 0 ? {
+      from: input.timeFrom ?? "1970-01-01T00:00:00.000Z",
+      to: input.timeTo ?? (/* @__PURE__ */ new Date()).toISOString()
     } : void 0;
     if (timeWindow !== void 0 && !(Date.parse(timeWindow.from) <= Date.parse(timeWindow.to))) {
       return err({ code: "invalid-input", message: "时间范围无效：需要合法时间且 timeFrom 不晚于 timeTo" });
@@ -35799,28 +22524,28 @@ var RecallService = class {
       relativeFloor: this.manualScoreFloor,
       vectorStrong: this.manualVectorStrongFloor,
       vectorConsensus: this.manualVectorConsensusFloor,
-      status: (input2.status?.length ?? 0) > 0,
+      status: (input.status?.length ?? 0) > 0,
       time: timeWindow !== void 0
     };
     const request = {
-      query: input2.query,
+      query: input.query,
       manualGate,
-      scenario: recallScenarioForQuery(input2.query),
+      scenario: recallScenarioForQuery(input.query),
       // T2 是模型主动检索：宽松语义（相对/绝对门控照旧），不套 T1 的多切面严格门；
       // 显式 false 让计划审计能区分「手动检索」与「自动注入」。
       strict: false,
-      ...input2.scope !== void 0 ? { scope: input2.scope } : {},
+      ...input.scope !== void 0 ? { scope: input.scope } : {},
       ...projectKey !== void 0 ? { projectKey } : {},
-      ...input2.category !== void 0 ? { category: input2.category } : {},
-      ...input2.status !== void 0 ? { status: input2.status } : {},
-      ...input2.includeArchived !== void 0 ? { includeArchived: input2.includeArchived } : {},
-      ...input2.includeHistory !== void 0 ? { includeHistory: input2.includeHistory } : {},
+      ...input.category !== void 0 ? { category: input.category } : {},
+      ...input.status !== void 0 ? { status: input.status } : {},
+      ...input.includeArchived !== void 0 ? { includeArchived: input.includeArchived } : {},
+      ...input.includeHistory !== void 0 ? { includeHistory: input.includeHistory } : {},
       // 显式时间窗就是历史问题（“去年/上次迁移之前”）：默认放开旧事实，但仍带生命周期标记。
       // 显式 includeSuperseded 优先，不受时间窗隐含默认影响。
-      ...input2.includeSuperseded !== void 0 ? { includeSuperseded: input2.includeSuperseded } : timeWindow !== void 0 ? { includeSuperseded: true } : {},
-      ...input2.hops !== void 0 ? { hops: input2.hops } : {},
-      ...input2.expand !== void 0 ? { expand: input2.expand } : {},
-      ...input2.limit !== void 0 ? { limit: input2.limit } : {},
+      ...input.includeSuperseded !== void 0 ? { includeSuperseded: input.includeSuperseded } : timeWindow !== void 0 ? { includeSuperseded: true } : {},
+      ...input.hops !== void 0 ? { hops: input.hops } : {},
+      ...input.expand !== void 0 ? { expand: input.expand } : {},
+      ...input.limit !== void 0 ? { limit: input.limit } : {},
       ...timeWindow !== void 0 ? { timeWindow } : {},
       ...context.sessionId !== void 0 ? { sessionId: context.sessionId } : {},
       // 实时投递选择器只让最终可见行进入检索审计；采用证据仍来自下方的 receipt。
@@ -35828,7 +22553,7 @@ var RecallService = class {
     };
     try {
       const deadline = createDeadline(this.engine.recallBudgetMs ?? DEFAULT_RECALL_BUDGET_MS);
-      const explain = input2.explain === true || passage !== void 0;
+      const explain = input.explain === true || passage !== void 0;
       let selection;
       let result = await this.engine.recall(request, {
         includeSiblingTitles: explain,
@@ -35839,7 +22564,7 @@ var RecallService = class {
         }
       });
       if (selection === void 0) result = this.applyManualFloor(result, manualGate);
-      const delivery = selection ?? selectDelivery(resultWindow(result, input2.limit), explain, manualGate, passage);
+      const delivery = selection ?? selectDelivery(resultWindow(result, input.limit), explain, manualGate, passage);
       const hits = delivery.rows.map((row) => row.hit);
       const dependencyWarnings = /* @__PURE__ */ new Set();
       const dynamic = this.dynamic;
@@ -35878,19 +22603,19 @@ var RecallService = class {
         return ok(`原窗不可用（trace ${result.traceId}）。请沿用原查询和筛选，以 explain 重新核对。`);
       }
       return ok(withWarnings(formatDelivery(result, delivery, explain), [...result.warnings, ...[...dependencyWarnings].sort()]));
-    } catch (error62) {
-      return err({ code: "internal", message: error62 instanceof Error ? error62.message : String(error62) });
+    } catch (error2) {
+      return err({ code: "internal", message: error2 instanceof Error ? error2.message : String(error2) });
     }
   }
 };
 
 // packages/v7/src/app/update.ts
-function resolvePatch(entity, input2) {
-  const shape = entityFieldError(entity.kind, input2);
+function resolvePatch(entity, input) {
+  const shape = entityFieldError(entity.kind, input);
   if (shape !== void 0) return err(shape);
-  const { appendGroup, ...patch } = input2;
-  const names = Object.keys(input2.attrs ?? {}).map((name) => name.trim());
-  if (names.length === 0 && !Object.entries(input2).some(([name, value]) => !["id", "expectedRevision", "attrs", "origin"].includes(name) && value !== void 0)) {
+  const { appendGroup, ...patch } = input;
+  const names = Object.keys(input.attrs ?? {}).map((name) => name.trim());
+  if (names.length === 0 && !Object.entries(input).some(([name, value]) => !["id", "expectedRevision", "attrs", "origin"].includes(name) && value !== void 0)) {
     return err(invalid("请指定要更新的属性或字段"));
   }
   const reserved = names.find((name) => entity.attributes.some((attr2) => attr2.required && attr2.name === name));
@@ -35963,19 +22688,19 @@ var UpdateService = class {
       } else {
         const entity = await this.deps.store.get(patch.id, { includeArchived: false });
         if (entity === void 0) return err(notFound(`实体不存在或已归档：${patch.id}`));
-        const { input: input2, patch: resolved } = prepare(entity);
-        result = await this.deps.store.patch(input2, resolved, {
-          searchText: deriveSearchText(input2.attributes),
-          triggers: deriveTriggers(input2.attributes),
-          references: deriveReferences(input2.attributes)
+        const { input, patch: resolved } = prepare(entity);
+        result = await this.deps.store.patch(input, resolved, {
+          searchText: deriveSearchText(input.attributes),
+          triggers: deriveTriggers(input.attributes),
+          references: deriveReferences(input.attributes)
         }, options);
       }
       if (result.deduped !== void 0) return ok(result);
       const embedding = await this.refreshEmbedding(result.entity.kind, result.entity.id, bodyBefore);
       return ok(embedding === void 0 ? result : { ...result, embedding });
-    } catch (error62) {
-      if (error62 instanceof OmbFailure) return err(error62.error);
-      return err({ code: "internal", message: error62 instanceof Error ? error62.message : String(error62) });
+    } catch (error2) {
+      if (error2 instanceof OmbFailure) return err(error2.error);
+      return err({ code: "internal", message: error2 instanceof Error ? error2.message : String(error2) });
     }
   }
   /**
@@ -35987,11 +22712,11 @@ var UpdateService = class {
     let fresh;
     try {
       fresh = await this.deps.store.get(entityId, { includeArchived: true });
-    } catch (error62) {
+    } catch (error2) {
       this.deps.logger?.warn("更新后读取权威属性失败，跳过嵌入刷新", {
         at: this.deps.clock?.iso(),
         entityId,
-        error: error62 instanceof Error ? error62.message : String(error62)
+        error: error2 instanceof Error ? error2.message : String(error2)
       });
       return void 0;
     }
@@ -36154,8 +22879,8 @@ function outcomeOf(channel, status, startedAt, extras = {}) {
     elapsedMs: performance.now() - startedAt
   };
 }
-function issueOf(error62) {
-  const normalized = toOmbError(error62);
+function issueOf(error2) {
+  const normalized = toOmbError(error2);
   return { code: normalized.code, message: normalized.message, retryable: normalized.retryable ?? false };
 }
 function finalize2(channel, result, limit, startedAt) {
@@ -36202,10 +22927,10 @@ async function runProvider(provider, plan, services, options) {
   let work;
   try {
     work = provider.search(plan, context);
-  } catch (error62) {
+  } catch (error2) {
     return outcomeOf(provider.channel, "failed", startedAt, {
-      reason: toOmbError(error62).message,
-      issues: [issueOf(error62)]
+      reason: toOmbError(error2).message,
+      issues: [issueOf(error2)]
     });
   }
   work.catch(() => {
@@ -36222,15 +22947,15 @@ async function runProvider(provider, plan, services, options) {
       })
     ]);
     return finalize2(provider.channel, result, config2.limit, startedAt);
-  } catch (error62) {
-    if (error62 instanceof ProviderDeadlineError) {
+  } catch (error2) {
+    if (error2 instanceof ProviderDeadlineError) {
       return outcomeOf(provider.channel, "deadline", startedAt, {
         reason: `deadline ${timeoutMs}ms 内未完成`
       });
     }
     return outcomeOf(provider.channel, "failed", startedAt, {
-      reason: toOmbError(error62).message,
-      issues: [issueOf(error62)]
+      reason: toOmbError(error2).message,
+      issues: [issueOf(error2)]
     });
   } finally {
     if (timer !== void 0) clearTimeout(timer);
@@ -36240,10 +22965,10 @@ async function runProviderSet(providers, plan, services, options) {
   return Promise.all(providers.map(async (provider) => {
     try {
       return await runProvider(provider, plan, services, options);
-    } catch (error62) {
+    } catch (error2) {
       return outcomeOf(provider.channel, "failed", performance.now(), {
-        reason: toOmbError(error62).message,
-        issues: [issueOf(error62)]
+        reason: toOmbError(error2).message,
+        issues: [issueOf(error2)]
       });
     }
   }));
@@ -36329,8 +23054,8 @@ async function resolveChains(plan, context, warnings) {
       for (const chainId of await context.store.chainIdsFor(context.seeds, context.timeoutMs, plan.filters)) {
         add(chainId, context.seeds.includes(chainId) ? 0 : 1);
       }
-    } catch (error62) {
-      warnings.push(`读取种子思维链组失败：${error62 instanceof Error ? error62.message : String(error62)}`);
+    } catch (error2) {
+      warnings.push(`读取种子思维链组失败：${error2 instanceof Error ? error2.message : String(error2)}`);
     }
   }
   chainIds.sort((left, right) => (priority2.get(left) ?? 1) - (priority2.get(right) ?? 1) || left.localeCompare(right));
@@ -36380,8 +23105,8 @@ async function expandNestedChains(plan, context, chains, warnings) {
       try {
         if (signal.aborted) return;
         summaries = await store.summaries(unique, context.timeoutMs, plan.filters);
-      } catch (error62) {
-        warnings.push(`读取嵌套链成员失败：${error62 instanceof Error ? error62.message : String(error62)}`);
+      } catch (error2) {
+        warnings.push(`读取嵌套链成员失败：${error2 instanceof Error ? error2.message : String(error2)}`);
         return;
       }
       for (const id of unique) visited.add(id);
@@ -36393,8 +23118,8 @@ async function expandNestedChains(plan, context, chains, warnings) {
         let entity;
         try {
           entity = await store.get(chainId, { includeArchived: false });
-        } catch (error62) {
-          warnings.push(`读取嵌套链 ${chainId} 失败：${error62 instanceof Error ? error62.message : String(error62)}`);
+        } catch (error2) {
+          warnings.push(`读取嵌套链 ${chainId} 失败：${error2 instanceof Error ? error2.message : String(error2)}`);
           continue;
         }
         if (entity === void 0) continue;
@@ -36542,10 +23267,10 @@ function excerpt2(window, needles, anchors, manual) {
   };
 }
 function locateEvidence(summary, strict, terms2, manual) {
-  const evaluate = (row) => strict === void 0 ? void 0 : assessAspects(strict.facets, row, strict.settings, strict.required, strict.alternatives);
+  const evaluate = strict && ((row) => assessAspects(strict.facets, row, strict.settings, strict.required, strict.alternatives));
   const windows = summary.evidenceWindows;
   if (!windows?.length) {
-    const assessment = evaluate(summary);
+    const assessment = evaluate?.(summary);
     return { summary, ...assessment ? { assessment } : {} };
   }
   let best;
@@ -36553,7 +23278,7 @@ function locateEvidence(summary, strict, terms2, manual) {
   let complete = false;
   const { searchText: _whole, evidenceWindows: _windows, ...metadata } = summary;
   for (const window of windows) {
-    const assessment = evaluate({ ...metadata, snippet: window.text });
+    const assessment = evaluate?.({ ...metadata, snippet: window.text });
     if (assessment && !assessment.passed) {
       if (utility2 < 0 && (!best || assessment.matched.length > (best.assessment?.matched.length ?? 0))) {
         best = { summary, assessment };
@@ -36577,8 +23302,8 @@ var VECTOR_DIMS = 512;
 function skipped2(reason) {
   return { status: "skipped", reason };
 }
-function issueOf2(error62) {
-  const normalized = toOmbError(error62);
+function issueOf2(error2) {
+  const normalized = toOmbError(error2);
   return { code: normalized.code, message: normalized.message, retryable: normalized.retryable ?? false };
 }
 function triggerKeys(plan) {
@@ -36608,14 +23333,14 @@ var TriggerProvider = class {
         ...regexText === void 0 ? {} : { regexText }
       });
       return { status: "ok", hits };
-    } catch (error62) {
-      if (toOmbError(error62).code !== "sandbox-timeout") throw error62;
+    } catch (error2) {
+      if (toOmbError(error2).code !== "sandbox-timeout") throw error2;
       const fallback = await context.store.triggers({ ...base, keys, timeoutMs: context.timeoutMs });
       return {
         status: "ok",
         hits: fallback,
         reason: "正则触发匹配超时，已降级为仅按字面触发键匹配",
-        issues: [issueOf2(error62)]
+        issues: [issueOf2(error2)]
       };
     }
   }
@@ -36664,8 +23389,8 @@ var VectorProvider = class {
     let available;
     try {
       available = await embedder.available();
-    } catch (error62) {
-      return { status: "unavailable", reason: "嵌入器可用性检查失败", issues: [issueOf2(error62)] };
+    } catch (error2) {
+      return { status: "unavailable", reason: "嵌入器可用性检查失败", issues: [issueOf2(error2)] };
     }
     if (context.signal.aborted) return skipped2("嵌入器检查已超时");
     if (!available) return { status: "unavailable", reason: "嵌入器不可用" };
@@ -36684,8 +23409,8 @@ var VectorProvider = class {
         };
       }
       embedding = first;
-    } catch (error62) {
-      return { status: "unavailable", reason: "嵌入失败", issues: [issueOf2(error62)] };
+    } catch (error2) {
+      return { status: "unavailable", reason: "嵌入失败", issues: [issueOf2(error2)] };
     }
     if (context.signal.aborted) return skipped2("嵌入已超时");
     const hits = await context.store.vector({ ...searchBase(plan, providerLimit(plan, "vector"), context.timeoutMs), embedding, model: embedder.model });
@@ -37230,15 +23955,15 @@ function rejectionWhyNot(rejection) {
     message: `below-fused entity=${rejection.entityId} fused=${formatScore(rejection.fused)} floor=${formatScore(rejection.floor)}`
   };
 }
-function explainWhyNot(input2) {
-  if (input2.deadlineExceeded !== void 0) {
-    return [{ code: "deadline", message: `deadline ${input2.deadlineExceeded}：召回总预算用尽，后处理未完成` }];
+function explainWhyNot(input) {
+  if (input.deadlineExceeded !== void 0) {
+    return [{ code: "deadline", message: `deadline ${input.deadlineExceeded}：召回总预算用尽，后处理未完成` }];
   }
-  if (input2.stageOneHitCount === 0) {
-    if (normalizeText(input2.query).length === 0) {
+  if (input.stageOneHitCount === 0) {
+    if (normalizeText(input.query).length === 0) {
       return [{ code: "empty-query", message: "empty-query 归一化后查询为空" }];
     }
-    const attempted = input2.reports.filter((report) => report.status !== "skipped");
+    const attempted = input.reports.filter((report) => report.status !== "skipped");
     const completed = attempted.some((report) => report.status === "ok" || report.status === "empty");
     if (attempted.length > 0 && !completed) {
       return [
@@ -37251,42 +23976,42 @@ function explainWhyNot(input2) {
     return [
       {
         code: "no-stage-one-hits",
-        message: `no-stage-one-hits channels=${input2.reports.map((report) => `${report.channel}:${report.status}`).join(",")}`
+        message: `no-stage-one-hits channels=${input.reports.map((report) => `${report.channel}:${report.status}`).join(",")}`
       }
     ];
   }
-  if (input2.gate.passed.length === 0) {
-    if (input2.gate.belowAbsolute > 0) {
-      const reasons = input2.gate.rejected.filter((rejection) => rejection.code === "no-absolute").map(rejectionWhyNot);
+  if (input.gate.passed.length === 0) {
+    if (input.gate.belowAbsolute > 0) {
+      const reasons = input.gate.rejected.filter((rejection) => rejection.code === "no-absolute").map(rejectionWhyNot);
       return reasons.length > 0 ? reasons : [{
         code: "no-absolute",
-        message: `no-absolute ${input2.gate.belowAbsolute} 条候选没有绝对相关性证据`
+        message: `no-absolute ${input.gate.belowAbsolute} 条候选没有绝对相关性证据`
       }];
     }
-    return input2.gate.rejected.map(rejectionWhyNot);
+    return input.gate.rejected.map(rejectionWhyNot);
   }
-  if (input2.summariesFailed) {
+  if (input.summariesFailed) {
     return [{ code: "summaries-failed", message: "summaries-failed 实体摘要读取失败，候选无法解释" }];
   }
-  if (input2.strict !== void 0 && input2.strict.rejected.length > 0) return input2.strict.rejected;
-  return input2.filteredReasons;
+  if (input.strict !== void 0 && input.strict.rejected.length > 0) return input.strict.rejected;
+  return input.filteredReasons;
 }
-function baseEmptyReason(input2) {
-  if (input2.deadlineExceeded !== void 0) {
+function baseEmptyReason(input) {
+  if (input.deadlineExceeded !== void 0) {
     return {
       code: "deadline",
-      message: `召回总预算用尽（${input2.deadlineExceeded}）：后处理没有在总预算内完成，为避免返回不完整结果，本次不返回命中。`,
-      details: { stage: input2.deadlineExceeded }
+      message: `召回总预算用尽（${input.deadlineExceeded}）：后处理没有在总预算内完成，为避免返回不完整结果，本次不返回命中。`,
+      details: { stage: input.deadlineExceeded }
     };
   }
-  if (input2.stageOneHitCount === 0) {
-    if (normalizeText(input2.query).length === 0) {
+  if (input.stageOneHitCount === 0) {
+    if (normalizeText(input.query).length === 0) {
       return {
         code: "empty-query",
         message: "查询为空：只运行了时间与状态机看板通道，两者都没有命中。"
       };
     }
-    const attempted = input2.reports.filter((report) => report.status !== "skipped");
+    const attempted = input.reports.filter((report) => report.status !== "skipped");
     const completed = attempted.some((report) => report.status === "ok" || report.status === "empty");
     if (attempted.length > 0 && !completed) {
       return {
@@ -37298,24 +24023,24 @@ function baseEmptyReason(input2) {
     return {
       code: "no-stage-one-hits",
       message: "六个通道均无命中：检查查询词、作用域、归档/历史/取代开关是否把目标排除在外。",
-      details: { channels: input2.reports.map((report) => `${report.channel}:${report.status}`) }
+      details: { channels: input.reports.map((report) => `${report.channel}:${report.status}`) }
     };
   }
-  if (input2.gate.passed.length === 0 && input2.gate.belowAbsolute > 0) {
+  if (input.gate.passed.length === 0 && input.gate.belowAbsolute > 0) {
     return {
       code: "no-absolute-evidence",
-      message: `有 ${input2.gate.belowAbsolute} 条候选通过了原始分/相对/共识门控，但没有一条具备绝对相关性证据（精确 trigger/错误码/路径、达到校准下限的全文分或向量余弦）；为避免注入弱相关内容，本次不返回。`,
+      message: `有 ${input.gate.belowAbsolute} 条候选通过了原始分/相对/共识门控，但没有一条具备绝对相关性证据（精确 trigger/错误码/路径、达到校准下限的全文分或向量余弦）；为避免注入弱相关内容，本次不返回。`,
       details: {
-        belowAbsolute: input2.gate.belowAbsolute,
-        belowRaw: input2.gate.belowRaw,
-        belowFused: input2.gate.belowFused,
-        ...input2.gate.belowRelative === 0 ? {} : { belowRelative: input2.gate.belowRelative },
-        ...input2.gate.belowConsensus === 0 ? {} : { belowConsensus: input2.gate.belowConsensus }
+        belowAbsolute: input.gate.belowAbsolute,
+        belowRaw: input.gate.belowRaw,
+        belowFused: input.gate.belowFused,
+        ...input.gate.belowRelative === 0 ? {} : { belowRelative: input.gate.belowRelative },
+        ...input.gate.belowConsensus === 0 ? {} : { belowConsensus: input.gate.belowConsensus }
       }
     };
   }
-  if (input2.gate.passed.length === 0) {
-    const gate = input2.gate;
+  if (input.gate.passed.length === 0) {
+    const gate = input.gate;
     return {
       code: "below-threshold",
       message: `有 ${gate.belowRaw + gate.belowFused + gate.belowRelative + gate.belowConsensus} 条候选进入融合，但没有一条同时满足原始分下限、融合层相对门控与通道一致性；为避免噪声不返回。`,
@@ -37328,14 +24053,14 @@ function baseEmptyReason(input2) {
       }
     };
   }
-  if (input2.summariesFailed) {
+  if (input.summariesFailed) {
     return {
       code: "summaries-failed",
       message: "候选已通过门控，但读取实体摘要失败，无法给出可解释结果。"
     };
   }
-  if (input2.strict !== void 0 && input2.strict.rejected.length > 0) {
-    const { required: required2, facetCount, rejected, best } = input2.strict;
+  if (input.strict !== void 0 && input.strict.rejected.length > 0) {
+    const { required: required2, facetCount, rejected, best } = input.strict;
     const bestNote = best === void 0 ? "" : `；最接近的是 ${best.entityId}（${best.hits} 个切面）`;
     return {
       code: "insufficient-aspect-coverage",
@@ -37350,10 +24075,10 @@ function baseEmptyReason(input2) {
   }
   return {
     code: "filtered-out",
-    message: `有 ${input2.gate.passed.length} 条候选通过门控，但都被归档/历史/取代/证伪/类型/状态/时间窗过滤排除。`,
+    message: `有 ${input.gate.passed.length} 条候选通过门控，但都被归档/历史/取代/证伪/类型/状态/时间窗过滤排除。`,
     details: {
-      filteredOut: input2.filteredOut,
-      ...input2.timeFiltered === void 0 || input2.timeFiltered === 0 ? {} : { timeFiltered: input2.timeFiltered }
+      filteredOut: input.filteredOut,
+      ...input.timeFiltered === void 0 || input.timeFiltered === 0 ? {} : { timeFiltered: input.timeFiltered }
     }
   };
 }
@@ -37363,9 +24088,9 @@ function renderWhyNot(entries) {
   const omitted = entries.length > shown.length ? `；…共 ${entries.length} 条` : "";
   return `；whyNot：${shown.join("；")}${omitted}`;
 }
-function explainEmpty(input2) {
-  const reason = baseEmptyReason(input2);
-  const suffix = renderWhyNot(explainWhyNot(input2));
+function explainEmpty(input) {
+  const reason = baseEmptyReason(input);
+  const suffix = renderWhyNot(explainWhyNot(input));
   if (suffix.length === 0) return reason;
   const head = reason.message.endsWith("。") ? reason.message.slice(0, -1) : reason.message;
   return { ...reason, message: `${head}${suffix}` };
@@ -37656,6 +24381,8 @@ function rerankPrior(context) {
 }
 
 // packages/v7/src/retrieval/engine.ts
+var ExcerptDeadlineError = class extends Error {
+};
 var MAX_CHAIN_SIBLINGS = 12;
 var CHANNEL_AUDIT_MAX_MS = 100;
 var MIN_POST_WRITE_MS = 25;
@@ -37682,8 +24409,8 @@ function withinTimeWindow(bounds, eventTime) {
 function boundsOf(window) {
   return { fromMs: Date.parse(window.from), toMs: Date.parse(window.to) };
 }
-function looksLikeTimeout(error62) {
-  const message = error62 instanceof Error ? error62.message : String(error62);
+function looksLikeTimeout(error2) {
+  const message = error2 instanceof Error ? error2.message : String(error2);
   return /statement timeout|canceling statement|deadline|timeout/i.test(message);
 }
 function requestViewOf(plan) {
@@ -37838,8 +24565,8 @@ var RecallEngine = class {
     const parsed = Date.parse(this.clock.iso());
     return Number.isFinite(parsed) ? parsed : Date.now();
   }
-  async execute(input2) {
-    const plan = input2.plan;
+  async execute(input) {
+    const plan = input.plan;
     const scenario = this.config.scenarios[plan.scenario];
     const startedAt = performance.now();
     const anchor2 = Math.max(this.executionAnchorMs(), plan.deadline.atMs - plan.deadline.ms);
@@ -37856,7 +24583,7 @@ var RecallEngine = class {
     const stageOneMs = performance.now() - startedAt;
     warnings.push(...stageOne.warnings);
     const stageOneHitCount = [...stageOne.hitsByChannel.values()].reduce((sum, hits2) => sum + hits2.length, 0);
-    await this.recordChannelFailures(input2, stageOne, warnings, deadline);
+    await this.recordChannelFailures(input, stageOne, warnings, deadline);
     const seedConfig = plan.budget.seeds === this.config.seedLimit ? this.config : { ...this.config, seedLimit: plan.budget.seeds };
     const candidates = fuseStageOne(stageOne.hitsByChannel, scenario.weights, this.config.rrfK);
     const manual = plan.manualGate;
@@ -37907,7 +24634,7 @@ var RecallEngine = class {
       return { stageOneMs, postMs: Math.max(0, totalMs - stageOneMs), totalMs };
     };
     const empty = (reason) => ({
-      traceId: input2.traceId,
+      traceId: input.traceId,
       configVersion: this.config.version,
       scenario: plan.scenario,
       query: plan.query,
@@ -37951,9 +24678,19 @@ var RecallEngine = class {
     }
     const summaryMap = /* @__PURE__ */ new Map();
     const offsets = /* @__PURE__ */ new Map();
-    const passages = input2.delivery?.includePassages ? /* @__PURE__ */ new Map() : void 0;
+    const passages = input.delivery?.includePassages ? /* @__PURE__ */ new Map() : void 0;
     const evidenceTerms2 = plan.terms.map((item) => item.term);
+    const deferExcerpt = manual !== void 0 && strict === void 0;
     let patterns;
+    const locate = (summary) => {
+      if (deferExcerpt) patterns ??= manualPatterns(plan.query, plan.strict.settings);
+      const located = locateEvidence(summary, strict, evidenceTerms2, patterns);
+      if (located.offset !== void 0) offsets.set(summary.id, located.offset);
+      if (passages && located.window && strongIds?.has(summary.id) && summary.kind === "memory" && summary.lifecycle === "active" && summary.isCurrent && !summary.archived && summary.revision !== void 0 && Number.isSafeInteger(summary.revision) && summary.revision > 0) {
+        passages.set(summary.id, { ...located.window, revision: summary.revision });
+      }
+      return located;
+    };
     let summariesFailed = false;
     const summaryIds = gate.passed.map((candidate) => candidate.entityId);
     if (deadline.remainingMs() < MIN_POST_READ_MS) return deadlineEmpty("实体摘要读取");
@@ -37964,13 +24701,13 @@ var RecallEngine = class {
         return deadlineEmpty("实体摘要读取");
       }
       for (const summary of step.value) summaryMap.set(summary.id, summary);
-    } catch (error62) {
-      if (looksLikeTimeout(error62) || deadline.remainingMs() < MIN_POST_READ_MS) {
-        warnings.push(`读取实体摘要超出剩余预算：${toOmbError(error62).message}`);
+    } catch (error2) {
+      if (looksLikeTimeout(error2) || deadline.remainingMs() < MIN_POST_READ_MS) {
+        warnings.push(`读取实体摘要超出剩余预算：${toOmbError(error2).message}`);
         return deadlineEmpty("实体摘要读取");
       }
       summariesFailed = true;
-      warnings.push(`读取实体摘要失败：${toOmbError(error62).message}`);
+      warnings.push(`读取实体摘要失败：${toOmbError(error2).message}`);
     }
     if (summariesFailed) {
       return empty(explainEmpty({
@@ -38050,12 +24787,11 @@ var RecallEngine = class {
         continue;
       }
       if (deadline.remainingMs() <= 0) return deadlineEmpty("严格切面判定");
-      if (manual && !strict && summary.evidenceWindows?.length) patterns ??= manualPatterns(plan.query, plan.strict.settings);
-      const located = locateEvidence(summary, strict, evidenceTerms2, patterns);
-      if (located.offset !== void 0) offsets.set(summary.id, located.offset);
-      if (passages && located.window && strongIds?.has(summary.id) && summary.kind === "memory" && summary.lifecycle === "active" && summary.isCurrent && !summary.archived && summary.revision !== void 0 && Number.isSafeInteger(summary.revision) && summary.revision > 0) {
-        passages.set(summary.id, { ...located.window, revision: summary.revision });
+      if (deferExcerpt) {
+        filtered.push({ candidate, summary });
+        continue;
       }
+      const located = locate(summary);
       const assessment = located.assessment;
       if (assessment) {
         if (!assessment.passed) {
@@ -38136,7 +24872,7 @@ var RecallEngine = class {
     }
     scored.sort(compareScored);
     let selected = scored;
-    if (input2.delivery === void 0) {
+    if (input.delivery === void 0) {
       const selectedChainIds = /* @__PURE__ */ new Set();
       for (const item of scored.slice(0, plan.limit)) {
         if (item.summary.kind === "chain" && expansion.chains.has(item.candidate.entityId)) {
@@ -38164,7 +24900,7 @@ var RecallEngine = class {
       if (manual !== void 0 && selected.length === 0) return weakManual(scored.length);
     }
     const displayChains = strict === void 0 ? expansion.chains : new Map([...expansion.chains].filter(([id]) => aspectEvidence.has(id)));
-    const delivery = input2.delivery;
+    const delivery = input.delivery;
     const titles = /* @__PURE__ */ new Map();
     if (delivery?.includeSiblingTitles !== false) {
       for (const summary of summaryMap.values()) {
@@ -38193,13 +24929,19 @@ var RecallEngine = class {
           } else {
             for (const { id, title } of step.value) if (title !== void 0) titles.set(id, title);
           }
-        } catch (error62) {
-          warnings.push(`读取思维链同组标题失败：${toOmbError(error62).message}`);
+        } catch (error2) {
+          warnings.push(`读取思维链同组标题失败：${toOmbError(error2).message}`);
         }
       }
     }
     const orderedMembers = delivery?.includeSiblingTitles === true ? new Map([...displayChains].map(([id, chain]) => [id, [...chain.members].sort()])) : void 0;
     const toHit = (item) => {
+      let snippet = item.summary.snippet;
+      if (deferExcerpt && item.summary.evidenceWindows?.length) {
+        if (deadline.remainingMs() <= 0) throw new ExcerptDeadlineError();
+        snippet = locate(item.summary).summary.snippet;
+        if (deadline.remainingMs() <= 0) throw new ExcerptDeadlineError();
+      }
       const candidate = item.candidate;
       const channels = sortChannels(candidate.rawByChannel.keys());
       const rawScores = {};
@@ -38219,7 +24961,7 @@ var RecallEngine = class {
         entityId: candidate.entityId,
         kind: item.summary.kind,
         ...item.summary.title === void 0 ? {} : { title: item.summary.title },
-        snippet: item.summary.snippet,
+        snippet,
         ...offset === void 0 ? {} : { passageOffset: offset },
         ...item.summary.previousStatus ? { previousStatus: item.summary.previousStatus } : {},
         ...item.summary.childCount === void 0 ? {} : { childCount: item.summary.childCount },
@@ -38255,20 +24997,26 @@ var RecallEngine = class {
         }
       };
     };
-    const hits = delivery === void 0 ? selected.map(toHit) : delivery.select({
-      candidates: (function* () {
-        for (const item of selected) yield toHit(item);
-      })(),
-      ...passages === void 0 ? {} : { passages },
-      candidateCount: selected.length,
-      chains: displayChains,
-      limit: plan.limit
-    });
-    await this.recordRecall(input2, hits, warnings, deadline);
+    let hits;
+    try {
+      hits = delivery === void 0 ? selected.map(toHit) : delivery.select({
+        candidates: (function* () {
+          for (const item of selected) yield toHit(item);
+        })(),
+        ...passages === void 0 ? {} : { passages },
+        candidateCount: selected.length,
+        chains: displayChains,
+        limit: plan.limit
+      });
+    } catch (error2) {
+      if (error2 instanceof ExcerptDeadlineError) return deadlineEmpty("手动引文定位");
+      throw error2;
+    }
+    await this.recordRecall(input, hits, warnings, deadline);
     const currentHits = hits.filter((hit) => hit.lifecycle === "active").map((hit) => hit.entityId);
     if (currentHits.length > 0) await this.markAccessed(currentHits, warnings, deadline);
     return {
-      traceId: input2.traceId,
+      traceId: input.traceId,
       configVersion: this.config.version,
       scenario: plan.scenario,
       query: plan.query,
@@ -38292,8 +25040,8 @@ var RecallEngine = class {
       );
       warnings.push(...result.warnings);
       return result;
-    } catch (error62) {
-      warnings.push(`图扩展失败（阶段一结果保留）：${toOmbError(error62).message}`);
+    } catch (error2) {
+      warnings.push(`图扩展失败（阶段一结果保留）：${toOmbError(error2).message}`);
       return empty;
     }
   }
@@ -38324,12 +25072,12 @@ var RecallEngine = class {
         return features;
       }
       for (const item of step.value) features.set(item.entityId, item);
-    } catch (error62) {
-      if (looksLikeTimeout(error62) || deadline.remainingMs() < MIN_POST_READ_MS) {
-        warnings.push(`批量富化超出剩余预算（未富化候选按中性先验处理）：${toOmbError(error62).message}`);
+    } catch (error2) {
+      if (looksLikeTimeout(error2) || deadline.remainingMs() < MIN_POST_READ_MS) {
+        warnings.push(`批量富化超出剩余预算（未富化候选按中性先验处理）：${toOmbError(error2).message}`);
         return features;
       }
-      warnings.push(`批量富化失败（未富化候选按中性先验处理）：${toOmbError(error62).message}`);
+      warnings.push(`批量富化失败（未富化候选按中性先验处理）：${toOmbError(error2).message}`);
       return features;
     }
     if (features.size < ids.length) {
@@ -38389,11 +25137,11 @@ var RecallEngine = class {
       if (step.status === "deadline") {
         warnings.push(`${step.message}（通道错误证据仍保留在 channelErrors/warnings，召回结果不受影响）`);
       }
-    } catch (error62) {
-      if (looksLikeTimeout(error62)) {
-        warnings.push(`通道错误审计写入超出召回预算（服务端已取消；错误证据仍保留在 channelErrors/warnings，召回结果不受影响）：${toOmbError(error62).message}`);
+    } catch (error2) {
+      if (looksLikeTimeout(error2)) {
+        warnings.push(`通道错误审计写入超出召回预算（服务端已取消；错误证据仍保留在 channelErrors/warnings，召回结果不受影响）：${toOmbError(error2).message}`);
       } else {
-        warnings.push(`通道错误审计写入失败（召回结果不受影响）：${toOmbError(error62).message}`);
+        warnings.push(`通道错误审计写入失败（召回结果不受影响）：${toOmbError(error2).message}`);
       }
     }
   }
@@ -38432,11 +25180,11 @@ var RecallEngine = class {
       if (step.status === "deadline") {
         warnings.push(`${step.message}（召回总预算不足；批量插入是单条语句：服务端要么整批提交要么回滚，不会半写；命中结果仍返回）`);
       }
-    } catch (error62) {
-      if (looksLikeTimeout(error62)) {
-        warnings.push(`recall_event 写入超出召回总预算（服务端已取消整批写入，不会半写；命中结果仍返回）：${toOmbError(error62).message}`);
+    } catch (error2) {
+      if (looksLikeTimeout(error2)) {
+        warnings.push(`recall_event 写入超出召回总预算（服务端已取消整批写入，不会半写；命中结果仍返回）：${toOmbError(error2).message}`);
       } else {
-        warnings.push(`recall_event 写入失败：${toOmbError(error62).message}`);
+        warnings.push(`recall_event 写入失败：${toOmbError(error2).message}`);
       }
     }
   }
@@ -38472,8 +25220,8 @@ var EXPECTED_HOOK_NAMES = [
   "tools/post-execute",
   "session/disposed"
 ];
-function messageOf5(error62) {
-  return error62 instanceof Error ? error62.message : String(error62);
+function messageOf5(error2) {
+  return error2 instanceof Error ? error2.message : String(error2);
 }
 var Supervisor = class {
   ctx;
@@ -38551,56 +25299,56 @@ var Supervisor = class {
   }
   /** `omb_status` 的宿主面读数；每次调用都做一次自检（不轮询）。 */
   statusLines() {
-    const check2 = this.check();
+    const check = this.check();
     const lines = [
-      `tools=${check2.registeredTools}/${check2.expectedTools}`,
-      `hooks=${check2.wiredHooks}/${check2.expectedHooks}`
+      `tools=${check.registeredTools}/${check.expectedTools}`,
+      `hooks=${check.wiredHooks}/${check.expectedHooks}`
     ];
-    if (check2.toolProbe === "records") lines.push("toolsProbe=records");
-    if (check2.unscopedVisibleTools !== void 0) {
-      lines.push(check2.unscopedVisibleTools === "unavailable" ? "toolsUnscopedVisible=unavailable" : `toolsUnscopedVisible=${check2.unscopedVisibleTools}/${check2.expectedTools}`);
+    if (check.toolProbe === "records") lines.push("toolsProbe=records");
+    if (check.unscopedVisibleTools !== void 0) {
+      lines.push(check.unscopedVisibleTools === "unavailable" ? "toolsUnscopedVisible=unavailable" : `toolsUnscopedVisible=${check.unscopedVisibleTools}/${check.expectedTools}`);
     }
-    if (!check2.healthy) {
+    if (!check.healthy) {
       lines.push("surface=degraded");
-      if (check2.missingTools.length > 0) lines.push(`toolsMissing=${check2.missingTools.join(",")}`);
-      if (check2.missingHooks.length > 0) lines.push(`hooksMissing=${check2.missingHooks.join(",")}`);
-      if (check2.unavailableTools.length > 0) {
-        lines.push(`toolErrors=${check2.unavailableTools.map((item) => `${item.name}:${item.reason}`).join("; ")}`);
+      if (check.missingTools.length > 0) lines.push(`toolsMissing=${check.missingTools.join(",")}`);
+      if (check.missingHooks.length > 0) lines.push(`hooksMissing=${check.missingHooks.join(",")}`);
+      if (check.unavailableTools.length > 0) {
+        lines.push(`toolErrors=${check.unavailableTools.map((item) => `${item.name}:${item.reason}`).join("; ")}`);
       }
-      this.warnOnce(check2);
+      this.warnOnce(check);
     }
     return lines;
   }
   /** apply 末尾的一条接线摘要：注册数/钩子数 + 未接线原因（audit R01）。 */
   logWiringSummary() {
-    const check2 = this.check();
-    const summary = `宿主面接线：tools=${check2.registeredTools}/${check2.expectedTools} hooks=${check2.wiredHooks}/${check2.expectedHooks}`;
-    if (check2.healthy) {
+    const check = this.check();
+    const summary = `宿主面接线：tools=${check.registeredTools}/${check.expectedTools} hooks=${check.wiredHooks}/${check.expectedHooks}`;
+    if (check.healthy) {
       this.logger?.info(summary);
       return;
     }
     this.logger?.warn(summary, {
-      missingTools: check2.missingTools,
-      missingHooks: check2.missingHooks,
-      unavailable: check2.unavailableTools,
+      missingTools: check.missingTools,
+      missingHooks: check.missingHooks,
+      unavailable: check.unavailableTools,
       unwired: Object.fromEntries(this.unwiredReasons)
     });
-    this.warnOnce(check2);
+    this.warnOnce(check);
   }
   /** 同一份降级快照只 warn 一次，避免每次 omb_status 刷屏。 */
-  warnOnce(check2) {
+  warnOnce(check) {
     const signature = [
-      check2.missingTools.join(","),
-      check2.missingHooks.join(","),
-      check2.unavailableTools.map((item) => item.name).join(",")
+      check.missingTools.join(","),
+      check.missingHooks.join(","),
+      check.unavailableTools.map((item) => item.name).join(",")
     ].join("|");
     if (signature === this.lastDegradedSignature) return;
     this.lastDegradedSignature = signature;
     this.logger?.warn("宿主面自检降级", {
-      tools: `${check2.registeredTools}/${check2.expectedTools}`,
-      hooks: `${check2.wiredHooks}/${check2.expectedHooks}`,
-      missingTools: check2.missingTools,
-      missingHooks: check2.missingHooks,
+      tools: `${check.registeredTools}/${check.expectedTools}`,
+      hooks: `${check.wiredHooks}/${check.expectedHooks}`,
+      missingTools: check.missingTools,
+      missingHooks: check.missingHooks,
       reasons: Object.fromEntries(this.unwiredReasons)
     });
   }
@@ -38616,8 +25364,8 @@ function wireHostHook(options) {
     const wired = typeof returned === "function";
     supervisor.recordHook(name, wired);
     return { off: wired ? returned : void 0 };
-  } catch (error62) {
-    supervisor.recordHook(name, false, `注册抛错：${messageOf5(error62)}`);
+  } catch (error2) {
+    supervisor.recordHook(name, false, `注册抛错：${messageOf5(error2)}`);
     return { off: void 0 };
   }
 }
@@ -38638,8 +25386,8 @@ async function runTeardownPhases(phases, options = {}) {
     const outcomes = await Promise.all(phase.steps.map(async (step) => {
       try {
         return [step.name, await settleWithin(step.run(), phase.budgetMs)];
-      } catch (error62) {
-        return [step.name, { kind: "failed", reason: messageOf5(error62) }];
+      } catch (error2) {
+        return [step.name, { kind: "failed", reason: messageOf5(error2) }];
       }
     }));
     for (const [name, outcome] of outcomes) {
@@ -38675,7 +25423,7 @@ function settleWithin(work, timeoutMs) {
     timer.unref?.();
     Promise.resolve(work).then(
       () => finish({ kind: "ok" }),
-      (error62) => finish({ kind: "failed", reason: messageOf5(error62) })
+      (error2) => finish({ kind: "failed", reason: messageOf5(error2) })
     );
   });
 }
@@ -38774,19 +25522,19 @@ function parseSkillDoc(raw, expectedName) {
     content: content2
   };
 }
-function errorCodeOf(error62) {
-  const record2 = asRecord(error62);
+function errorCodeOf(error2) {
+  const record2 = asRecord(error2);
   const code = record2?.["code"];
   return typeof code === "string" ? code : void 0;
 }
-function isPersistentReadFailure(error62) {
-  const code = errorCodeOf(error62);
+function isPersistentReadFailure(error2) {
+  const code = errorCodeOf(error2);
   return code === "ENOENT" || code === "ENOTDIR";
 }
-function messageOf6(error62) {
-  if (error62 instanceof Error) return error62.message;
+function messageOf6(error2) {
+  if (error2 instanceof Error) return error2.message;
   try {
-    return String(error62);
+    return String(error2);
   } catch {
     return "[unrenderable error]";
   }
@@ -38819,7 +25567,7 @@ var OmbSkillsProvider = class {
       const read = await this.readSkill(root, name, options.signal);
       if (read.kind === "loaded") {
         this.reportedFailures.delete(name);
-        const file2 = posixPath(this.skillFile(root, name));
+        const file = posixPath(this.skillFile(root, name));
         candidates.push({
           name,
           description: read.description,
@@ -38827,8 +25575,8 @@ var OmbSkillsProvider = class {
           source: SOURCE,
           provider: PROVIDER_NAME,
           rank: RANK,
-          locator: file2,
-          path: file2,
+          locator: file,
+          path: file,
           resourceBase: { kind: "directory", path: posixPath(join3(root, name)) }
         });
       } else {
@@ -38884,12 +25632,12 @@ var OmbSkillsProvider = class {
     let raw;
     try {
       raw = await readFile(path2, { encoding: "utf8", signal });
-    } catch (error62) {
-      if (signal?.aborted === true) throw error62;
+    } catch (error2) {
+      if (signal?.aborted === true) throw error2;
       return {
         kind: "failed",
-        reason: `${messageOf6(error62)}（${path2}）`,
-        persistent: isPersistentReadFailure(error62)
+        reason: `${messageOf6(error2)}（${path2}）`,
+        persistent: isPersistentReadFailure(error2)
       };
     }
     return parseSkillDoc(raw, name);
@@ -38929,8 +25677,8 @@ function registerSkills(ctx, logger, options = {}) {
     }));
     return typeof disposer === "function" ? disposer : () => {
     };
-  } catch (error62) {
-    logger?.warn("技能说明未注册：registerProvider 失败", messageOf6(error62));
+  } catch (error2) {
+    logger?.warn("技能说明未注册：registerProvider 失败", messageOf6(error2));
     return () => {
     };
   }
@@ -38974,8 +25722,8 @@ function registerMemoryProtocol(ctx, logger) {
       dispose: typeof returned === "function" ? returned : () => {
       }
     };
-  } catch (error62) {
-    const reason = error62 instanceof Error ? error62.message : String(error62);
+  } catch (error2) {
+    const reason = error2 instanceof Error ? error2.message : String(error2);
     logger?.warn(`记忆协议未注入：systemPrompt.section 注册失败`, reason);
     return { available: false, reason, dispose: () => {
     } };
@@ -39207,22 +25955,22 @@ var SchemaAutoUpgradeRefused = class extends SchemaError {
 function schemaError(message) {
   return new SchemaError(message);
 }
-function sqlState(error62) {
-  return typeof error62?.code === "string" ? error62.code : void 0;
+function sqlState(error2) {
+  return typeof error2?.code === "string" ? error2.code : void 0;
 }
 function parsePostgresUrl(connectionString) {
-  let url2;
+  let url;
   try {
-    url2 = new URL(connectionString);
+    url = new URL(connectionString);
   } catch {
     throw schemaError("连接串不是合法的 PostgreSQL URL");
   }
-  if (url2.protocol !== "postgres:" && url2.protocol !== "postgresql:") throw schemaError("连接串必须使用 postgres:// 或 postgresql://");
-  if (url2.pathname.length <= 1 || !url2.hostname && !url2.searchParams.getAll("host").at(-1)) {
+  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") throw schemaError("连接串必须使用 postgres:// 或 postgresql://");
+  if (url.pathname.length <= 1 || !url.hostname && !url.searchParams.getAll("host").at(-1)) {
     throw schemaError("连接串必须显式指定主机（或 Unix socket）和数据库名");
   }
-  if (url2.searchParams.has("pipeline") || url2.searchParams.has("replication")) throw schemaError("迁移连接不支持 pipeline 或 replication 参数");
-  return url2;
+  if (url.searchParams.has("pipeline") || url.searchParams.has("replication")) throw schemaError("迁移连接不支持 pipeline 或 replication 参数");
+  return url;
 }
 function createClient(connectionString) {
   parsePostgresUrl(connectionString);
@@ -39253,9 +26001,9 @@ async function withSchemaClient(connectionString, work, signal) {
     await client.connect();
     signal?.throwIfAborted();
     return await work(client);
-  } catch (error62) {
+  } catch (error2) {
     signal?.throwIfAborted();
-    throw error62;
+    throw error2;
   } finally {
     signal?.removeEventListener("abort", cancel);
     await stop();
@@ -39289,7 +26037,7 @@ async function readSchema(client, migrations) {
     "select name, checksum from omb.schema_migrations limit $1",
     [migrations.length + 1]
   )).rows;
-  const shipped = new Map(migrations.map((file2) => [file2.name, file2.checksum]));
+  const shipped = new Map(migrations.map((file) => [file.name, file.checksum]));
   const matched = /* @__PURE__ */ new Set();
   for (const row of applied) {
     if (!shipped.has(row.name)) return conflict2("迁移账本包含此安装包未知的记录；可能来自更新或不同的构建");
@@ -39325,8 +26073,8 @@ async function readSchema(client, migrations) {
       }
     }
   }
-  const pending = migrations.filter((file2) => !matched.has(file2.name)).map((file2) => file2.name);
-  const orderedPrefix = migrations.slice(0, matched.size).every((file2) => matched.has(file2.name));
+  const pending = migrations.filter((file) => !matched.has(file.name)).map((file) => file.name);
+  const orderedPrefix = migrations.slice(0, matched.size).every((file) => matched.has(file.name));
   const reason = missingExtensions.length > 0 ? `初始化前需要扩展：${missingExtensions.join("、")}` : !orderedPrefix ? "迁移账本存在历史缺口；仅可由迁移角色显式核对并修复" : void 0;
   return {
     state: pending.length === 0 ? "ready" : "pending",
@@ -39353,10 +26101,10 @@ async function inspectSchema(client, migrations) {
       set local statement_timeout = '${PROBE_STATEMENT_MS}ms'; set local lock_timeout = '1000ms';
       set local idle_in_transaction_session_timeout = '${PROBE_DEADLINE_MS}ms'; set local row_security = off`);
     report = await readSchema({ query }, migrations);
-  } catch (error62) {
+  } catch (error2) {
     await rollback().catch(() => {
     });
-    throw error62;
+    throw error2;
   }
   await rollback();
   return report;
@@ -39384,8 +26132,8 @@ async function ensureMigrationTarget(connectionString, adminConnection, migratio
       return EXTENSIONS.filter((name) => !rows.some((row) => row.extname === name));
     });
     if (missingExtensions.length === 0) return;
-  } catch (error62) {
-    if (sqlState(error62) !== "3D000") throw error62;
+  } catch (error2) {
+    if (sqlState(error2) !== "3D000") throw error2;
     missingDatabase = true;
   }
   if (adminConnection === void 0 || adminConnection.trim().length === 0) {
@@ -39406,8 +26154,8 @@ async function ensureMigrationTarget(connectionString, adminConnection, migratio
       if (found.rowCount === 0) {
         try {
           await client.query(`create database ${quoteIdentifier(database)} owner ${quoteIdentifier(migrator.user)}`);
-        } catch (error62) {
-          if (sqlState(error62) !== "42P04") throw error62;
+        } catch (error2) {
+          if (sqlState(error2) !== "42P04") throw error2;
         }
       }
     });
@@ -39417,10 +26165,10 @@ async function ensureMigrationTarget(connectionString, adminConnection, migratio
     try {
       for (const extension of missingExtensions) await client.query(`create extension if not exists ${quoteIdentifier(extension)}`);
       await client.query("commit");
-    } catch (error62) {
+    } catch (error2) {
       await client.query("rollback").catch(() => {
       });
-      throw error62;
+      throw error2;
     }
   });
 }
@@ -39431,8 +26179,8 @@ async function checkClientDisconnects(client) {
   await client.query("savepoint omb_client_connection_check");
   try {
     await client.query("set local client_connection_check_interval = '250ms'");
-  } catch (error62) {
-    if (!["42704", "0A000"].includes(sqlState(error62))) throw error62;
+  } catch (error2) {
+    if (!["42704", "0A000"].includes(sqlState(error2))) throw error2;
     await client.query("rollback to savepoint omb_client_connection_check");
   }
   await client.query("release savepoint omb_client_connection_check");
@@ -39464,7 +26212,7 @@ async function runSchemaMigrations(client, migrations, options = {}) {
       if (before.state === "conflict") throw new SchemaAutoUpgradeRefused(before.reason ?? "数据库结构冲突；未执行 DDL");
       if (!before.initialized) throw new SchemaAutoUpgradeRefused("目标没有受支持的 OMB 迁移账本；未执行 DDL");
       if (!before.orderedPrefix) throw new SchemaAutoUpgradeRefused("迁移账本不是已发布迁移的有序前缀；未执行 DDL");
-      if (!migrations.some((file2) => file2.name === AUTO_UPGRADE_MINIMUM) || before.pending.includes(AUTO_UPGRADE_MINIMUM)) {
+      if (!migrations.some((file) => file.name === AUTO_UPGRADE_MINIMUM) || before.pending.includes(AUTO_UPGRADE_MINIMUM)) {
         throw new SchemaAutoUpgradeRefused(AUTO_UPGRADE_MINIMUM_REASON);
       }
     }
@@ -39480,13 +26228,13 @@ async function runSchemaMigrations(client, migrations, options = {}) {
       )`);
     }
     const pending = new Set(before.pending);
-    for (const file2 of migrations) {
-      if (!pending.has(file2.name)) continue;
+    for (const file of migrations) {
+      if (!pending.has(file.name)) continue;
       active();
-      await client.query(file2.sql);
+      await client.query(file.sql);
       active();
-      await client.query("insert into omb.schema_migrations (name, checksum) values ($1, $2)", [file2.name, file2.checksum]);
-      applied.push(file2.name);
+      await client.query("insert into omb.schema_migrations (name, checksum) values ($1, $2)", [file.name, file.checksum]);
+      applied.push(file.name);
     }
     active();
     if (grant !== void 0) await grant(client);
@@ -39496,10 +26244,10 @@ async function runSchemaMigrations(client, migrations, options = {}) {
     active();
     await client.query("commit");
     return { applied, total: migrations.length, upgrading: before.initialized, vectorVersion: after.vectorVersion };
-  } catch (error62) {
+  } catch (error2) {
     if (signal?.aborted !== true) await client.query("rollback").catch(() => {
     });
-    throw error62;
+    throw error2;
   }
 }
 
@@ -39529,9 +26277,9 @@ async function inspectDatabaseSchema(db) {
   try {
     const { state, pending, latest, initialized, orderedPrefix, reason } = await inspectSchema(client, migrations);
     return { state, pending, latest, initialized, orderedPrefix, ...reason === void 0 ? {} : { reason } };
-  } catch (error62) {
+  } catch (error2) {
     discard = true;
-    throw error62;
+    throw error2;
   } finally {
     client.removeListener("error", consumeError);
     client.release(discard);
@@ -39684,11 +26432,11 @@ function stringAttributes(value, out, depth = 0) {
     for (const item of Object.values(value)) stringAttributes(item, out, depth + 1);
   }
 }
-function evidenceTextOf(input2) {
+function evidenceTextOf(input) {
   const parts = [];
-  if (input2.kind !== "memory") parts.push(input2.title);
-  if (input2.attrs !== void 0) {
-    for (const [name, value] of Object.entries(input2.attrs)) {
+  if (input.kind !== "memory") parts.push(input.title);
+  if (input.attrs !== void 0) {
+    for (const [name, value] of Object.entries(input.attrs)) {
       if (name === "evidence") continue;
       stringAttributes(value, parts);
     }
@@ -39698,11 +26446,11 @@ function evidenceTextOf(input2) {
 function userAsserted(context) {
   return context.origin !== void 0 && /^user(?:[:/]|$)/i.test(context.origin);
 }
-function evidenceForWrite(input2, context) {
+function evidenceForWrite(input, context) {
   const now = context.now;
   const sessionId = context.sessionId?.trim();
   const tool = context.tool ?? "omb_remember";
-  const files = fileSubjectsIn(evidenceTextOf(input2));
+  const files = fileSubjectsIn(evidenceTextOf(input));
   if (files.length > 0) {
     return files.map((path2) => ({
       sourceType: "file",
@@ -39744,8 +26492,8 @@ function evidenceForWrite(input2, context) {
   }
   return evidence;
 }
-function evidenceForArtifact(input2, artifact, now) {
-  const files = fileSubjectsIn(evidenceTextOf(input2));
+function evidenceForArtifact(input, artifact, now) {
+  const files = fileSubjectsIn(evidenceTextOf(input));
   if (files.length > 0) {
     return files.map((path2) => ({
       sourceType: "file",
@@ -39804,8 +26552,8 @@ function combinedText(entity, fallback = "") {
   const body = attributeValue(entity, "body");
   return [typeof title === "string" ? title : "", typeof body === "string" ? body : ""].filter(Boolean).join("\n") || fallback;
 }
-async function writeCandidate(store, input2, options = {}) {
-  const normalized = normalizeWrite(input2);
+async function writeCandidate(store, input, options = {}) {
+  const normalized = normalizeWrite(input);
   if (!normalized.ok) return void 0;
   const derived2 = {
     searchText: deriveSearchText(normalized.value.attributes),
@@ -39828,8 +26576,8 @@ async function linkSimilar(deps, sourceId, similar) {
         origin: "job"
       });
       if (result.created) linked += 1;
-    } catch (error62) {
-      deps.logger?.warn(`抽取后补链失败：${sourceId} -> ${item.id}`, error62);
+    } catch (error2) {
+      deps.logger?.warn(`抽取后补链失败：${sourceId} -> ${item.id}`, error2);
     }
   }
   return linked;
@@ -39876,8 +26624,8 @@ async function autoGroupSimilar(deps, source, similar) {
     if (result !== void 0) return result.deduped === void 0;
     deps.logger?.warn(`抽取后自动成组被校验拒绝：${source.id}`);
     return false;
-  } catch (error62) {
-    deps.logger?.warn(`抽取后自动成组失败：${source.id}`, error62);
+  } catch (error2) {
+    deps.logger?.warn(`抽取后自动成组失败：${source.id}`, error2);
     return false;
   }
 }
@@ -39891,25 +26639,25 @@ function skipAuditWriter(store, logger) {
     ...logger === void 0 ? {} : { logger }
   };
 }
-async function recordSkippedAudit(deps, input2) {
+async function recordSkippedAudit(deps, input) {
   if (deps.recordAudit === void 0) return;
-  const details = isPlainObject(input2.error.details) ? input2.error.details : { message: input2.error.message };
+  const details = isPlainObject(input.error.details) ? input.error.details : { message: input.error.message };
   const expectedRevision = details["expectedRevision"];
   const currentRevision = details["currentRevision"];
   try {
     await deps.recordAudit({
-      actor: input2.actor,
-      actorKind: actorKindOf(input2.actor),
-      source: input2.actor,
-      action: input2.action,
-      targetIds: [input2.targetId],
+      actor: input.actor,
+      actorKind: actorKindOf(input.actor),
+      source: input.actor,
+      action: input.action,
+      targetIds: [input.targetId],
       before: details,
-      after: input2.after,
+      after: input.after,
       ...typeof expectedRevision === "number" ? { expectedRevision } : {},
       ...typeof currentRevision === "number" ? { currentRevision } : {}
     });
-  } catch (error62) {
-    deps.logger?.warn(`自动任务跳过审计写入失败：${input2.targetId}`, error62);
+  } catch (error2) {
+    deps.logger?.warn(`自动任务跳过审计写入失败：${input.targetId}`, error2);
   }
 }
 async function similarAfterUpdate(deps, source) {
@@ -39940,8 +26688,8 @@ async function similarAfterUpdate(deps, source) {
 async function autoGroupAfterUpdate(deps, source) {
   try {
     return await autoGroupSimilar(deps, source, await similarAfterUpdate(deps, source));
-  } catch (error62) {
-    deps.logger?.warn(`更新后自动成组失败：${source.id}`, error62);
+  } catch (error2) {
+    deps.logger?.warn(`更新后自动成组失败：${source.id}`, error2);
     return false;
   }
 }
@@ -40062,12 +26810,12 @@ async function processArtifact(deps, artifact, now, retryCreationRace = true) {
     const grouped = await autoGroupSimilar(deps, writtenResult.entity, writtenResult.similarEntities) ? 1 : 0;
     await deps.store.markArtifactProcessed(artifact.id);
     return { written: 1, skipped: 0, grouped, entityId: writtenResult.entity.id };
-  } catch (error62) {
-    if (retryCreationRace && error62 instanceof OmbFailure && error62.error.code === "conflict" && isPlainObject(error62.error.details) && error62.error.details["extractTargetCreated"] === true) {
+  } catch (error2) {
+    if (retryCreationRace && error2 instanceof OmbFailure && error2.error.code === "conflict" && isPlainObject(error2.error.details) && error2.error.details["extractTargetCreated"] === true) {
       return processArtifact(deps, artifact, now, false);
     }
-    deps.logger?.warn(`抽取候选写入失败：${artifact.id}`, error62);
-    throw error62;
+    deps.logger?.warn(`抽取候选写入失败：${artifact.id}`, error2);
+    throw error2;
   }
 }
 async function handleExtract(deps, limit = 20) {
@@ -40192,25 +26940,25 @@ async function handleLinkSuggest(deps, limit = 50) {
 var REDISCOVERY_LIMIT = 30;
 var REDISCOVERY_THRESHOLD = 0.35;
 var REDISCOVERY_PERIOD_MS = 6 * 60 * 60 * 1e3;
-async function runForget(deps, input2 = {}) {
-  const commandId = input2.commandId ?? `job:rediscover:${crypto.randomUUID()}`;
-  const now = input2.now ?? deps.clock.now();
-  input2.signal?.throwIfAborted();
+async function runForget(deps, input = {}) {
+  const commandId = input.commandId ?? `job:rediscover:${crypto.randomUUID()}`;
+  const now = input.now ?? deps.clock.now();
+  input.signal?.throwIfAborted();
   const items = await deps.queries.rediscoveryCandidates(
-    input2.limit ?? REDISCOVERY_LIMIT,
-    input2.threshold ?? REDISCOVERY_THRESHOLD,
+    input.limit ?? REDISCOVERY_LIMIT,
+    input.threshold ?? REDISCOVERY_THRESHOLD,
     Math.floor(now.getTime() / REDISCOVERY_PERIOD_MS)
   );
   let linked = 0;
   let skipped3 = 0;
   for (const item of items) {
-    input2.signal?.throwIfAborted();
+    input.signal?.throwIfAborted();
     const entity = await deps.store.get(item.id);
     if (entity === void 0 || entity.revision !== item.revision) {
       skipped3++;
       continue;
     }
-    if (await linkBestOverlap(deps, entity, "rediscover", input2.signal)) linked++;
+    if (await linkBestOverlap(deps, entity, "rediscover", input.signal)) linked++;
   }
   const result = { archived: 0, scanned: items.length, linked, skipped: skipped3, commandId, at: now.toISOString() };
   deps.logger?.debug("低活跃记忆再发现完成", result);
@@ -40231,8 +26979,8 @@ async function handleEmbedSweep(deps, limit = 20) {
       if (vector === void 0) continue;
       await deps.store.upsertEmbedding(id, deps.embedder.model, deps.embedder.dims, vector, entity.revision, text2);
       embedded += 1;
-    } catch (error62) {
-      deps.logger?.warn(`补齐向量失败：${id}`, error62);
+    } catch (error2) {
+      deps.logger?.warn(`补齐向量失败：${id}`, error2);
     }
   }
   return { embedded };
@@ -40295,9 +27043,9 @@ async function handleRefresh(deps, options = {}) {
       if (result.refreshed) refreshed += 1;
       if (result.statusUpdated) statusUpdated += 1;
       if (result.skipped) skipped3 += 1;
-    } catch (error62) {
-      if (options.entityId !== void 0 || options.dependencyRoot !== void 0) throw error62;
-      deps.logger?.warn(`动态属性刷新失败：${id}`, error62);
+    } catch (error2) {
+      if (options.entityId !== void 0 || options.dependencyRoot !== void 0) throw error2;
+      deps.logger?.warn(`动态属性刷新失败：${id}`, error2);
     }
   };
   if (options.dependencyRoot !== void 0) {
@@ -40639,8 +27387,8 @@ async function registerConsolidationJobs(queue, deps, options = {}) {
         if (isTriggered(payload) && options.scheduler !== void 0) {
           try {
             await options.scheduler.rearm(job);
-          } catch (error62) {
-            deps.logger?.warn(`巩固任务续期失败：${job}`, error62);
+          } catch (error2) {
+            deps.logger?.warn(`巩固任务续期失败：${job}`, error2);
           }
         }
       }
@@ -40724,27 +27472,27 @@ var LazyInitializer = class {
       this.ready = true;
       this.lastError = void 0;
       return true;
-    } catch (error62) {
-      this.lastError = messageOf7(error62);
+    } catch (error2) {
+      this.lastError = messageOf7(error2);
       try {
-        this.options.onError?.(error62);
+        this.options.onError?.(error2);
       } catch {
       }
       return false;
     }
   }
 };
-function messageOf7(error62) {
-  return error62 instanceof Error ? error62.message : String(error62);
+function messageOf7(error2) {
+  return error2 instanceof Error ? error2.message : String(error2);
 }
 
 // plugin/v7/messages.ts
-function messageOf8(error62) {
-  return error62 instanceof Error ? error62.message : String(error62);
+function messageOf8(error2) {
+  return error2 instanceof Error ? error2.message : String(error2);
 }
-function resultError(error62) {
-  if (error62 instanceof OmbFailure) return err(error62.error);
-  return err({ code: "internal", message: messageOf8(error62) });
+function resultError(error2) {
+  if (error2 instanceof OmbFailure) return err(error2.error);
+  return err({ code: "internal", message: messageOf8(error2) });
 }
 var CONTEXT_TOOLS = /^(?:(?:bili_)?(?:compress|decompress|search_context|absorb)|acp_(?:cache|delegate(?:_cancel|_wait)?|read_original_image|restore|retire|retrieve|rewrite|rule|status|summary))$/u;
 function contextTool(name) {
@@ -40786,11 +27534,11 @@ function lastToolText(messages) {
   }
   return void 0;
 }
-function withTimeout(promise2, timeoutMs) {
+function withTimeout(promise, timeoutMs) {
   return new Promise((resolve4) => {
     const timer = setTimeout(() => resolve4(void 0), timeoutMs);
     timer.unref?.();
-    promise2.then((value) => {
+    promise.then((value) => {
       clearTimeout(timer);
       resolve4(value);
     }).catch(() => {
@@ -40833,9 +27581,9 @@ function memoryWriteReceipt(result, args) {
   if (firstLine.endsWith(PATCH_REPLAY_NOTE)) return void 0;
   const id = /^已(?:写入|更新) (?:memory|state|chain) ((?:mem|st|ch|chn|grp)_[0-9a-f-]{36})（revision \d+/u.exec(firstLine)?.[1];
   if (!id) return void 0;
-  const input2 = asRecord(args);
-  const attrs = asRecord(input2?.["attrs"]);
-  const parts = [input2?.["title"], input2?.["status"], input2?.["time"]];
+  const input = asRecord(args);
+  const attrs = asRecord(input?.["attrs"]);
+  const parts = [input?.["title"], input?.["status"], input?.["time"]];
   for (const [key, value] of Object.entries(attrs ?? {})) {
     if (["group", "tags", "标签", "tag"].includes(key) || value === null || value === void 0 || asRecord(value)?.["$dynamic"]) continue;
     parts.push(typeof value === "string" ? value : eventText(value));
@@ -40882,9 +27630,9 @@ function toolResultText(result) {
   const record2 = asRecord(result);
   if (record2 === void 0) return "";
   const parts = [contentText(record2["content"]), contentText(record2["value"])];
-  const error62 = asRecord(record2["error"]);
-  if (error62 !== void 0) {
-    parts.push([error62["name"], error62["code"], error62["reason"]].filter((part) => typeof part === "string" && part.length > 0).join(" "));
+  const error2 = asRecord(record2["error"]);
+  if (error2 !== void 0) {
+    parts.push([error2["name"], error2["code"], error2["reason"]].filter((part) => typeof part === "string" && part.length > 0).join(" "));
   }
   return parts.filter((part) => part.length > 0).join("\n");
 }
@@ -40898,8 +27646,8 @@ function eventText(value) {
 }
 
 // plugin/v7/database-state.ts
-function databaseErrorCode(error62) {
-  const code = typeof error62 === "object" && error62 !== null && "code" in error62 ? error62.code : void 0;
+function databaseErrorCode(error2) {
+  const code = typeof error2 === "object" && error2 !== null && "code" in error2 ? error2.code : void 0;
   return typeof code === "string" && /^(?:[A-Z0-9]{5}|E[A-Z_]{2,23})$/u.test(code) ? `（${code}）` : "";
 }
 function createDatabaseProbe(db) {
@@ -40907,8 +27655,8 @@ function createDatabaseProbe(db) {
   async function inspect() {
     try {
       return await inspectDatabaseSchema(db);
-    } catch (error62) {
-      const code = databaseErrorCode(error62);
+    } catch (error2) {
+      const code = databaseErrorCode(error2);
       if (code === "（42501）") {
         return { state: "conflict", pending: [], reason: "运行角色无权核验 OMB 结构或迁移账本；请检查权限" };
       }
@@ -40994,9 +27742,9 @@ async function upgradeExistingSchema(runtime, migrationUrl, signal, assertIdle) 
         });
       }
     });
-  } catch (error62) {
-    if (error62 instanceof SchemaAutoUpgradeRefused) throw new UpgradeRefused(error62.message);
-    throw error62;
+  } catch (error2) {
+    if (error2 instanceof SchemaAutoUpgradeRefused) throw new UpgradeRefused(error2.message);
+    throw error2;
   }
 }
 
@@ -41075,11 +27823,11 @@ function createUpgradeRuntime(options) {
           terminal = settled = true;
           clear();
           options.logger.info(`OMB 后台数据库升级完成，应用 ${report.applied.length} 项迁移`);
-        } catch (error62) {
+        } catch (error2) {
           if (closed) return;
           if (controller.signal.reason instanceof AgentBecameActive) return;
-          const code = databaseErrorCode(error62);
-          const delay = error62 instanceof UpgradeRefused || !RETRYABLE.has(code) ? void 0 : RETRY_DELAYS[retries];
+          const code = databaseErrorCode(error2);
+          const delay = error2 instanceof UpgradeRefused || !RETRYABLE.has(code) ? void 0 : RETRY_DELAYS[retries];
           if (delay !== void 0) {
             retries += 1;
             retryTimer = setTimeout(() => {
@@ -41089,7 +27837,7 @@ function createUpgradeRuntime(options) {
             retryTimer.unref();
             return;
           }
-          const reason = error62 instanceof UpgradeRefused ? error62.message : `数据库自动升级未完成${code}；请核对结构、权限或锁占用`;
+          const reason = error2 instanceof UpgradeRefused ? error2.message : `数据库自动升级未完成${code}；请核对结构、权限或锁占用`;
           update({ state: "failed", reason });
           terminal = settled = true;
           clear();
@@ -41172,12 +27920,12 @@ function createBoot(deps) {
   const stopping = new AbortController();
   let lastSchema;
   let permissions = "unknown";
-  const url2 = config2.installDatabaseUrl;
+  const url = config2.installDatabaseUrl;
   const upgrade = createUpgradeRuntime({
     enabled: config2.autoUpgrade !== false,
     activity: deps.upgradeActivity,
     logger,
-    ...url2 === void 0 ? {} : { migrate: (signal, assertIdle) => upgradeExistingSchema(store.db, url2, signal, assertIdle) },
+    ...url === void 0 ? {} : { migrate: (signal, assertIdle) => upgradeExistingSchema(store.db, url, signal, assertIdle) },
     onChange: (state) => deps.onDatabaseChange?.(state === "applied"),
     onSettled() {
       void startup.whenIdle().then(() => startup.ensureReady({ force: true }));
@@ -41205,10 +27953,10 @@ function createBoot(deps) {
   }
   const startup = new LazyInitializer({
     cooldownMs: 1e3,
-    onError: (error62) => {
+    onError: (error2) => {
       if (stopping.signal.aborted) return;
       if (upgrade.inProgress()) logger.debug("OMB 正等待后台数据库升级");
-      else logger.error(`v7 启动失败（下次调用会重试）：${messageOf8(error62)}`);
+      else logger.error(`v7 启动失败（下次调用会重试）：${messageOf8(error2)}`);
     },
     initialize: async () => {
       assertOpen();
@@ -41227,8 +27975,8 @@ function createBoot(deps) {
         void Promise.all([
           store.pruneCheckpointEvents(90),
           store.pruneCheckpointSessions(30)
-        ]).catch((error62) => {
-          logger.warn("清理过期检查点状态失败", { reason: messageOf8(error62) });
+        ]).catch((error2) => {
+          logger.warn("清理过期检查点状态失败", { reason: messageOf8(error2) });
         });
         migrated = true;
       }
@@ -41606,7 +28354,7 @@ function createConsolidationRuntime(deps) {
   );
   const scheduler = createConsolidationScheduler({
     timers: {
-      schedule: (input2) => deps.timerStore.schedule(input2),
+      schedule: (input) => deps.timerStore.schedule(input),
       armed: (keys) => readArmedConsolidationKeys(keys)
     },
     queue: deps.queue,
@@ -41694,16 +28442,16 @@ function createConsolidationRuntime(deps) {
     const selected = schedules();
     try {
       const armed = await readArmedConsolidationKeys(selected.map((schedule) => schedule.dedupeKey));
-      const queued = await readConsolidationQueued(selected).catch((error62) => {
-        logger.warn("巩固任务队列计数失败", messageOf8(error62));
+      const queued = await readConsolidationQueued(selected).catch((error2) => {
+        logger.warn("巩固任务队列计数失败", messageOf8(error2));
         return void 0;
       });
       let repaired = false;
       if (queued !== void 0) {
         const activeWorkflows = await readActiveWorkflowRuns(
           selected.map((schedule) => workflowNameOf(schedule.job)).filter((name) => name !== void 0)
-        ).catch((error62) => {
-          logger.warn("巩固任务 workflow 在途计数失败", messageOf8(error62));
+        ).catch((error2) => {
+          logger.warn("巩固任务 workflow 在途计数失败", messageOf8(error2));
           return void 0;
         });
         if (activeWorkflows !== void 0) {
@@ -41735,8 +28483,8 @@ function createConsolidationRuntime(deps) {
         `consolidationPending=${snapshot.pending} consolidationClaimed=${snapshot.claimed} consolidationDone=${snapshot.done} consolidationDead=${snapshot.dead}`,
         `consolidationDueAgeMs=${snapshot.dueAgeMs} consolidationNextDueMs=${nextDueMs} consolidationQueued=${queuedAfter?.total ?? "unknown"}`
       ];
-    } catch (error62) {
-      return ["consolidation=unknown", `consolidationReason=${messageOf8(error62)}`];
+    } catch (error2) {
+      return ["consolidation=unknown", `consolidationReason=${messageOf8(error2)}`];
     }
   }
   return {
@@ -41872,24 +28620,24 @@ var PostgresOutboxStore = class {
   constructor(db) {
     this.db = db;
   }
-  async append(input2, tx) {
+  async append(input, tx) {
     const executor = executorFor3(tx, this.db);
     const inserted = await executor.query(APPEND_SQL, [
-      input2.eventId,
-      input2.topic,
-      JSON.stringify(input2.payload),
-      input2.availableAt === void 0 ? null : input2.availableAt.toISOString()
+      input.eventId,
+      input.topic,
+      JSON.stringify(input.payload),
+      input.availableAt === void 0 ? null : input.availableAt.toISOString()
     ]);
     const insertedRow = inserted.rows[0];
     if (insertedRow !== void 0) {
       const id = Number(insertedRow.id);
-      await notifyOutbox(executor, input2.eventId);
+      await notifyOutbox(executor, input.eventId);
       return { id, inserted: true };
     }
-    const existing = await executor.query("select id from omb.outbox where event_id = $1", [input2.eventId]);
+    const existing = await executor.query("select id from omb.outbox where event_id = $1", [input.eventId]);
     const existingRow = existing.rows[0];
     if (existingRow === void 0) {
-      throw new Error(`outbox append 未插入也未找到已存在行：event_id=${input2.eventId}`);
+      throw new Error(`outbox append 未插入也未找到已存在行：event_id=${input.eventId}`);
     }
     return { id: Number(existingRow.id), inserted: false };
   }
@@ -41914,14 +28662,14 @@ var PostgresOutboxStore = class {
     const result = await this.db.query(COMPLETE_SQL2, [id, expectedAttempts, leaseToken ?? null]);
     return result.rowCount === 1;
   }
-  async fail(input2) {
+  async fail(input) {
     const result = await this.db.query(FAIL_SQL2, [
-      input2.id,
-      input2.dead === true ? "dead" : "pending",
-      input2.retryAt === void 0 ? null : input2.retryAt.toISOString(),
-      errorText3(input2.error),
-      input2.expectedAttempts,
-      input2.leaseToken ?? null
+      input.id,
+      input.dead === true ? "dead" : "pending",
+      input.retryAt === void 0 ? null : input.retryAt.toISOString(),
+      errorText3(input.error),
+      input.expectedAttempts,
+      input.leaseToken ?? null
     ]);
     return result.rowCount === 1;
   }
@@ -41958,13 +28706,13 @@ var PostgresOutboxStore = class {
       rows: result.rows.map(mapDeadRow)
     };
   }
-  async replayDead(input2) {
-    const id = input2.id === void 0 ? null : positiveInt2(input2.id, "outbox.id");
-    const topic = input2.topic === void 0 ? null : nonEmptyTopic(input2.topic);
+  async replayDead(input) {
+    const id = input.id === void 0 ? null : positiveInt2(input.id, "outbox.id");
+    const topic = input.topic === void 0 ? null : nonEmptyTopic(input.topic);
     if (id === null && topic === null) throw new Error("outbox replay 需要 id 或 topic 之一");
-    const actor = input2.actor.trim();
+    const actor = input.actor.trim();
     if (actor.length === 0) throw new Error("outbox replay 需要非空 actor");
-    const limit = clampInt3(input2.limit, 1, MAX_REPLAY_LIMIT);
+    const limit = clampInt3(input.limit, 1, MAX_REPLAY_LIMIT);
     return this.db.transaction(async (client) => {
       const replayedRows = await client.query(REPLAY_DEAD_SQL, [id, topic, limit]);
       const replayed = replayedRows.rows.map(mapReplayedRow);
@@ -41976,7 +28724,7 @@ var PostgresOutboxStore = class {
           action: "outbox-replay",
           actorKind: auditActorKindOf(actor),
           targetIds: replayed.map((row) => String(row.id)),
-          after: replayAuditPayload(input2, { id, topic, limit }, replayed, remaining)
+          after: replayAuditPayload(input, { id, topic, limit }, replayed, remaining)
         });
         await notifyOutbox(client);
       }
@@ -42052,9 +28800,9 @@ function mapReplayedRow(row) {
     createdAt: iso(row.created_at)
   };
 }
-function replayAuditPayload(input2, filter, replayed, remaining) {
+function replayAuditPayload(input, filter, replayed, remaining) {
   return {
-    ...input2.reason === void 0 ? {} : { reason: input2.reason },
+    ...input.reason === void 0 ? {} : { reason: input.reason },
     filter: {
       id: filter.id,
       topic: filter.topic
@@ -42245,28 +28993,28 @@ var PostgresWorkflowStore = class {
   constructor(db) {
     this.db = db;
   }
-  async start(input2) {
+  async start(input) {
     try {
       const inserted = await this.db.query(START_SQL, [
-        input2.id,
-        input2.name,
-        input2.version,
-        JSON.stringify(input2.state),
-        input2.step,
-        input2.runAt === void 0 ? null : input2.runAt.toISOString(),
-        input2.idempotencyKey
+        input.id,
+        input.name,
+        input.version,
+        JSON.stringify(input.state),
+        input.step,
+        input.runAt === void 0 ? null : input.runAt.toISOString(),
+        input.idempotencyKey
       ]);
       const row = inserted.rows[0];
       if (row !== void 0) return { runId: row.id, inserted: true };
-      const existing = await this.findByKey(input2.idempotencyKey);
+      const existing = await this.findByKey(input.idempotencyKey);
       if (existing !== void 0) return { runId: existing, inserted: false };
-      throw new Error(`workflow start 未插入也未找到幂等键：${input2.idempotencyKey}`);
-    } catch (error62) {
-      if (isUniqueViolation(error62)) {
-        const existing = await this.findByKey(input2.idempotencyKey);
+      throw new Error(`workflow start 未插入也未找到幂等键：${input.idempotencyKey}`);
+    } catch (error2) {
+      if (isUniqueViolation(error2)) {
+        const existing = await this.findByKey(input.idempotencyKey);
         if (existing !== void 0) return { runId: existing, inserted: false };
       }
-      throw error62;
+      throw error2;
     }
   }
   async get(runId) {
@@ -42285,91 +29033,91 @@ var PostgresWorkflowStore = class {
     ]);
     return result.rows.map(toRunSnapshot);
   }
-  async beginStep(input2) {
+  async beginStep(input) {
     const inserted = await this.db.query(BEGIN_STEP_SQL, [
-      input2.runId,
-      input2.step,
-      input2.attempt,
-      JSON.stringify(input2.input)
+      input.runId,
+      input.step,
+      input.attempt,
+      JSON.stringify(input.input)
     ]);
     const row = inserted.rows[0];
     if (row !== void 0) return toStepRecord(row);
-    const existing = await this.db.query(SELECT_STEP_SQL, [input2.runId, input2.step, input2.attempt]);
+    const existing = await this.db.query(SELECT_STEP_SQL, [input.runId, input.step, input.attempt]);
     const found = existing.rows[0];
     if (found === void 0) {
-      throw new Error(`workflow_step 打开失败且不存在：${input2.runId}/${input2.step}/${input2.attempt}`);
+      throw new Error(`workflow_step 打开失败且不存在：${input.runId}/${input.step}/${input.attempt}`);
     }
     return toStepRecord(found);
   }
-  async completeStep(input2) {
+  async completeStep(input) {
     try {
       await this.db.transaction(async (client) => {
         const run2 = await client.query(RUN_CHECKPOINT_SQL, [
-          input2.runId,
-          input2.attempt,
-          JSON.stringify(input2.state),
-          input2.nextStep
+          input.runId,
+          input.attempt,
+          JSON.stringify(input.state),
+          input.nextStep
         ]);
         if (run2.rowCount !== 1) throw new WorkflowCasLost("run");
         const step = await client.query(STEP_CHECKPOINT_SQL, [
-          input2.runId,
-          input2.step,
-          input2.attempt,
-          JSON.stringify(input2.output)
+          input.runId,
+          input.step,
+          input.attempt,
+          JSON.stringify(input.output)
         ]);
         if (step.rowCount !== 1) throw new WorkflowCasLost("step");
       });
       return true;
-    } catch (error62) {
-      if (error62 instanceof WorkflowCasLost) return false;
-      throw error62;
+    } catch (error2) {
+      if (error2 instanceof WorkflowCasLost) return false;
+      throw error2;
     }
   }
-  async failStep(input2) {
+  async failStep(input) {
     try {
       return await this.db.transaction(async (client) => {
-        const dead = input2.dead === true;
+        const dead = input.dead === true;
         const run2 = await client.query(RUN_FAIL_SQL, [
-          input2.runId,
-          input2.attempt,
-          errorText4(input2.error),
+          input.runId,
+          input.attempt,
+          errorText4(input.error),
           dead,
-          dead || input2.retryAt === void 0 ? null : input2.retryAt.toISOString()
+          dead || input.retryAt === void 0 ? null : input.retryAt.toISOString()
         ]);
         if (run2.rowCount !== 1) throw new WorkflowCasLost("run");
         const step = await client.query(STEP_FAIL_SQL, [
-          input2.runId,
-          input2.step,
-          input2.attempt,
-          errorText4(input2.error)
+          input.runId,
+          input.step,
+          input.attempt,
+          errorText4(input.error)
         ]);
         if (step.rowCount !== 1) throw new WorkflowCasLost("step");
-        const failures = await client.query(FAILURES_SQL, [input2.runId, input2.step]);
+        const failures = await client.query(FAILURES_SQL, [input.runId, input.step]);
         return { applied: true, failures: failures.rows[0]?.count ?? 0 };
       });
-    } catch (error62) {
-      if (error62 instanceof WorkflowCasLost) return { applied: false, failures: 0 };
-      throw error62;
+    } catch (error2) {
+      if (error2 instanceof WorkflowCasLost) return { applied: false, failures: 0 };
+      throw error2;
     }
   }
-  async compensateStep(input2) {
-    const result = await this.db.query(STEP_COMPENSATE_SQL, [input2.runId, input2.step, input2.attempt]);
+  async compensateStep(input) {
+    const result = await this.db.query(STEP_COMPENSATE_SQL, [input.runId, input.step, input.attempt]);
     return result.rowCount === 1;
   }
-  async cancel(input2) {
-    const result = input2.attempt === void 0 ? await this.db.query(CANCEL_OWNERLESS_SQL, [input2.runId]) : await this.db.query(CANCEL_BY_ATTEMPT_SQL, [input2.runId, input2.attempt]);
+  async cancel(input) {
+    const result = input.attempt === void 0 ? await this.db.query(CANCEL_OWNERLESS_SQL, [input.runId]) : await this.db.query(CANCEL_BY_ATTEMPT_SQL, [input.runId, input.attempt]);
     return result.rowCount === 1;
   }
   async retryRun(runId) {
     const result = await this.db.query(RETRY_SQL, [runId]);
     return result.rowCount === 1;
   }
-  async release(input2) {
-    const result = await this.db.query(RELEASE_SQL3, [input2.runId, input2.attempt]);
+  async release(input) {
+    const result = await this.db.query(RELEASE_SQL3, [input.runId, input.attempt]);
     return result.rowCount === 1;
   }
-  async abandon(input2) {
-    const result = await this.db.query(ABANDON_SQL, [input2.runId, input2.attempt, errorText4(input2.error)]);
+  async abandon(input) {
+    const result = await this.db.query(ABANDON_SQL, [input.runId, input.attempt, errorText4(input.error)]);
     return result.rowCount === 1;
   }
   async recover() {
@@ -42450,8 +29198,8 @@ function asStepStatus(value) {
   if (status === void 0) throw new Error(`未知的 workflow_step.status：${value}`);
   return status;
 }
-function isUniqueViolation(error62) {
-  return typeof error62 === "object" && error62 !== null && error62.code === "23505";
+function isUniqueViolation(error2) {
+  return typeof error2 === "object" && error2 !== null && error2.code === "23505";
 }
 var MAX_ERROR_LENGTH4 = 4e3;
 function errorText4(value) {
@@ -42539,8 +29287,8 @@ var WorkflowRuntime = class {
     if (this.deps.wake !== void 0) {
       try {
         this.unsubscribe = this.deps.wake.subscribe(() => this.wake());
-      } catch (error62) {
-        this.deps.logger?.warn("workflow wake source subscribe 失败", errorMessage(error62));
+      } catch (error2) {
+        this.deps.logger?.warn("workflow wake source subscribe 失败", errorMessage(error2));
       }
     }
     this.loop = this.runLoop();
@@ -42572,10 +29320,10 @@ var WorkflowRuntime = class {
    * `input` 缺省用定义的 `initial`；`idempotencyKey` 唯一，重复 start 返回已有 run。
    * run id 在这里生成一次并落库，重放不会重新生成（步骤参数保持确定性）。
    */
-  async startRun(name, input2, options) {
+  async startRun(name, input, options) {
     const definition = this.definitionOf(name);
     if (options.idempotencyKey.trim().length === 0) throw new Error("start 需要非空 idempotencyKey");
-    const state = input2 === void 0 ? definition.initial : input2;
+    const state = input === void 0 ? definition.initial : input;
     if (!isJsonValue(state)) throw new Error(`workflow ${name} 的初始 state 必须是 JSON`);
     const first = definition.steps[0];
     if (first === void 0) throw new Error(`workflow ${name} 没有 step`);
@@ -42680,8 +29428,8 @@ var WorkflowRuntime = class {
         if (this.stopping) break;
         if (summary.claimed > 0) continue;
         await this.waiter.waitForNext(this.deps.store, this.deps.clock);
-      } catch (error62) {
-        this.lastError = errorMessage(error62);
+      } catch (error2) {
+        this.lastError = errorMessage(error2);
         this.deps.logger?.error("workflow runtime 批处理失败", this.lastError);
         if (this.stopping) break;
         await this.waiter.wait(DB_RETRY_DELAY_MS2);
@@ -42727,8 +29475,8 @@ var WorkflowRuntime = class {
         return;
       }
       await this.runSteps(definition, run2, abort.signal, summary);
-    } catch (error62) {
-      this.lastError = errorMessage(error62);
+    } catch (error2) {
+      this.lastError = errorMessage(error2);
       this.deps.logger?.error("workflow 执行失败", { runId: run2.id, error: this.lastError });
     } finally {
       this.active.delete(run2.id);
@@ -42795,12 +29543,12 @@ var WorkflowRuntime = class {
       let outcome;
       try {
         outcome = await entry.step.run(state, stepContext);
-      } catch (error62) {
+      } catch (error2) {
         if (signal.aborted) {
           await this.cancelActiveStep(run2, stepName, summary);
           return;
         }
-        await this.failStep(run2, stepName, errorMessage(error62), summary);
+        await this.failStep(run2, stepName, errorMessage(error2), summary);
         return;
       }
       if (!isJsonValue(outcome.state)) {
@@ -42812,14 +29560,14 @@ var WorkflowRuntime = class {
         await this.abandon(run2, `step ${stepName} 返回未知 next：${nextStep}`, summary);
         return;
       }
-      const output2 = { state: outcome.state, next: nextStep };
+      const output = { state: outcome.state, next: nextStep };
       const checkpointed = await this.deps.store.completeStep({
         runId: run2.id,
         step: stepName,
         attempt: run2.attempts,
         state: outcome.state,
         nextStep,
-        output: output2
+        output
       });
       if (!checkpointed) {
         summary.lost += 1;
@@ -42840,14 +29588,14 @@ var WorkflowRuntime = class {
     const failures = await this.deps.store.steps(run2.id);
     const failedBefore = failures.filter((record2) => record2.step === stepName && record2.status === "failed").length;
     const plan = planAttempt(this.retryPolicy, failedBefore);
-    const input2 = {
+    const input = {
       runId: run2.id,
       step: stepName,
       attempt: run2.attempts,
       error: reason,
       ...plan.kind === "retry" ? { retryAt: new Date(this.deps.clock.now().getTime() + plan.delayMs) } : {}
     };
-    const result = await this.deps.store.failStep(plan.kind === "dead" ? { ...input2, dead: true } : input2);
+    const result = await this.deps.store.failStep(plan.kind === "dead" ? { ...input, dead: true } : input);
     if (!result.applied) {
       summary.lost += 1;
       this.deps.logger?.warn("workflow fail CAS 失败，run 已被其它 worker 接管", { runId: run2.id, step: stepName });
@@ -42925,9 +29673,9 @@ var WorkflowRuntime = class {
       };
       try {
         await step.compensate(state ?? null, context);
-      } catch (error62) {
+      } catch (error2) {
         errors += 1;
-        this.lastError = `workflow ${run2.name} 补偿 ${record2.step} 失败：${errorMessage(error62)}`;
+        this.lastError = `workflow ${run2.name} 补偿 ${record2.step} 失败：${errorMessage(error2)}`;
         this.deps.logger?.error("workflow 补偿失败", { runId, step: record2.step, error: this.lastError });
         continue;
       }
@@ -42944,10 +29692,10 @@ var WorkflowRuntime = class {
 function nextStepOf(definition, index) {
   return definition.steps[index + 1]?.name ?? null;
 }
-function stateOfOutput(output2) {
-  if (output2 === null || output2 === void 0) return void 0;
-  if (typeof output2 !== "object" || Array.isArray(output2)) return void 0;
-  return output2["state"];
+function stateOfOutput(output) {
+  if (output === null || output === void 0) return void 0;
+  if (typeof output !== "object" || Array.isArray(output)) return void 0;
+  return output["state"];
 }
 function clamp4(value, min, max) {
   return Math.max(min, Math.min(max, Math.trunc(value)));
@@ -43007,8 +29755,8 @@ var TimerWorker = class {
     if (this.deps.wake !== void 0) {
       try {
         this.unsubscribe = this.deps.wake.subscribe(() => this.wake());
-      } catch (error62) {
-        this.deps.logger?.warn("timer wake source subscribe 失败", errorMessage(error62));
+      } catch (error2) {
+        this.deps.logger?.warn("timer wake source subscribe 失败", errorMessage(error2));
       }
     }
     this.loop = this.runLoop();
@@ -43095,8 +29843,8 @@ var TimerWorker = class {
         if (this.stopping) break;
         if (summary.claimed > 0) continue;
         await this.waiter.waitForNext(this.deps.store, this.deps.clock);
-      } catch (error62) {
-        this.lastError = errorMessage(error62);
+      } catch (error2) {
+        this.lastError = errorMessage(error2);
         this.deps.logger?.error("timer worker 批处理失败", this.lastError);
         if (this.stopping) break;
         await this.waiter.wait(DB_RETRY_DELAY_MS3);
@@ -43140,8 +29888,8 @@ var TimerWorker = class {
     };
     try {
       await handler.run(task, context);
-    } catch (error62) {
-      await this.failTask(task, errorMessage(error62), summary);
+    } catch (error2) {
+      await this.failTask(task, errorMessage(error2), summary);
       return;
     }
     const applied = await this.deps.store.complete(task.id, task.attempts);
@@ -43491,8 +30239,8 @@ function createEventRuntime(deps) {
     }
   }
   function scheduleReconcile() {
-    void reconcileOnce("reconnect").catch((error62) => {
-      logger.warn("事件运行时对账异常", messageOf8(error62));
+    void reconcileOnce("reconnect").catch((error2) => {
+      logger.warn("事件运行时对账异常", messageOf8(error2));
     });
   }
   async function start() {
@@ -43641,7 +30389,7 @@ function createEventRuntime(deps) {
         unknownTopic: "dead",
         recovered
       });
-    } catch (error62) {
+    } catch (error2) {
       runtimeStarted = false;
       const pendingWorkflow = workflow;
       const pendingTimer = timer;
@@ -43653,7 +30401,7 @@ function createEventRuntime(deps) {
         settleQuietly(logger, "timerListen.close", () => timerListen.close()),
         settleQuietly(logger, "outboxListen.close", () => outboxListen.close())
       ]);
-      throw error62;
+      throw error2;
     }
   }
   async function runtimeStatusLines() {
@@ -43688,11 +30436,11 @@ function createEventRuntime(deps) {
             `outboxDeadRecent=id=${row.id} attempts=${row.attempts} topic=${row.topic} error=${JSON.stringify(row.lastError)}`
           );
         }
-      } catch (error62) {
-        lines.push("outboxDeadRows=unknown", `outboxDeadReason=${messageOf8(error62)}`);
+      } catch (error2) {
+        lines.push("outboxDeadRows=unknown", `outboxDeadReason=${messageOf8(error2)}`);
       }
-    } catch (error62) {
-      lines.push("outbox=unknown", `outboxReason=${messageOf8(error62)}`);
+    } catch (error2) {
+      lines.push("outbox=unknown", `outboxReason=${messageOf8(error2)}`);
     }
     try {
       const stats = await timerWorker.stats();
@@ -43703,8 +30451,8 @@ function createEventRuntime(deps) {
         `timerFired=${stats.fired} timerRetried=${stats.retried} timerTopics=${timerWorker.topics().join(",") || "none"}`
       );
       if (stats.lastError !== void 0) lines.push(`timerLastError=${stats.lastError}`);
-    } catch (error62) {
-      lines.push("timer=unknown", `timerReason=${messageOf8(error62)}`);
+    } catch (error2) {
+      lines.push("timer=unknown", `timerReason=${messageOf8(error2)}`);
     }
     try {
       const storeStats = await workflowStoreRef.stats();
@@ -43717,8 +30465,8 @@ function createEventRuntime(deps) {
         `workflowDefinitions=${workflowRuntime.names().join(",") || "none"}`
       );
       if (processStats.lastError !== void 0) lines.push(`workflowLastError=${processStats.lastError}`);
-    } catch (error62) {
-      lines.push("workflow=unknown", `workflowReason=${messageOf8(error62)}`);
+    } catch (error2) {
+      lines.push("workflow=unknown", `workflowReason=${messageOf8(error2)}`);
     }
     lines.push(...await deps.consolidationStatusLines());
     return lines;
@@ -43754,8 +30502,8 @@ function createProjectionRuntime(deps) {
         await new Promise((resolve4) => setImmediate(resolve4));
       }
       if (count) logger.info("长正文片段已续建", { count });
-    })().catch((error62) => {
-      logger.warn("片段续建中断，下次启动或重连继续", messageOf8(error62));
+    })().catch((error2) => {
+      logger.warn("片段续建中断，下次启动或重连继续", messageOf8(error2));
     }).finally(() => {
       indexing = void 0;
     });
@@ -43822,14 +30570,14 @@ function createProjectionRuntime(deps) {
       projectionStarted = true;
       resumeIndex();
       logger.info("投影 worker 已启动", { projections: worker.projections(), recovered });
-    } catch (error62) {
+    } catch (error2) {
       projectionWorker = void 0;
       projectionReadApi = void 0;
       projectionBoardReader = void 0;
       projectionNotifier = void 0;
       await settleWithin(Promise.resolve().then(() => worker?.stop()), RESOURCE_STOP_TIMEOUT_MS);
       await settleWithin(notifier.close(), RESOURCE_STOP_TIMEOUT_MS);
-      throw error62;
+      throw error2;
     }
   }
   async function stop() {
@@ -43885,8 +30633,8 @@ function createProjectionRuntime(deps) {
           `registered=${registered.has(item.projection) ? "yes" : "no"}`
         ].join(" "))
       ];
-    } catch (error62) {
-      return ["projection=unknown", `projectionReason=${messageOf8(error62)}`];
+    } catch (error2) {
+      return ["projection=unknown", `projectionReason=${messageOf8(error2)}`];
     }
   }
   function residentBoardsOptions() {
@@ -43898,8 +30646,8 @@ function createProjectionRuntime(deps) {
         async readResidentBoards(query) {
           const [snapshot, freshness] = await Promise.all([
             api.readResidentBoards(query),
-            boards.readFreshness().catch((error62) => {
-              logger.warn("T0 看板新鲜度查询失败", messageOf8(error62));
+            boards.readFreshness().catch((error2) => {
+              logger.warn("T0 看板新鲜度查询失败", messageOf8(error2));
               return void 0;
             })
           ]);
@@ -43941,20 +30689,20 @@ function eventId(sessionId, seq) {
   return `art_${createHash8("sha256").update(`${sessionId}:${seq}`).digest("hex").slice(0, 32)}`;
 }
 function compactContent(data, raw) {
-  const input2 = asRecord(data) ?? {};
-  const goal = asRecord(input2["goal"]) ?? input2;
-  const task = asRecord(input2["task"]) ?? input2;
-  const report = input2["lastAssistantMessage"] ?? input2["result"] ?? input2["content"];
+  const input = asRecord(data) ?? {};
+  const goal = asRecord(input["goal"]) ?? input;
+  const task = asRecord(input["task"]) ?? input;
+  const report = input["lastAssistantMessage"] ?? input["result"] ?? input["content"];
   const body = typeof report === "string" ? report : JSON.stringify(report);
   const identity = (value) => typeof value === "string" ? value : void 0;
   for (let limit = MAX_CONTENT; limit >= 128; limit /= 2) {
     const clip2 = (value) => typeof value === "string" ? value.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "") : void 0;
     const content2 = JSON.stringify({
-      projectKey: identity(input2["projectKey"]),
-      cwd: identity(input2["cwd"]),
-      goalId: identity(input2["goalId"] ?? goal["id"]),
-      objective: clip2(goal["objective"] ?? input2["objective"]),
-      taskId: identity(task["id"] ?? input2["taskId"]),
+      projectKey: identity(input["projectKey"]),
+      cwd: identity(input["cwd"]),
+      goalId: identity(input["goalId"] ?? goal["id"]),
+      objective: clip2(goal["objective"] ?? input["objective"]),
+      taskId: identity(task["id"] ?? input["taskId"]),
       status: identity(task["status"] ?? goal["status"]),
       title: clip2(task["title"] ?? task["subject"] ?? task["name"]),
       description: clip2(task["description"] ?? task["body"]),
@@ -43995,11 +30743,11 @@ function createEventCapture(options) {
     let observation = void 0;
     try {
       observation = options.onEvent?.(sessionId, type, record2["data"]);
-    } catch (error62) {
-      options.logger?.warn("session/event 观察者失败", error62 instanceof Error ? error62.message : String(error62));
+    } catch (error2) {
+      options.logger?.warn("session/event 观察者失败", error2 instanceof Error ? error2.message : String(error2));
     }
-    const observed = observation === void 0 ? void 0 : track(observation.catch((error62) => {
-      options.logger?.warn("session/event 采用证据处理失败", error62 instanceof Error ? error62.message : String(error62));
+    const observed = observation === void 0 ? void 0 : track(observation.catch((error2) => {
+      options.logger?.warn("session/event 采用证据处理失败", error2 instanceof Error ? error2.message : String(error2));
     }));
     if (!CAPTURE_PREFIXES.some((prefix) => type.startsWith(prefix))) return observed;
     void track((async () => {
@@ -44031,8 +30779,8 @@ function createEventCapture(options) {
       });
       try {
         options.onArtifact?.({ id: artifactId, kind: type, sessionId });
-      } catch (error62) {
-        options.logger?.warn("artifact 观察者失败", error62 instanceof Error ? error62.message : String(error62));
+      } catch (error2) {
+        options.logger?.warn("artifact 观察者失败", error2 instanceof Error ? error2.message : String(error2));
       }
       try {
         if (options.queue !== void 0) {
@@ -44042,14 +30790,14 @@ function createEventCapture(options) {
             { singletonKey: `extract:artifact:${artifactId}`, retryLimit: 3 }
           );
         }
-      } catch (error62) {
-        options.logger?.warn("artifact 抽取事件入队失败，等周期兜底", error62 instanceof Error ? error62.message : String(error62));
+      } catch (error2) {
+        options.logger?.warn("artifact 抽取事件入队失败，等周期兜底", error2 instanceof Error ? error2.message : String(error2));
       }
     })().then(() => {
       captured += 1;
-    }).catch((error62) => {
+    }).catch((error2) => {
       errors += 1;
-      options.logger?.warn("事件原文落盘失败", error62 instanceof Error ? error62.message : String(error62));
+      options.logger?.warn("事件原文落盘失败", error2 instanceof Error ? error2.message : String(error2));
     }));
     return observed;
   };
@@ -44068,8 +30816,8 @@ function createEventCapture(options) {
     } else {
       options.logger?.warn("宿主没有 on()，事件原文捕获未接线");
     }
-  } catch (error62) {
-    options.logger?.warn("订阅 session/event 失败", error62 instanceof Error ? error62.message : String(error62));
+  } catch (error2) {
+    options.logger?.warn("订阅 session/event 失败", error2 instanceof Error ? error2.message : String(error2));
   }
   return {
     get events() {
@@ -44097,8 +30845,8 @@ function createEventCapture(options) {
 
 // packages/v7/src/recall/evidence-pack.ts
 var EVIDENCE_POOL = 10;
-function compactHitText(input2) {
-  const text2 = input2.replace(/\s+/gu, " ").trim();
+function compactHitText(input) {
+  const text2 = input.replace(/\s+/gu, " ").trim();
   if (text2.length <= 100) return text2;
   const prefix = Array.from(text2.slice(0, 201));
   return prefix.length > 100 ? `${prefix.slice(0, 100).join("")}…` : text2;
@@ -44325,27 +31073,27 @@ ${body}` : "";
 
 // packages/v7/src/prompt/blocks.ts
 var defaultPolicy = createTrustPolicy();
-function dataBlock(input2) {
-  const policy = input2.policy ?? defaultPolicy;
+function dataBlock(input) {
+  const policy = input.policy ?? defaultPolicy;
   const classification = policy.classify({
-    text: input2.text,
-    source: input2.source,
-    ...input2.origin === void 0 ? {} : { origin: input2.origin },
-    ...input2.entityIds === void 0 ? {} : { entityIds: input2.entityIds },
-    ...input2.scope === void 0 ? {} : { scope: input2.scope }
+    text: input.text,
+    source: input.source,
+    ...input.origin === void 0 ? {} : { origin: input.origin },
+    ...input.entityIds === void 0 ? {} : { entityIds: input.entityIds },
+    ...input.scope === void 0 ? {} : { scope: input.scope }
   });
   return {
-    id: input2.id,
-    kind: input2.kind ?? "data",
-    source: input2.source,
+    id: input.id,
+    kind: input.kind ?? "data",
+    source: input.source,
     trust: classification.trust,
     risk: classification.injectionRisk,
     riskScore: classification.riskScore,
     riskReasons: classification.riskReasons,
     provenance: classification.provenance,
     scope: classification.scope,
-    text: input2.text,
-    refs: input2.refs ?? []
+    text: input.text,
+    refs: input.refs ?? []
   };
 }
 
@@ -44402,9 +31150,9 @@ function isReleaseReport(title) {
 function evidenceTerms(value) {
   return tokenize(value.slice(0, 1024), 256).filter((term) => term.length > 1 && !/^(?:用户|画像|偏好|工作|项目|任务|当前|请帮|我们|需要|使用|the|and|for|this|with|to|of|\d+)$/u.test(term));
 }
-function makeLanes(input2) {
-  const intent = new Set(evidenceTerms(input2.intent));
-  const pinnedIds = new Set(input2.preferences.filter((item) => item.pinned).map((item) => item.id));
+function makeLanes(input) {
+  const intent = new Set(evidenceTerms(input.intent));
+  const pinnedIds = new Set(input.preferences.filter((item) => item.pinned).map((item) => item.id));
   const lanes = [];
   const lane = (name, limit, outline) => {
     const result = { name, limit, ...outline ? { outline } : {}, choices: [], picked: [], tokens: 0 };
@@ -44423,7 +31171,7 @@ function makeLanes(input2) {
     const text2 = metadata ? label : `${state ? `[${state.status}] ` : ""}${label}（${item.id}${suffix ? `｜${suffix}` : ""}）`;
     target.choices.push({ why, key, label: text2, order: target.choices.length, ...metadata ? {} : { entity: item } });
   }
-  const outlines = [input2.profiles.user, input2.profiles.workspace].filter((item) => !!item);
+  const outlines = [input.profiles.user, input.profiles.workspace].filter((item) => !!item);
   const roots = new Set(outlines.map((item) => item.id));
   for (const outline of outlines) {
     const group = lane("profile", 7, outline);
@@ -44431,19 +31179,19 @@ function makeLanes(input2) {
     const sheets = outline.sheets.filter((sheet) => sheet.name !== "body" && line(sheet.name) && line(sheet.preview));
     if (!sheets.some((sheet) => line(sheet.preview) === summary)) add(group, "summary", outline, summary);
     for (const member of outline.members.slice(0, MAX_CHAIN_MEMBERS)) {
-      if (roots.has(member.id) || input2.stateIds.has(member.id)) continue;
+      if (roots.has(member.id) || input.stateIds.has(member.id)) continue;
       add(group, "member", member, line(member.title));
     }
     for (const sheet of sheets) add(group, "sheet", outline, `${line(sheet.name)}=${line(sheet.preview)}`);
   }
-  const rules = lane("preferences", input2.preferenceLimit);
-  for (const item of input2.preferences) {
+  const rules = lane("preferences", input.preferenceLimit);
+  for (const item of input.preferences) {
     const title = line(item.title);
     if (!item.pinned && isReleaseReport(title)) continue;
     add(rules, "preference", item, title.replace(/^(?:偏好\s*[:：]\s*)+/u, ""));
   }
-  const states2 = lane("states", input2.stateLimit);
-  for (const state of input2.states) add(states2, "state", state, line(state.title), state);
+  const states2 = lane("states", input.stateLimit);
+  for (const state of input.states) add(states2, "state", state, line(state.title), state);
   return lanes;
 }
 function render(lane, choices) {
@@ -44465,27 +31213,27 @@ function priority(lane, choice) {
   const newDimension = !lane.picked.some((row) => row.why.dimension === dimension);
   return (lane.picked.length ? 0 : 100) + protection * 20 + (newDimension ? 5 : 0) + Math.min(4, matches) * 2 - lane.picked.length;
 }
-function selectResidentIndexes(input2) {
-  const lanes = makeLanes(input2);
+function selectResidentIndexes(input) {
+  const lanes = makeLanes(input);
   const seen = /* @__PURE__ */ new Set();
   const labels = /* @__PURE__ */ new Set();
   const overflows = /* @__PURE__ */ new Map();
   const large = /* @__PURE__ */ new Set();
   const roles = Math.max(1, lanes.filter((lane) => lane.choices.length).length);
-  const share = (input2.budget + 1) / roles - 1;
+  const share = (input.budget + 1) / roles - 1;
   for (const lane of lanes) {
     for (const choice of lane.choices) {
       const cost = estimateTokens(render(lane, [choice]));
       if (cost > share) large.add(choice);
-      if (!lane.outline && !choice.order && cost > input2.budget) overflows.set(lane, choice);
+      if (!lane.outline && !choice.order && cost > input.budget) overflows.set(lane, choice);
     }
   }
-  let remaining = input2.budget;
+  let remaining = input.budget;
   let profiles = 0;
   while (remaining > 0) {
     let best;
     for (const lane2 of lanes) {
-      if (lane2.picked.length >= lane2.limit || lane2.outline && !lane2.picked.length && profiles >= input2.profileLimit) continue;
+      if (lane2.picked.length >= lane2.limit || lane2.outline && !lane2.picked.length && profiles >= input.profileLimit) continue;
       const membersFull = lane2.outline && lane2.picked.filter((item) => item.why.via === "member").length >= 4;
       const sheetsFull = lane2.outline && lane2.picked.filter((item) => item.why.via === "sheet").length >= 2;
       for (const choice2 of lane2.choices) {
@@ -44499,7 +31247,7 @@ function selectResidentIndexes(input2) {
     const { lane, choice } = best;
     lane.choices.splice(lane.choices.indexOf(choice), 1);
     const tokens = estimateTokens(render(lane, [...lane.picked, choice]));
-    const separator = !lane.picked.length && remaining < input2.budget ? 1 : 0;
+    const separator = !lane.picked.length && remaining < input.budget ? 1 : 0;
     const cost = tokens - lane.tokens + separator;
     if (cost > remaining) continue;
     if (lane.outline && !lane.picked.length) profiles++;
@@ -44516,7 +31264,7 @@ function selectResidentIndexes(input2) {
       lane.picked.push(overflow);
     }
     const outline = lane.outline;
-    if (!input2.intent) lane.picked.sort((a, b) => a.order - b.order);
+    if (!input.intent) lane.picked.sort((a, b) => a.order - b.order);
     const text2 = render(lane, lane.picked);
     const selection = lane.picked.map((choice) => choice.why);
     const entities = lane.picked.flatMap((choice) => choice.entity ? [choice.entity] : []);
@@ -44647,8 +31395,8 @@ function selectCurrentTaskItems(items, explicitTaskId) {
     relation: focusTask && item.taskId?.trim() ? explicitTaskId ? "同任务" : "推定" : "近期"
   }]);
 }
-function errorText5(error62) {
-  const message = error62 instanceof Error ? error62.message : String(error62);
+function errorText5(error2) {
+  const message = error2 instanceof Error ? error2.message : String(error2);
   const text2 = message.replace(/\s+/g, " ").trim();
   return text2.length <= 160 ? text2 : `${text2.slice(0, 160)}…`;
 }
@@ -44661,7 +31409,7 @@ async function readBoardsWithTimeout(reader, query, timeoutMs) {
     const result = await Promise.race([
       reader.readResidentBoards(query).then(
         (snapshot2) => ({ kind: "ok", snapshot: snapshot2 }),
-        (error62) => ({ kind: "error", error: error62 })
+        (error2) => ({ kind: "error", error: error2 })
       ),
       timeout
     ]);
@@ -45319,13 +32067,13 @@ var TRIGGER_TYPES = /* @__PURE__ */ new Set(["team/task", "goal/change"]);
 function isRecallTriggerEvent(type) {
   return TRIGGER_PREFIXES.some((prefix) => type.startsWith(prefix)) || TRIGGER_TYPES.has(type);
 }
-function recallContentFingerprint(input2) {
+function recallContentFingerprint(input) {
   const digest2 = createHash10("sha256");
-  digest2.update(input2.sessionId);
+  digest2.update(input.sessionId);
   digest2.update("\0");
-  digest2.update(input2.query);
+  digest2.update(input.query);
   digest2.update("\0");
-  digest2.update(input2.result ?? "");
+  digest2.update(input.result ?? "");
   return digest2.digest("hex").slice(0, 32);
 }
 var T1_DEDUP_WINDOW_STEPS = 90;
@@ -45345,11 +32093,11 @@ var T1ContentWindow = class {
   entries = /* @__PURE__ */ new Map();
   isDuplicate(sessionId, text2, position = {}, entityIds = []) {
     if (text2.trim().length === 0) return false;
-    const hash4 = t1TextHash(text2);
+    const hash3 = t1TextHash(text2);
     const list = this.entries.get(sessionId);
     if (list === void 0) return false;
     const seq = list.at(-1)?.seq ?? 0;
-    return list.some((entry) => this.withinWindow(entry, position, seq) && (entry.hash === hash4 || overlapsRecent(entry.entityIds, entityIds)));
+    return list.some((entry) => this.withinWindow(entry, position, seq) && (entry.hash === hash3 || overlapsRecent(entry.entityIds, entityIds)));
   }
   remember(sessionId, text2, position = {}, entityIds = []) {
     if (text2.trim().length === 0) return;
@@ -45395,15 +32143,15 @@ var T1ContentWindow = class {
     return turn - entry.turn <= T1_DEDUP_WINDOW_TURNS;
   }
 };
-function shouldRecallOnPreStep(input2) {
-  if (input2.pending) return true;
-  if (input2.text.trim().length === 0) return false;
-  return hasRecallIntent(input2.text) || hasStrongSignal(input2.text);
+function shouldRecallOnPreStep(input) {
+  if (input.pending) return true;
+  if (input.text.trim().length === 0) return false;
+  return hasRecallIntent(input.text) || hasStrongSignal(input.text);
 }
-function shouldRecallToolResult(input2) {
-  if (input2.failed) return true;
-  if (input2.resultText.trim().length === 0) return false;
-  return hasPreciseAnchor(input2.resultText);
+function shouldRecallToolResult(input) {
+  if (input.failed) return true;
+  if (input.resultText.trim().length === 0) return false;
+  return hasPreciseAnchor(input.resultText);
 }
 var FULLTEXT_LIMIT = 600;
 var VECTOR_LIMIT = 400;
@@ -45411,11 +32159,11 @@ var QUERY_LIMIT = 800;
 var VECTOR_EXCERPT = 240;
 var VERSION_TOKEN2 = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/g;
 var COMMIT_TOKEN2 = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
-function compactText(input2) {
-  return input2.replace(/\s+/g, " ").trim();
+function compactText(input) {
+  return input.replace(/\s+/g, " ").trim();
 }
-function truncate(input2, limit) {
-  const text2 = compactText(input2);
+function truncate(input, limit) {
+  const text2 = compactText(input);
   if (text2.length <= limit) return text2;
   let end = limit;
   const last = text2.charCodeAt(end - 1);
@@ -45458,13 +32206,13 @@ function prefetchAnchorsMatch(argumentsText, resultText) {
   const returned = anchors(resultText);
   return requested.size > 0 && requested.size === returned.size && [...requested].every((value) => returned.has(value));
 }
-function buildT1QueryPlan(input2) {
-  const eventText2 = input2.eventText?.trim() ?? "";
-  const userText = input2.userText?.trim() ?? "";
-  const argumentsText = input2.toolArguments?.trim() ?? "";
-  const resultText = input2.toolResult?.trim() ?? "";
-  const toolName = input2.toolName?.trim() ?? "";
-  const failed = input2.failedTool === true && resultText.length > 0;
+function buildT1QueryPlan(input) {
+  const eventText2 = input.eventText?.trim() ?? "";
+  const userText = input.userText?.trim() ?? "";
+  const argumentsText = input.toolArguments?.trim() ?? "";
+  const resultText = input.toolResult?.trim() ?? "";
+  const toolName = input.toolName?.trim() ?? "";
+  const failed = input.failedTool === true && resultText.length > 0;
   const source = failed ? resultText : eventText2 || userText || resultText || argumentsText;
   const fulltext = exactTokens(source).slice(0, 24).join(" ").slice(0, FULLTEXT_LIMIT);
   let vector = "";
@@ -45479,10 +32227,10 @@ function buildT1QueryPlan(input2) {
   const query = truncate(uniqueTokens([vector, fulltext]).join(" "), QUERY_LIMIT);
   return { fulltext, vector, query };
 }
-function scenarioForT1(input2) {
-  if (input2.failedTool) return "tool-error";
-  if (input2.lastTime === true) return "last-time";
-  if (input2.turn === 1) return "session-start";
+function scenarioForT1(input) {
+  if (input.failedTool) return "tool-error";
+  if (input.lastTime === true) return "last-time";
+  if (input.turn === 1) return "session-start";
   return "manual";
 }
 
@@ -45613,11 +32361,11 @@ function evidenceFromSessionEvent(type, data) {
     const source = asRecord(message?.["source"]);
     if ([source?.["name"], source?.["toolName"], message?.["name"], message?.["toolName"], dataRecord["name"]].some(contextTool)) return [];
     const callId = typeof message?.["toolCallId"] === "string" ? message["toolCallId"] : typeof source?.["callId"] === "string" ? source["callId"] : void 0;
-    const error62 = asRecord(dataRecord["error"]);
-    const errorText6 = [error62?.["name"], error62?.["code"], error62?.["reason"]].filter((part) => typeof part === "string" && part.length > 0).join(" ");
+    const error2 = asRecord(dataRecord["error"]);
+    const errorText6 = [error2?.["name"], error2?.["code"], error2?.["reason"]].filter((part) => typeof part === "string" && part.length > 0).join(" ");
     const text2 = [contentText(message?.["content"]), errorText6].filter((part) => part.length > 0).join("\n");
     if (contextReplay(text2, message)) return [];
-    const isError = message?.["isError"] === true || error62 !== void 0;
+    const isError = message?.["isError"] === true || error2 !== void 0;
     return [{
       kind: "tool-result",
       text: text2,
@@ -45689,10 +32437,10 @@ var DURABLE_SIGNAL_LABELS = {
 };
 var MAX_SIGNAL_TEXT = 180;
 var MAX_SIGNALS = 3;
-function checkpointWindow(input2) {
-  if (input2.length <= 12e3) return input2;
-  const head = input2.slice(0, 6e3).replace(/[\ud800-\udbff]$/u, "");
-  const tail = input2.slice(-5999).replace(/^[\udc00-\udfff]/u, "");
+function checkpointWindow(input) {
+  if (input.length <= 12e3) return input;
+  const head = input.slice(0, 6e3).replace(/[\ud800-\udbff]$/u, "");
+  const tail = input.slice(-5999).replace(/^[\udc00-\udfff]/u, "");
   return `${head}
 ${tail}`;
 }
@@ -45723,21 +32471,21 @@ var OPEN_QUESTION = /(?:未决|待定|待确认|尚未(?:确认|实现|完成)|�
 var SHORT_CONFIRMATION = /^(?:好|好的|好啊|好滴|好呀|可以|可以的|行|行的|行吧|就这样|就这个|就按这个|没问题|没毛病|对|对的|没错|同意|准了|安排|干吧|开始吧|嗯|嗯嗯|ok|okay|yes|yep|yeah|sure|sounds good|go ahead|do it|lgtm)$/i;
 var PROPOSAL = /(?:方案|计划|步骤|建议|我准备|我打算|我计划|接下来(?:我)?(?:会|先|将)|下一步(?:我)?(?:会|先|将)|可以这样|按以下|执行计划|分[0-9一二三四五六七八九十]+步|先[^。！？!?\n]{0,40}再|proposal|\bplan\b|\bsteps?\b|i(?:'ll|\s+will)|let's|we\s+could)/i;
 var NUMBERED_PLAN = /(?:^|\n)\s*(?:1[.、)]|一[、.]|第一步)/;
-function withoutFencedCode(input2) {
-  return input2.replace(CODE_FENCE, " ");
+function withoutFencedCode(input) {
+  return input.replace(CODE_FENCE, " ");
 }
-function compact2(input2) {
-  return input2.replace(/\s+/g, " ").trim();
+function compact2(input) {
+  return input.replace(/\s+/g, " ").trim();
 }
-function signalExcerpt(input2, limit = MAX_SIGNAL_TEXT) {
-  const text2 = compact2(input2);
+function signalExcerpt(input, limit = MAX_SIGNAL_TEXT) {
+  const text2 = compact2(input);
   if (text2.length <= limit) return text2;
   const head = Math.floor(limit / 2);
   const tail = text2.length - (limit - head - 1);
   return `${text2.slice(0, head).replace(/[\ud800-\udbff]$/u, "")}…${text2.slice(tail).replace(/^[\udc00-\udfff]/u, "")}`;
 }
-function sentences(input2, keepQuestion = false) {
-  return withoutFencedCode(input2).split(keepQuestion ? /[。！!；;\n]+|(?<=[?？])/u : /[。！？!?；;\n]+/u).map((part) => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, "").trim()).filter((part) => part.length > 0);
+function sentences(input, keepQuestion = false) {
+  return withoutFencedCode(input).split(keepQuestion ? /[。！!；;\n]+|(?<=[?？])/u : /[。！？!?；;\n]+/u).map((part) => part.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/u, "").trim()).filter((part) => part.length > 0);
 }
 var LOOKUP_QUESTION = /^(?:(?:请问|你还记得|还记得|你记得|为什么|怎么|如何|是否|有没有|能否|能不能)|(?:我的?|上次|之前|这个|当前|项目|仓库|本机|环境|数据库|端口|版本|偏好)[^，,]{0,80}(?:哪个|哪些|是什么|是多少|在哪里|在哪儿|是否|[吗呢?？]$)|(?:do you remember|what (?:is|are|was|were)|which|why|how)\b)/iu;
 var EXPLICIT_RULE = /(?:请记住|记一下|我决定|我们决定|以后(?:不要|必须|统一)|每次(?:都|必须)|不要再|禁止|不允许|更正[：:]|纠正[：:])/u;
@@ -45803,8 +32551,8 @@ function admit(pool, signal, capacity) {
   pool.splice(index < 0 ? pool.length : index, 0, signal);
   if (pool.length > capacity) pool.pop();
 }
-function detectDurableSignals(input2, limit = MAX_SIGNALS) {
-  const scoped = checkpointWindow(input2);
+function detectDurableSignals(input, limit = MAX_SIGNALS) {
+  const scoped = checkpointWindow(input);
   const limitValue = Number.isSafeInteger(limit) ? Math.max(1, Math.min(MAX_SIGNALS, limit)) : MAX_SIGNALS;
   const seen = /* @__PURE__ */ new Set();
   const signals = [];
@@ -45820,11 +32568,11 @@ function detectDurableSignals(input2, limit = MAX_SIGNALS) {
   }
   return [...signals, ...weak].slice(0, limitValue);
 }
-function detectAssistantSignals(input2, limit = MAX_ASSISTANT_SIGNALS, alreadyCovered) {
+function detectAssistantSignals(input, limit = MAX_ASSISTANT_SIGNALS, alreadyCovered) {
   const limitValue = Number.isSafeInteger(limit) ? Math.max(1, Math.min(MAX_ASSISTANT_SIGNALS, limit)) : MAX_ASSISTANT_SIGNALS;
   const pool = [];
   const seen = /* @__PURE__ */ new Set();
-  for (const sentence of sentences(checkpointWindow(input2), true)) {
+  for (const sentence of sentences(checkpointWindow(input), true)) {
     if (sentence.length < 6 && !/^(?:测试|构建|部署|验证|验收)(?:失败|未通过)$/u.test(sentence)) continue;
     const asserted = assistantAssertion(sentence);
     if (!asserted) continue;
@@ -45844,13 +32592,13 @@ function detectAssistantSignals(input2, limit = MAX_ASSISTANT_SIGNALS, alreadyCo
   }
   return signals;
 }
-function isShortConfirmation(input2) {
-  const normalized = compact2(input2).replace(/[。！!，,、~～\s]+$/u, "").toLowerCase();
+function isShortConfirmation(input) {
+  const normalized = compact2(input).replace(/[。！!，,、~～\s]+$/u, "").toLowerCase();
   if (normalized.length === 0 || normalized.length > 12) return false;
   return SHORT_CONFIRMATION.test(normalized);
 }
-function looksLikeAssistantProposal(input2) {
-  const text2 = input2.trim();
+function looksLikeAssistantProposal(input) {
+  const text2 = input.trim();
   if (text2.length < 12) return false;
   return PROPOSAL.test(text2) || NUMBERED_PLAN.test(text2);
 }
@@ -46170,23 +32918,23 @@ var OMB_ECHO = /(?:^|\n)\s*\[OMB (?:记忆上下文|事件召回|常驻|记忆�
 function isOmbEcho(text2) {
   return OMB_ECHO.test(text2);
 }
-function compact3(input2) {
-  return input2.replace(/\s+/g, " ").trim();
+function compact3(input) {
+  return input.replace(/\s+/g, " ").trim();
 }
-function unsafeCheckpoint(input2) {
-  for (let start = 0; start < input2.length; start += 3584) {
-    if (scanInjectionRisk(input2.slice(start, start + 4096)).risk === "high") return true;
+function unsafeCheckpoint(input) {
+  for (let start = 0; start < input.length; start += 3584) {
+    if (scanInjectionRisk(input.slice(start, start + 4096)).risk === "high") return true;
   }
   return false;
 }
-function excerpt3(input2, limit = MAX_EXCERPT) {
-  return unsafeCheckpoint(input2) ? "[已隔离]" : signalExcerpt(input2, limit);
+function excerpt3(input, limit = MAX_EXCERPT) {
+  return unsafeCheckpoint(input) ? "[已隔离]" : signalExcerpt(input, limit);
 }
-function hash2(input2) {
-  return createHash11("sha256").update(input2).digest("hex").slice(0, 32);
+function hash(input) {
+  return createHash11("sha256").update(input).digest("hex").slice(0, 32);
 }
-function subagentDetail(input2) {
-  const text2 = compact3(input2);
+function subagentDetail(input) {
+  const text2 = compact3(input);
   for (const marker of ["Its closing message:", "closing message:", "收尾消息："]) {
     const index = text2.indexOf(marker);
     if (index >= 0) {
@@ -46198,7 +32946,7 @@ function subagentDetail(input2) {
 }
 function signalKey(signal) {
   const text2 = signal.source === "assistant" ? assistantIdentity(signal.text) : compact3(signal.text);
-  return `${signal.kind}:${hash2(text2.replace(/…$/u, ""))}`;
+  return `${signal.kind}:${hash(text2.replace(/…$/u, ""))}`;
 }
 function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -46248,7 +32996,7 @@ var MemoryCheckpointLedger = class {
     const trimmed = checkpointWindow(text2).trim();
     if (trimmed.length === 0 || isOmbEcho(trimmed) || unsafeCheckpoint(trimmed)) return;
     this.observe(sessionId, (state) => {
-      const digest2 = hash2(trimmed);
+      const digest2 = hash(trimmed);
       if (state.lastUserHash === digest2 && state.lastUserTurn === position.turn) return;
       state.lastUserHash = digest2;
       state.lastUserTurn = position.turn;
@@ -46272,7 +33020,7 @@ var MemoryCheckpointLedger = class {
     if (isOmbEcho(trimmed) || unsafeCheckpoint(trimmed)) return;
     this.observe(sessionId, (state) => {
       const content2 = compact3(trimmed);
-      const digest2 = hash2(content2);
+      const digest2 = hash(content2);
       if (state.assistantHash === digest2) return;
       state.assistantHash = digest2;
       const previous = content2.slice(0, LAST_ASSISTANT_LIMIT);
@@ -46357,7 +33105,7 @@ var MemoryCheckpointLedger = class {
     const stop = observation.stopReason === void 0 ? "" : `（${excerpt3(observation.stopReason.slice(0, 64))}）`;
     const who = childId === void 0 ? "子代理" : `子代理 ${childId}`;
     const detail = excerpt3(subagentDetail(text2));
-    const key = `subagent:${childId ?? "unknown"}:${hash2(detail)}`;
+    const key = `subagent:${childId ?? "unknown"}:${hash(detail)}`;
     this.observe(sessionId, (state) => {
       if (state.seenSettlements.includes(key)) return;
       state.seenSettlements.push(key);
@@ -46453,7 +33201,7 @@ var MemoryCheckpointLedger = class {
       this.pendingEvents.delete(sessionId);
       await this.journal?.save(sessionId, this.emptySnapshot(), events);
       await this.journal?.clear?.(sessionId);
-    }).catch((error62) => this.reportError("清空检查点状态失败", error62)).finally(() => this.clearing.delete(sessionId));
+    }).catch((error2) => this.reportError("清空检查点状态失败", error2)).finally(() => this.clearing.delete(sessionId));
     this.savePromises.set(key, task);
     void task.finally(() => this.savePromises.delete(key));
   }
@@ -46465,11 +33213,11 @@ var MemoryCheckpointLedger = class {
   async flush() {
     for (let round = 0; round < 3; round += 1) {
       const loads = [...this.loadPromises.values()];
-      if (loads.length > 0) await Promise.all(loads.map((promise2) => promise2.catch(() => void 0)));
+      if (loads.length > 0) await Promise.all(loads.map((promise) => promise.catch(() => void 0)));
       for (const sessionId of this.sessions.keys()) this.scheduleSave(sessionId);
       const saves = [...this.savePromises.values()];
       if (saves.length === 0) return;
-      await Promise.all(saves.map((promise2) => promise2.catch(() => void 0)));
+      await Promise.all(saves.map((promise) => promise.catch(() => void 0)));
       if (this.savePromises.size === 0 && this.dirty.size === 0) return;
     }
   }
@@ -46519,7 +33267,7 @@ var MemoryCheckpointLedger = class {
         ...position.step === void 0 ? {} : { step: position.step },
         seq: state.seq,
         excerpt: excerpt3(signal.text),
-        excerptHash: hash2(compact3(signal.text))
+        excerptHash: hash(compact3(signal.text))
       });
     }
     while (state.pending.length > PENDING_LIMIT) {
@@ -46541,7 +33289,7 @@ var MemoryCheckpointLedger = class {
       ...entry.turn === void 0 ? {} : { turn: entry.turn },
       ...entry.step === void 0 ? {} : { step: entry.step },
       excerpt: excerpt3(entry.matchText ?? entry.text),
-      excerptHash: hash2(compact3(entry.matchText ?? entry.text))
+      excerptHash: hash(compact3(entry.matchText ?? entry.text))
     });
     while (state.forced.length > FORCED_LIMIT) {
       const [dropped] = state.forced.splice(evictionIndex(state.forced, entry), 1);
@@ -46610,7 +33358,7 @@ var MemoryCheckpointLedger = class {
       source: item.source,
       ...writtenAt,
       excerpt: excerpt3("matchText" in item ? item.matchText ?? item.text : item.text),
-      excerptHash: hash2(compact3(item.text)),
+      excerptHash: hash(compact3(item.text)),
       ...writtenEntityId === void 0 ? {} : { writtenEntityId },
       matchScore: score
     };
@@ -46643,7 +33391,7 @@ var MemoryCheckpointLedger = class {
       ...position.turn === void 0 ? {} : { turn: position.turn },
       ...position.step === void 0 ? {} : { step: position.step },
       excerpt: excerpt3("matchText" in item ? item.matchText ?? item.text : item.text),
-      excerptHash: hash2(compact3(item.text))
+      excerptHash: hash(compact3(item.text))
     });
   }
   expireBefore(state, position) {
@@ -46687,7 +33435,7 @@ var MemoryCheckpointLedger = class {
         ...position.step === void 0 ? {} : { step: position.step },
         // 与模型看到的受限行一致，不能再二次前缀截断掉结尾锚点。
         excerpt: item.text,
-        excerptHash: hash2(compact3(item.text))
+        excerptHash: hash(compact3(item.text))
       });
     }
     if (card || selected.length) this.scheduleSave(sessionId);
@@ -46761,7 +33509,7 @@ var MemoryCheckpointLedger = class {
       return;
     }
     const local = this.stateOf(sessionId);
-    const promise2 = (async () => {
+    const promise = (async () => {
       try {
         const raw = await this.journal?.load(sessionId);
         if (this.sessions.get(sessionId) !== local) return;
@@ -46770,18 +33518,18 @@ var MemoryCheckpointLedger = class {
         this.loaded.add(sessionId);
         this.drain(local);
         this.scheduleSave(sessionId);
-      } catch (error62) {
+      } catch (error2) {
         if (this.sessions.get(sessionId) !== local) return;
         this.loaded.add(sessionId);
         this.drain(local);
-        this.reportError("恢复检查点状态失败", error62);
+        this.reportError("恢复检查点状态失败", error2);
       }
     })();
-    this.loadPromises.set(sessionId, promise2);
+    this.loadPromises.set(sessionId, promise);
     try {
-      await promise2;
+      await promise;
     } finally {
-      if (this.loadPromises.get(sessionId) === promise2) this.loadPromises.delete(sessionId);
+      if (this.loadPromises.get(sessionId) === promise) this.loadPromises.delete(sessionId);
     }
   }
   parsePersisted(raw) {
@@ -46906,9 +33654,9 @@ var MemoryCheckpointLedger = class {
         const batch = events.slice();
         try {
           await this.journal?.save(sessionId, state, batch);
-        } catch (error62) {
+        } catch (error2) {
           this.dirty.add(sessionId);
-          this.reportError("保存检查点状态失败", error62);
+          this.reportError("保存检查点状态失败", error2);
           break;
         }
         const remaining = this.pendingEvents.get(sessionId) ?? [];
@@ -46929,13 +33677,13 @@ var PENDING_INJECTION_LIMIT = 8;
 var RECENT_REFERENCE_LIMIT = 32;
 var TOOL_CALL_LIMIT = 64;
 var SESSION_TASK = "session";
-function rememberSessionState(map2, sessionId, value) {
-  map2.delete(sessionId);
-  map2.set(sessionId, value);
-  while (map2.size > SESSION_STATE_LIMIT) {
-    const oldest = map2.keys().next().value;
+function rememberSessionState(map, sessionId, value) {
+  map.delete(sessionId);
+  map.set(sessionId, value);
+  while (map.size > SESSION_STATE_LIMIT) {
+    const oldest = map.keys().next().value;
     if (oldest === void 0) break;
-    map2.delete(oldest);
+    map.delete(oldest);
   }
 }
 function receiptHitInputs(hits) {
@@ -46959,7 +33707,7 @@ function createT1Session(deps) {
   const contentWindow = new T1ContentWindow();
   const memory = new MemoryCheckpointLedger({
     ...deps.checkpointJournal === void 0 ? {} : { journal: deps.checkpointJournal },
-    onError: (message, error62) => logger.warn(message, messageOf8(error62))
+    onError: (message, error2) => logger.warn(message, messageOf8(error2))
   });
   let sequence = 0;
   const recentReferences = /* @__PURE__ */ new Map();
@@ -47026,8 +33774,8 @@ function createT1Session(deps) {
   }
   function enqueue(queues, sessionId, work) {
     const previous = queues.get(sessionId) ?? Promise.resolve();
-    const next = previous.then(work).catch((error62) => {
-      logger.warn("采用证据写入失败", messageOf8(error62));
+    const next = previous.then(work).catch((error2) => {
+      logger.warn("采用证据写入失败", messageOf8(error2));
     });
     queues.set(sessionId, next);
     void next.finally(() => {
@@ -47035,32 +33783,32 @@ function createT1Session(deps) {
     });
     return next;
   }
-  function scheduleReceipt(sessionId, taskId, input2) {
+  function scheduleReceipt(sessionId, taskId, input) {
     void enqueue(exposureQueues, sessionId, async () => {
-      const kept = await store.recordAdoptionReceipt(input2);
+      const kept = await store.recordAdoptionReceipt(input);
       for (const hit of kept) {
         await store.recordExposure({
           entityId: hit.entityId,
           sessionId,
           taskId,
-          traceId: input2.traceId
+          traceId: input.traceId
         });
       }
     });
   }
-  async function writeEvidence(sessionId, level, candidate, input2) {
+  async function writeEvidence(sessionId, level, candidate, input) {
     try {
       await store.recordUsage(level, {
         entityId: candidate.hit.id,
         sessionId,
         taskId: candidate.taskId,
         traceId: candidate.traceId,
-        kind: input2.kind,
-        source: input2.source,
-        ...input2.evidence === void 0 ? {} : { evidence: input2.evidence }
+        kind: input.kind,
+        source: input.source,
+        ...input.evidence === void 0 ? {} : { evidence: input.evidence }
       });
-    } catch (error62) {
-      logger.warn("采用证据写入失败", messageOf8(error62));
+    } catch (error2) {
+      logger.warn("采用证据写入失败", messageOf8(error2));
     }
   }
   function evidenceOf2(event) {
@@ -47084,8 +33832,8 @@ function createT1Session(deps) {
         source,
         evidence: evidenceOf2(event)
       });
-    } catch (error62) {
-      logger.warn("验证证据写入失败", messageOf8(error62));
+    } catch (error2) {
+      logger.warn("验证证据写入失败", messageOf8(error2));
     }
   }
   async function ingestText(sessionId, text2, source) {
@@ -47174,8 +33922,8 @@ function createT1Session(deps) {
         kind: "user-refutation",
         source: "user-message",
         evidence: evidenceOf2(event)
-      }).catch((error62) => {
-        logger.warn("证伪证据写入失败", messageOf8(error62));
+      }).catch((error2) => {
+        logger.warn("证伪证据写入失败", messageOf8(error2));
       });
     }
   }
@@ -47246,18 +33994,18 @@ function createT1Session(deps) {
         entityIds: receipt.keptIds
       }],
       droppedSections: []
-    }).catch((error62) => {
-      logger.warn("T1 注入 receipt 写入失败", messageOf8(error62));
+    }).catch((error2) => {
+      logger.warn("T1 注入 receipt 写入失败", messageOf8(error2));
     });
   }
-  function rememberInjection(sessionId, notice, meta3 = {}) {
+  function rememberInjection(sessionId, notice, meta2 = {}) {
     const receipt = notice.receipt;
-    const kind = meta3.kind ?? (receipt === void 0 ? "t0" : "t1");
+    const kind = meta2.kind ?? (receipt === void 0 ? "t0" : "t1");
     if (kind === "t1") persistInjectionReceipt(notice);
-    const taskId = meta3.taskId ?? currentTaskId(sessionId);
+    const taskId = meta2.taskId ?? currentTaskId(sessionId);
     const visibleHits = receiptVisibleHits(notice.hits, receipt);
     const injected = receipt?.injected ?? visibleHits.length > 0;
-    const traceText = meta3.text ?? notice.text;
+    const traceText = meta2.text ?? notice.text;
     const entities = entityReceiptsOf(receipt);
     const fields = entities === void 0 ? {
       keptIds: receipt === void 0 ? visibleHits.map((hit) => hit.id) : receipt.keptIds,
@@ -47270,8 +34018,8 @@ function createT1Session(deps) {
       kind,
       sessionId,
       taskId,
-      ...meta3.turnId === void 0 ? {} : { turnId: meta3.turnId },
-      source: meta3.source ?? "agent/pre-step",
+      ...meta2.turnId === void 0 ? {} : { turnId: meta2.turnId },
+      source: meta2.source ?? "agent/pre-step",
       ...receipt === void 0 ? {} : {
         receiptId: receipt.receiptId,
         budgetTokens: receipt.budgetTokens,
@@ -47319,8 +34067,8 @@ function createT1Session(deps) {
         rank: index + 1,
         injected: true
       })));
-    } catch (error62) {
-      logger.warn("T0 常驻 recall_event 审计写入失败", messageOf8(error62));
+    } catch (error2) {
+      logger.warn("T0 常驻 recall_event 审计写入失败", messageOf8(error2));
     }
   }
   function observeTaskState(sessionId, taskId, status) {
@@ -47490,8 +34238,8 @@ function createHostHooks(deps) {
     if (turn === void 0 || config2.recallCooldownTurns <= 0 || store.cooldownEntityIds === void 0) return [];
     try {
       return await store.cooldownEntityIds(sessionId, turn, config2.recallCooldownTurns);
-    } catch (error62) {
-      logger.warn("读取召回冷却失败，本轮不放宽为无冷却", messageOf8(error62));
+    } catch (error2) {
+      logger.warn("读取召回冷却失败，本轮不放宽为无冷却", messageOf8(error2));
       return [];
     }
   };
@@ -47560,7 +34308,7 @@ function createHostHooks(deps) {
       if (focus.trim().length > 0 || existing === void 0) {
         session.pendingT1.set(sessionId, { scenario: "session-start", query: focus });
       }
-      const cleared = store.clearSessionCooldown?.(sessionId).catch((error62) => logger.warn("压缩后清理召回冷却失败", messageOf8(error62)));
+      const cleared = store.clearSessionCooldown?.(sessionId).catch((error2) => logger.warn("压缩后清理召回冷却失败", messageOf8(error2)));
       return Promise.all([ingestion, cleared]).then(() => void 0);
     }
     if (isRecallTriggerEvent(type)) {
@@ -47599,7 +34347,7 @@ function createHostHooks(deps) {
       ...argumentsText.length === 0 ? {} : { toolArguments: argumentsText }
     });
     if (plan.query.trim().length === 0) return;
-    const promise2 = (async () => {
+    const promise = (async () => {
       const context = await deps.resolveContext(exec);
       if (context === void 0) return { text: "" };
       let notice;
@@ -47621,7 +34369,7 @@ function createHostHooks(deps) {
       const oldest = session.prefetchedT1.keys().next().value;
       if (oldest !== void 0) session.prefetchedT1.delete(oldest);
     }
-    session.prefetchedT1.set(callId, { sessionId: sessionId ?? "", promise: promise2 });
+    session.prefetchedT1.set(callId, { sessionId: sessionId ?? "", promise });
   };
   const preExecuteTool = async (exec, next) => {
     const decision = typeof next === "function" ? await next() : { kind: "allow" };
@@ -47655,8 +34403,8 @@ function createHostHooks(deps) {
           if (turn !== void 0 && store.markSessionCooldown !== void 0) {
             try {
               await store.markSessionCooldown(writtenSessionId, [id], turn);
-            } catch (error62) {
-              logger.warn("记录召回冷却失败", messageOf8(error62));
+            } catch (error2) {
+              logger.warn("记录召回冷却失败", messageOf8(error2));
             }
           }
         }
@@ -47750,8 +34498,8 @@ function createHostHooks(deps) {
       };
       const existing = Array.isArray(decisionRecord["additionalContexts"]) ? decisionRecord["additionalContexts"] : [];
       return { ...decisionRecord, additionalContexts: [...existing, additional] };
-    } catch (error62) {
-      logger.warn("工具结果即时召回失败", messageOf8(error62));
+    } catch (error2) {
+      logger.warn("工具结果即时召回失败", messageOf8(error2));
       return decision;
     }
   };
@@ -47894,8 +34642,8 @@ function createHostHooks(deps) {
     let prepared;
     try {
       if (await deps.memoryReady()) prepared = await prepareT1Injection(payload);
-    } catch (error62) {
-      logger.warn("pre-step 注入失败", messageOf8(error62));
+    } catch (error2) {
+      logger.warn("pre-step 注入失败", messageOf8(error2));
     }
     const decision = await next();
     if (!isEnterDecisionLike(decision)) return decision;
@@ -47904,8 +34652,8 @@ function createHostHooks(deps) {
       const { sessionId, turn, residentBuild: built } = prepared;
       if (turn !== void 0) rememberSessionState(session.residentCache, sessionId, { turn, text: built.text, keptIds: keptEntityIds(built.receipt) });
       const trace = turn === void 0 ? built.trace : { ...built.trace, turnId: String(turn) };
-      void store.recordResidentTrace(trace).catch((error62) => {
-        logger.warn("T0 常驻 trace 写入失败", messageOf8(error62));
+      void store.recordResidentTrace(trace).catch((error2) => {
+        logger.warn("T0 常驻 trace 写入失败", messageOf8(error2));
       });
       await session.recordResidentHits(sessionId, turn, built.trace.traceId, built.receipt);
       await session.flushEvidence(sessionId);
@@ -47986,20 +34734,20 @@ function createIdentityWiring(deps) {
     if (recorded.has(key)) return Promise.resolve();
     const inFlight = pending.get(key);
     if (inFlight !== void 0) return inFlight;
-    const promise2 = record2.call(deps.store, identity).then(() => {
+    const promise = record2.call(deps.store, identity).then(() => {
       recorded.add(key);
       warned.delete(key);
       deps.onRegistered?.();
-    }, (error62) => {
+    }, (error2) => {
       if (!warned.has(key)) {
         warned.add(key);
-        deps.logger.warn("项目身份登记失败（下次解析重试）", messageOf8(error62));
+        deps.logger.warn("项目身份登记失败（下次解析重试）", messageOf8(error2));
       }
     }).finally(() => {
       pending.delete(key);
     });
-    pending.set(key, promise2);
-    return promise2;
+    pending.set(key, promise);
+    return promise;
   };
   const rememberBounded = async (identity) => {
     await withTimeout(remember(identity), REGISTRATION_WAIT_MS);
@@ -48040,8 +34788,8 @@ async function disposeOnce(options) {
   unregister("promptSink", () => options.promptSink.dispose());
   unregister("checkpointSink", () => options.checkpointSink.dispose());
   unregister("transferRoutes", () => options.transferRoutes?.dispose());
-  const migrationDrain = options.migration?.stop().catch((error62) => {
-    logger.warn("迁移分配器关闭失败", { reason: messageOf8(error62) });
+  const migrationDrain = options.migration?.stop().catch((error2) => {
+    logger.warn("迁移分配器关闭失败", { reason: messageOf8(error2) });
   });
   unregister("preStep", () => options.hooks.preStep?.());
   unregister("toolPostExecute", () => options.hooks.toolPostExecute?.());
@@ -48210,7 +34958,7 @@ function matchProject(project, targets) {
   return void 0;
 }
 function resolveProjects(projects, targets, mapping) {
-  const map2 = /* @__PURE__ */ new Map();
+  const map = /* @__PURE__ */ new Map();
   const previews = [];
   const warnings = [];
   for (const raw of projects) {
@@ -48218,7 +34966,7 @@ function resolveProjects(projects, targets, mapping) {
     const explicit = mapping !== void 0 && Object.hasOwn(mapping, project.ref) ? mapping[project.ref] : void 0;
     const matched = typeof explicit === "string" ? targets.find((row) => row.workspaceId === explicit) : explicit === null ? void 0 : matchProject(project, targets);
     if (typeof explicit === "string" && matched === void 0) warnings.push(`项目 ${project.ref} 指定的目标工作区不存在，已转入等待区`);
-    if (matched !== void 0) map2.set(project.ref, matched);
+    if (matched !== void 0) map.set(project.ref, matched);
     previews.push({
       ref: project.ref,
       projectId: project.projectId,
@@ -48228,7 +34976,7 @@ function resolveProjects(projects, targets, mapping) {
       ...matched === void 0 ? {} : { matchedWorkspaceId: matched.workspaceId }
     });
   }
-  return { map: map2, previews, warnings };
+  return { map, previews, warnings };
 }
 async function targetProjects(db) {
   const rows = (await db.query(
@@ -48304,10 +35052,10 @@ function rebind(spec, resolveId) {
       return changed ? { ...spec, refs } : spec;
     }
     case "regex": {
-      const input2 = spec.input;
-      if (input2.kind === "literal") return spec;
-      const entityId = resolveId(input2.entityId);
-      return entityId === input2.entityId ? spec : { ...spec, input: { ...input2, entityId } };
+      const input = spec.input;
+      if (input.kind === "literal") return spec;
+      const entityId = resolveId(input.entityId);
+      return entityId === input.entityId ? spec : { ...spec, input: { ...input, entityId } };
     }
   }
 }
@@ -48611,10 +35359,10 @@ async function assignWaitingBatch(db, targets, canAssign, afterId = "") {
       }
       return groups.length < 100 ? { moved, more: false } : { moved, more: true, cursor: afterId };
     });
-  } catch (error62) {
-    if (error62?.code === "55P03") return { moved: 0, more: false, retry: true };
-    if (error62 instanceof HostBecameBusy) return { moved: 0, more: false };
-    throw error62;
+  } catch (error2) {
+    if (error2?.code === "55P03") return { moved: 0, more: false, retry: true };
+    if (error2 instanceof HostBecameBusy) return { moved: 0, more: false };
+    throw error2;
   }
 }
 
@@ -48635,8 +35383,8 @@ async function formatManagedDbLines(dep) {
       `managedDbRefs=${status.refs}`,
       ...status.lastError === void 0 ? [] : [`managedDbError=${oneLine2(status.lastError)}`]
     ];
-  } catch (error62) {
-    return ["managedDb=unknown", `managedDbReason=${oneLine2(messageOf8(error62))}`];
+  } catch (error2) {
+    return ["managedDb=unknown", `managedDbReason=${oneLine2(messageOf8(error2))}`];
   }
 }
 function formatPreviousTeardownLines() {
@@ -48659,8 +35407,8 @@ async function formatCheckpointLines(store) {
   let stats;
   try {
     stats = await store.checkpointStats();
-  } catch (error62) {
-    return ["checkpoint=unknown", `checkpointReason=${oneLine2(messageOf8(error62))}`];
+  } catch (error2) {
+    return ["checkpoint=unknown", `checkpointReason=${oneLine2(messageOf8(error2))}`];
   }
   const lines = [];
   let fallback = 0;
@@ -48689,8 +35437,8 @@ async function formatPgvectorLines(store) {
       `vectorMode=${support.iterativeScan ? "iterative" : support.version === void 0 ? "disabled" : "exact"}`,
       ...support.reason === void 0 ? [] : [`vectorReason=${oneLine2(support.reason)}`]
     ];
-  } catch (error62) {
-    return ["pgvector=unknown", `vectorReason=${oneLine2(messageOf8(error62))}`];
+  } catch (error2) {
+    return ["pgvector=unknown", `vectorReason=${oneLine2(messageOf8(error2))}`];
   }
 }
 async function createStatusTool(deps) {
@@ -48748,8 +35496,8 @@ async function createStatusTool(deps) {
   if (config2.jobs) {
     try {
       finalFailureHealth = { finalFailures: await queue.finalFailures(5) };
-    } catch (error62) {
-      finalFailureHealth = { finalFailureError: messageOf8(error62) };
+    } catch (error2) {
+      finalFailureHealth = { finalFailureError: messageOf8(error2) };
     }
   }
   try {
@@ -48757,7 +35505,7 @@ async function createStatusTool(deps) {
       `select kind, count(*)::text as count from omb.entity where archived_at is null group by kind order by kind`
     );
     const archived = await store.db.query("select count(*)::text as count from omb.entity where archived_at is not null");
-    const meta3 = await store.db.query(
+    const meta2 = await store.db.query(
       "select key, value from omb.meta order by key"
     );
     const embeddingAvailable = await embedder.available().catch(() => false);
@@ -48774,7 +35522,7 @@ async function createStatusTool(deps) {
       ...embeddingReason === void 0 ? [] : [`embeddingReason=${embeddingReason}`],
       ...await formatPgvectorLines(store),
       ...await formatCheckpointLines(store),
-      `meta=${meta3.rows.map((row) => `${row.key}:${JSON.stringify(row.value)}`).join(",") || "none"}`,
+      `meta=${meta2.rows.map((row) => `${row.key}:${JSON.stringify(row.value)}`).join(",") || "none"}`,
       ...describeJobHealth({
         enabled: config2.jobs,
         initialized,
@@ -48791,11 +35539,11 @@ async function createStatusTool(deps) {
       lines.push(`startup=degraded`, `reason=${startup.error}`);
     }
     return ok(lines.join("\n"));
-  } catch (error62) {
+  } catch (error2) {
     return ok([
       "db=error",
       ...schemaLines,
-      `reason=${messageOf8(error62)}`,
+      `reason=${messageOf8(error2)}`,
       "projection=unknown",
       "projectionReason=status-query-failed",
       ...runtimeUnknownLines(config2.jobs, "status-query-failed"),
@@ -48936,8 +35684,8 @@ async function currentRecord(store, entity) {
   }
   if (entity.kind === "state") {
     const status = field("status");
-    const time3 = field("time");
-    return current + (isStateStatus(status) ? ` status=${status}` : "") + (typeof time3 === "string" && Number.isFinite(Date.parse(time3)) ? ` time=${new Date(time3).toISOString()}` : "");
+    const time2 = field("time");
+    return current + (isStateStatus(status) ? ` status=${status}` : "") + (typeof time2 === "string" && Number.isFinite(Date.parse(time2)) ? ` time=${new Date(time2).toISOString()}` : "");
   }
   const group = field("group");
   const withheld = `${current}（无法核对全部成员，不可据此替换 group）`;
@@ -48962,9 +35710,9 @@ function entityIdsInPayload(value, out, depth = 0) {
     for (const item of Object.values(value)) entityIdsInPayload(item, out, depth + 1);
   }
 }
-async function requireReplayAccess(store, principal, input2) {
-  if (input2.outboxId === void 0 && input2.topic === void 0) return void 0;
-  const limit = Math.min(input2.limit ?? 20, 100);
+async function requireReplayAccess(store, principal, input) {
+  if (input.outboxId === void 0 && input.topic === void 0) return void 0;
+  const limit = Math.min(input.limit ?? 20, 100);
   const rows = await store.db.query(
     `select payload from omb.outbox
       where status = 'dead'
@@ -48972,7 +35720,7 @@ async function requireReplayAccess(store, principal, input2) {
         and ($2::text is null or topic = $2)
       order by id asc
       limit $3`,
-    [input2.outboxId ?? null, input2.topic ?? null, limit]
+    [input.outboxId ?? null, input.topic ?? null, limit]
   );
   if (rows.rows.length === 0) return void 0;
   const entityIds = /* @__PURE__ */ new Set();
@@ -48991,8 +35739,8 @@ async function requireRollbackAccess(store, principal, auditId) {
   if (decision.allowed) return void 0;
   return denyWithAudit(store, principal, "rollback", decision.reason, decision.targetIds);
 }
-function deniedOf(error62) {
-  return error62 === void 0 ? {} : { denied: error62 };
+function deniedOf(error2) {
+  return error2 === void 0 ? {} : { denied: error2 };
 }
 function createToolRuntime(deps) {
   const { requireReady, rememberService, updateService, recallService, store, clock, status } = deps;
@@ -49009,12 +35757,12 @@ function createToolRuntime(deps) {
   return {
     requireReady,
     context: deps.resolveContext,
-    async remember(input2, context) {
+    async remember(input, context) {
       const unavailable = await requireReady();
       if (unavailable !== void 0) return unavailable;
       try {
         const principal = principalOf(context, "omb_remember");
-        const { origin: claimedOrigin, ...rest } = input2;
+        const { origin: claimedOrigin, ...rest } = input;
         await recordForgedProvenance(store, principal, "remember", claimedOrigin);
         const scopeDenied = await requireWriteScope(store, principal, "remember", rest.scope);
         if (scopeDenied !== void 0) return err(scopeDenied);
@@ -49033,21 +35781,21 @@ function createToolRuntime(deps) {
         });
         if (result.ok) await markSessionCooldown(context, [result.value.entity.id]);
         return result.ok ? ok(formatWrite(result)) : result;
-      } catch (error62) {
-        return resultError(error62);
+      } catch (error2) {
+        return resultError(error2);
       }
     },
-    async recall(input2, context) {
+    async recall(input, context) {
       const unavailable = await requireReady();
       if (unavailable !== void 0) return unavailable;
-      return recallService.recall(input2, context);
+      return recallService.recall(input, context);
     },
-    async update(input2, context) {
+    async update(input, context) {
       const unavailable = await requireReady();
       if (unavailable !== void 0) return unavailable;
       try {
         const principal = principalOf(context, "omb_update");
-        const { origin: claimedOrigin, ...rest } = input2;
+        const { origin: claimedOrigin, ...rest } = input;
         await recordForgedProvenance(store, principal, "update", claimedOrigin, [rest.id]);
         const access = deniedOf(await requireEntityAccess(store, principal, "update", [rest.id]));
         if (access.denied !== void 0) return err(access.denied);
@@ -49067,11 +35815,11 @@ function createToolRuntime(deps) {
         }
         if (result.value.deduped === void 0) await markSessionCooldown(context, [result.value.entity.id]);
         return ok(formatPatch(result));
-      } catch (error62) {
-        return resultError(error62);
+      } catch (error2) {
+        return resultError(error2);
       }
     },
-    async link(input2, context) {
+    async link(input, context) {
       const unavailable = await requireReady();
       if (unavailable !== void 0) return unavailable;
       try {
@@ -49080,18 +35828,18 @@ function createToolRuntime(deps) {
           store,
           principal,
           "link",
-          [input2.fromId, input2.toId],
+          [input.fromId, input.toId],
           "reference"
         ));
         if (access.denied !== void 0) return err(access.denied);
         const result = await store.link({
-          ...input2,
+          ...input,
           origin: principal.actor.id,
           source: principal.source
         });
         return ok(`${result.created ? "已建立" : "已存在"}链接 ${result.link.fromId} -[${result.link.relation}]-> ${result.link.toId}`);
-      } catch (error62) {
-        return resultError(error62);
+      } catch (error2) {
+        return resultError(error2);
       }
     },
     async unlink(id, context) {
@@ -49112,19 +35860,19 @@ function createToolRuntime(deps) {
         }
         await store.unlink(id, principal.actor.id, principal.source);
         return ok(`已归档链接 ${id}`);
-      } catch (error62) {
-        return resultError(error62);
+      } catch (error2) {
+        return resultError(error2);
       }
     },
-    async supersede(input2, context, operation = "omb_admin") {
+    async supersede(input, context, operation = "omb_admin") {
       const unavailable = await requireReady();
       if (unavailable !== void 0) return unavailable;
       try {
         const principal = principalOf(context, operation);
-        const access = deniedOf(await requireEntityAccess(store, principal, "supersede", [input2.oldId]));
+        const access = deniedOf(await requireEntityAccess(store, principal, "supersede", [input.oldId]));
         if (access.denied !== void 0) return err(access.denied);
         const result = await store.supersede({
-          ...input2,
+          ...input,
           actor: principal.actor.id,
           source: principal.source
         });
@@ -49136,19 +35884,19 @@ function createToolRuntime(deps) {
           `旧条目退出普通召回、保留历史；${result.created ? "新条目已在同一事务创建；" : ""}link=${result.linkId} revision=${result.revision} audit=${result.auditId}`,
           "无需再 archive（取代不是归档）；撤销取代用 omb_admin rollback。"
         ].join("\n"));
-      } catch (error62) {
-        return resultError(error62);
+      } catch (error2) {
+        return resultError(error2);
       }
     },
-    async retract(input2, context) {
+    async retract(input, context) {
       const unavailable = await requireReady();
       if (unavailable !== void 0) return unavailable;
       try {
         const principal = principalOf(context, "omb_admin");
-        const access = deniedOf(await requireEntityAccess(store, principal, "retract", [input2.id]));
+        const access = deniedOf(await requireEntityAccess(store, principal, "retract", [input.id]));
         if (access.denied !== void 0) return err(access.denied);
         const result = await store.retract({
-          ...input2,
+          ...input,
           actor: principal.actor.id,
           source: principal.source
         });
@@ -49157,8 +35905,8 @@ function createToolRuntime(deps) {
           `已将 ${result.id} 标记为被证伪（retracted，生效 ${result.effectiveAt}）`,
           `它退出普通召回并保留历史；这不是取代，撤销用 omb_admin rollback（audit=${result.auditId}）。`
         ].join("\n"));
-      } catch (error62) {
-        return resultError(error62);
+      } catch (error2) {
+        return resultError(error2);
       }
     },
     async history(id, limit, context) {
@@ -49179,18 +35927,18 @@ function createToolRuntime(deps) {
           if (more > 0) lines.push(`另有 ${more} 个更早快照${limit < 100 ? "，可增大 limit" : ""}`);
         }
         return ok(lines.join("\n"));
-      } catch (error62) {
-        return resultError(error62);
+      } catch (error2) {
+        return resultError(error2);
       }
     },
     status,
-    async admin(input2, context) {
+    async admin(input, context) {
       const unavailable = await requireReady();
       if (unavailable !== void 0) return unavailable;
       try {
         const principal = principalOf(context, "omb_admin");
-        if (input2.action === "audit") {
-          const limit = input2.limit ?? 20;
+        if (input.action === "audit") {
+          const limit = input.limit ?? 20;
           const [rows, deniedCount] = await Promise.all([
             listAuditWithinTenant(store.db, {
               limit,
@@ -49205,53 +35953,53 @@ function createToolRuntime(deps) {
             ...rows.map((row) => `${row.id} ${row.action} by=${row.actor} kind=${row.actorKind ?? "unknown"} source=${row.source ?? "unknown"} at=${row.createdAt} rolled=${row.rolledBackAt ?? "no"} targets=[${row.targetIds.join(",") || "none"}]${row.targetsRedacted ? " (外项目目标已脱敏)" : ""}`)
           ].join("\n"));
         }
-        if (input2.action === "archive" || input2.action === "unarchive") {
-          if (input2.targetId === void 0) return err({ code: "invalid-input", message: `${input2.action} 需要 targetId` });
-          const operation = input2.action === "archive" ? "archive" : "unarchive";
-          const access = deniedOf(await requireEntityAccess(store, principal, operation, [input2.targetId]));
+        if (input.action === "archive" || input.action === "unarchive") {
+          if (input.targetId === void 0) return err({ code: "invalid-input", message: `${input.action} 需要 targetId` });
+          const operation = input.action === "archive" ? "archive" : "unarchive";
+          const access = deniedOf(await requireEntityAccess(store, principal, operation, [input.targetId]));
           if (access.denied !== void 0) return err(access.denied);
-          if (input2.action === "archive") {
-            await store.archive(input2.targetId, input2.reason ?? "manual", principal.actor.id, void 0, {
+          if (input.action === "archive") {
+            await store.archive(input.targetId, input.reason ?? "manual", principal.actor.id, void 0, {
               source: principal.source
             });
           } else {
-            await store.unarchive(input2.targetId, input2.reason ?? "manual", principal.actor.id, void 0, {
+            await store.unarchive(input.targetId, input.reason ?? "manual", principal.actor.id, void 0, {
               source: principal.source
             });
           }
-          return ok(`${input2.action === "archive" ? "已归档" : "已取消归档"} ${input2.targetId}`);
+          return ok(`${input.action === "archive" ? "已归档" : "已取消归档"} ${input.targetId}`);
         }
-        if (input2.action === "supersede") {
-          if (input2.targetId === void 0) return err({ code: "invalid-input", message: "supersede 需要 targetId（旧实体）" });
-          if (input2.newId === void 0) return err({ code: "invalid-input", message: "supersede 需要 newId（取代者）" });
+        if (input.action === "supersede") {
+          if (input.targetId === void 0) return err({ code: "invalid-input", message: "supersede 需要 targetId（旧实体）" });
+          if (input.newId === void 0) return err({ code: "invalid-input", message: "supersede 需要 newId（取代者）" });
           return this.supersede({
-            oldId: input2.targetId,
-            newId: input2.newId,
-            reason: input2.reason ?? "superseded",
-            ...input2.effectiveAt !== void 0 ? { effectiveAt: input2.effectiveAt } : {}
+            oldId: input.targetId,
+            newId: input.newId,
+            reason: input.reason ?? "superseded",
+            ...input.effectiveAt !== void 0 ? { effectiveAt: input.effectiveAt } : {}
           }, context);
         }
-        if (input2.action === "retract") {
-          if (input2.targetId === void 0) return err({ code: "invalid-input", message: "retract 需要 targetId" });
+        if (input.action === "retract") {
+          if (input.targetId === void 0) return err({ code: "invalid-input", message: "retract 需要 targetId" });
           return this.retract({
-            id: input2.targetId,
-            reason: input2.reason ?? "retracted",
-            ...input2.effectiveAt !== void 0 ? { effectiveAt: input2.effectiveAt } : {}
+            id: input.targetId,
+            reason: input.reason ?? "retracted",
+            ...input.effectiveAt !== void 0 ? { effectiveAt: input.effectiveAt } : {}
           }, context);
         }
-        if (input2.action === "replay") {
-          if (input2.outboxId === void 0 === (input2.topic === void 0)) {
+        if (input.action === "replay") {
+          if (input.outboxId === void 0 === (input.topic === void 0)) {
             return err({ code: "invalid-input", message: "replay 需要 outboxId 或 topic 二选一" });
           }
-          const replayDenied = deniedOf(await requireReplayAccess(store, principal, input2));
+          const replayDenied = deniedOf(await requireReplayAccess(store, principal, input));
           if (replayDenied.denied !== void 0) return err(replayDenied.denied);
-          const limit = input2.limit ?? 20;
+          const limit = input.limit ?? 20;
           const result = await outbox.replayDead({
-            ...input2.outboxId !== void 0 ? { id: input2.outboxId } : {},
-            ...input2.topic !== void 0 ? { topic: input2.topic } : {},
+            ...input.outboxId !== void 0 ? { id: input.outboxId } : {},
+            ...input.topic !== void 0 ? { topic: input.topic } : {},
             limit,
             actor: principal.actor.id,
-            ...input2.reason !== void 0 ? { reason: input2.reason } : {}
+            ...input.reason !== void 0 ? { reason: input.reason } : {}
           });
           if (result.replayed.length === 0) {
             return ok("没有匹配的 dead outbox 行（已重放、topic/outboxId 不匹配或已被其它 worker 处理）");
@@ -49264,18 +36012,18 @@ function createToolRuntime(deps) {
             ...remaining
           ].join("\n"));
         }
-        if (input2.auditId === void 0) return err({ code: "invalid-input", message: "rollback 需要 auditId" });
-        const rollbackDenied = deniedOf(await requireRollbackAccess(store, principal, input2.auditId));
+        if (input.auditId === void 0) return err({ code: "invalid-input", message: "rollback 需要 auditId" });
+        const rollbackDenied = deniedOf(await requireRollbackAccess(store, principal, input.auditId));
         if (rollbackDenied.denied !== void 0) return err(rollbackDenied.denied);
         try {
-          const result = await store.rollback(input2.auditId, principal.actor.id, {
+          const result = await store.rollback(input.auditId, principal.actor.id, {
             source: principal.source,
             ...principal.tenant === void 0 ? {} : { tenant: principal.tenant }
           });
           return ok(`已回滚审计 ${result.auditId}；新审计 ${result.rollbackAuditId}；动作 ${result.applied.join(", ")}`);
-        } catch (error62) {
-          if (error62 instanceof OmbFailure && error62.error.code === "forbidden") {
-            const details = error62.error.details;
+        } catch (error2) {
+          if (error2 instanceof OmbFailure && error2.error.code === "forbidden") {
+            const details = error2.error.details;
             const reason = typeof details === "object" && details !== null && "reason" in details ? details.reason : void 0;
             const audited = await denyWithAudit(
               store,
@@ -49286,10 +36034,10 @@ function createToolRuntime(deps) {
             );
             return err(audited);
           }
-          throw error62;
+          throw error2;
         }
-      } catch (error62) {
-        return resultError(error62);
+      } catch (error2) {
+        return resultError(error2);
       }
     }
   };
@@ -49312,7 +36060,7 @@ var MAX_PORTABLE_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 // packages/v7/src/transfer/export.ts
 var MAX_HINT = 80;
 var LEGACY_KEY_LIMIT = 16;
-function hash3(value) {
+function hash2(value) {
   return createHash14("sha256").update(value, "utf8").digest("hex").slice(0, 24);
 }
 function identityKindOf(projectId) {
@@ -49327,7 +36075,7 @@ function normalizedPathSegments(value) {
 function pathSuffixHash(value) {
   const segments = normalizedPathSegments(value);
   if (segments.length === 0) return void 0;
-  return hash3(segments.slice(-2).join("/")).slice(0, 16);
+  return hash2(segments.slice(-2).join("/")).slice(0, 16);
 }
 function isPathLike(value) {
   const text2 = value.trim();
@@ -49374,7 +36122,7 @@ function buildProjectIndex(identities, projectKeys, entityAttributes, entities) 
     const project = {
       ref,
       identityKind: identityKindOf(row.project_id),
-      projectId: pathKind ? `path:${hash3(row.project_id).slice(0, 16)}` : row.project_id,
+      projectId: pathKind ? `path:${hash2(row.project_id).slice(0, 16)}` : row.project_id,
       ...row.repository_id === null ? {} : { repositoryId: row.repository_id },
       ...row.branch_id === null ? {} : { branchId: row.branch_id },
       workspaceId: row.workspace_id,
@@ -49398,7 +36146,7 @@ function buildProjectIndex(identities, projectKeys, entityAttributes, entities) 
       ref,
       identityKind: key.startsWith("git-remote:") || key.startsWith("git-remote-hash:") ? "git-remote" : "orphan",
       projectId: key.startsWith("git-remote:") || key.startsWith("git-remote-hash:") ? key : portablePathId(key),
-      workspaceId: `orphan:${hash3(key)}`,
+      workspaceId: `orphan:${hash2(key)}`,
       rootHint: hintOf(key),
       pathSuffixHash: pathSuffixHash(key)
     });
@@ -49527,12 +36275,12 @@ async function readGraph(db, entityIds) {
     id: row.id,
     entityId: row.entity_id,
     sourceType: row.source_type,
-    sourceKeyHash: hash3(row.source_id),
+    sourceKeyHash: hash2(row.source_id),
     observedAt: iso(row.observed_at),
     contentHash: row.content_hash,
     confidence: row.confidence,
     verificationStatus: row.verification_status,
-    subjectKeyHash: row.subject_key.length === 0 ? "" : hash3(row.subject_key)
+    subjectKeyHash: row.subject_key.length === 0 ? "" : hash2(row.subject_key)
   }));
   return {
     links: links.map((row) => ({
@@ -49737,8 +36485,8 @@ function assertEntities(value) {
       const status = staticText("status");
       if (!["completed", "in_progress", "waiting", "blocked", "not_started", "discarded"].includes(status ?? "")) snapshotError(`entities[${index}] state 缺少合法 status`);
       if ((staticText("title") ?? "").trim().length === 0) snapshotError(`entities[${index}] state 缺少 title`);
-      const time3 = staticText("time");
-      if (time3 === void 0 || !Number.isFinite(Date.parse(time3))) snapshotError(`entities[${index}] state 缺少合法 time`);
+      const time2 = staticText("time");
+      if (time2 === void 0 || !Number.isFinite(Date.parse(time2))) snapshotError(`entities[${index}] state 缺少合法 time`);
     }
     if (kind === "state_version" && typeof entity["versionOf"] !== "string") snapshotError(`entities[${index}] state_version 缺少 versionOf`);
   }
@@ -50009,7 +36757,7 @@ function viewRow(planned) {
     confidence: attribute.confidence ?? null,
     source: attribute.source
   }));
-  const input2 = {
+  const input = {
     id: planned.targetId,
     kind: entity.kind === "state_version" ? "state" : entity.kind,
     scope: planned.scope,
@@ -50018,7 +36766,7 @@ function viewRow(planned) {
     pinned: entity.pinned,
     attributes
   };
-  const view = buildViewValues(input2, { searchText: "", triggers: [] }, {
+  const view = buildViewValues(input, { searchText: "", triggers: [] }, {
     now: entity.updatedAt,
     attributes,
     isCurrent: entity.isCurrent,
@@ -50494,7 +37242,7 @@ function rewriteAttributes(entity, targetId, scope, profileKey) {
   return fields;
 }
 async function existingEntities(db, ids) {
-  const map2 = /* @__PURE__ */ new Map();
+  const map = /* @__PURE__ */ new Map();
   for (const part of chunks2(ids)) {
     const rows = (await db.query(
       `select e.id, e.kind, e.is_current, e.lifecycle, e.archived_at, v.scope, v.project_key,
@@ -50509,43 +37257,43 @@ async function existingEntities(db, ids) {
          where e.id = any($1::text[])`,
       [part]
     )).rows;
-    for (const row of rows) map2.set(row.id, row);
+    for (const row of rows) map.set(row.id, row);
   }
-  return map2;
+  return map;
 }
 async function existingLinkIds(db, ids) {
-  const map2 = /* @__PURE__ */ new Map();
+  const map = /* @__PURE__ */ new Map();
   for (const part of chunks2(ids)) {
     const rows = (await db.query(
       "select id, from_id, to_id, relation, directed from omb.link where id = any($1::text[])",
       [part]
     )).rows;
-    for (const row of rows) map2.set(row.id, row);
+    for (const row of rows) map.set(row.id, row);
   }
-  return map2;
+  return map;
 }
 async function existingEvidenceKeys(db, entityIds) {
-  const set2 = /* @__PURE__ */ new Set();
+  const set = /* @__PURE__ */ new Set();
   for (const part of chunks2(entityIds)) {
     const rows = (await db.query(
       `select entity_id, source_type, source_id, content_hash from omb.evidence
         where entity_id = any($1::text[])`,
       [part]
     )).rows;
-    for (const row of rows) set2.add(`${row.entity_id}|${row.source_type}|${row.source_id}`);
+    for (const row of rows) set.add(`${row.entity_id}|${row.source_type}|${row.source_id}`);
   }
-  return set2;
+  return set;
 }
 async function existingEmbeddingIds(db, entityIds) {
-  const set2 = /* @__PURE__ */ new Set();
+  const set = /* @__PURE__ */ new Set();
   for (const part of chunks2(entityIds)) {
     const rows = (await db.query(
       "select entity_id from omb.embedding where entity_id = any($1::text[])",
       [part]
     )).rows;
-    for (const row of rows) set2.add(row.entity_id);
+    for (const row of rows) set.add(row.entity_id);
   }
-  return set2;
+  return set;
 }
 function sameExisting(entity, scope, attributes, current) {
   return current.kind === entity.kind && current.scope === scope.kind && current.project_key === (scope.kind === "project" ? scope.projectKey : "") && current.is_current === entity.isCurrent && current.lifecycle === entity.lifecycle && iso(current.archived_at) === iso(entity.archivedAt) && current.superseded_by === (entity.supersededBy ?? null) && current.version_of === (entity.versionOf ?? null) && canonicalJson3(attributeShape(attributes, false)) === canonicalJson3(current.shape);
@@ -50802,23 +37550,23 @@ function planDependencies(snapshot, entityTarget, entities) {
   }
   return dependencies;
 }
-function buildCounts(input2) {
-  const finalEntities = [...input2.entityMap.values()];
+function buildCounts(input) {
+  const finalEntities = [...input.entityMap.values()];
   const newEntities = finalEntities.filter((entity) => !entity.reused);
   return {
     entities: newEntities.length,
     attributes: newEntities.reduce((sum, entity) => sum + entity.attributes.length, 0),
-    links: input2.links.length,
-    chainMembers: input2.chainMembers.length,
-    evidence: input2.evidence.length,
-    embeddings: input2.embeddings.length,
+    links: input.links.length,
+    chainMembers: input.chainMembers.length,
+    evidence: input.evidence.length,
+    embeddings: input.embeddings.length,
     views: newEntities.length,
     stateBoard: newEntities.filter(isStateBoardState).length,
     reusedEntities: finalEntities.filter((entity) => entity.reused).length,
     remappedEntities: finalEntities.filter((entity) => entity.remapped).length,
-    skippedEntities: input2.snapshot.entities.length - finalEntities.length,
-    skippedLinks: input2.skippedLinks,
-    skippedEvidence: input2.skippedEvidence,
+    skippedEntities: input.snapshot.entities.length - finalEntities.length,
+    skippedLinks: input.skippedLinks,
+    skippedEvidence: input.skippedEvidence,
     queuedEntities: newEntities.filter((entity) => entity.binding.waiting).length,
     recoveredEntities: 0
   };
@@ -50883,9 +37631,9 @@ function reviewToken(snapshot, plan, targets) {
     binding.originalProjectKey ?? null,
     binding.requestedWorkspaceId ?? null
   ]);
-  const hash4 = createHash16("sha256");
+  const hash3 = createHash16("sha256");
   const append = (value) => {
-    hash4.update(JSON.stringify(value)).update("\n");
+    hash3.update(JSON.stringify(value)).update("\n");
   };
   append([
     snapshot.format,
@@ -50914,7 +37662,7 @@ function reviewToken(snapshot, plan, targets) {
     append(table.length);
     for (const row of table) append(row);
   }
-  return hash4.digest("hex");
+  return hash3.digest("hex");
 }
 function assertReviewed(snapshot, plan, options, targets) {
   if (options.targetsCurrent?.() === false || options.expectedPlanToken !== void 0 && options.expectedPlanToken !== reviewToken(snapshot, plan, targets)) {
@@ -51078,7 +37826,7 @@ async function queueLegacySelection(db, source, review, current) {
 }
 
 // packages/v7/src/version.ts
-var OMB_VERSION = "7.11.1";
+var OMB_VERSION = "7.11.2";
 
 // plugin/v7/transfer-events.ts
 var FRAMES = {
@@ -51178,9 +37926,9 @@ function sameOrigin(request, webServer) {
   if (origin === void 0) return true;
   const host = singleHeader(request.headers, "host");
   try {
-    const url2 = new URL(origin);
-    if (origin !== url2.origin || url2.protocol !== "http:" && url2.protocol !== "https:") return false;
-    if (host !== void 0) return !/[\s/\\?#@]/u.test(host) && origin === new URL(`${url2.protocol}//${host}`).origin;
+    const url = new URL(origin);
+    if (origin !== url.origin || url.protocol !== "http:" && url.protocol !== "https:") return false;
+    if (host !== void 0) return !/[\s/\\?#@]/u.test(host) && origin === new URL(`${url.protocol}//${host}`).origin;
     const boundOrigin = methodOf(webServer, "getOrigin")?.();
     return typeof boundOrigin === "string" && origin === new URL(boundOrigin).origin;
   } catch {
@@ -51400,15 +38148,15 @@ function createTransferRoutes(ctx, options) {
         }
         if (closed) return fail2(res, 503, "closing", "迁移服务正在关闭");
         await handler(req, res);
-      } catch (error62) {
+      } catch (error2) {
         if (kind === "database-status") {
           options.logger.warn("数据库结构检查失败");
           if (!res.headersSent) fail2(res, 503, "database-status-unavailable", "无法检查数据库结构");
           else res.destroy?.();
           return;
         }
-        const code = error62 instanceof TransferError ? error62.code : "internal";
-        const message = error62 instanceof Error ? error62.message : String(error62);
+        const code = error2 instanceof TransferError ? error2.code : "internal";
+        const message = error2 instanceof Error ? error2.message : String(error2);
         options.logger.warn("导出/导入失败", { code, message });
         if (!res.headersSent) {
           fail2(res, statusForTransferError(code), code, code === "internal" ? "导出/导入失败，请查看 OMB 日志" : message);
@@ -51636,9 +38384,9 @@ function createTransferRoutes(ctx, options) {
         sendJson(res, 200, { ok: true });
       }, "waiting")
     }));
-  } catch (error62) {
+  } catch (error2) {
     unregister2();
-    const reason = error62 instanceof Error ? error62.message : String(error62);
+    const reason = error2 instanceof Error ? error2.message : String(error2);
     options.logger.warn("导出/导入路由注册失败", { reason });
     return { available: false, reason, dispose: () => {
     } };
@@ -51773,9 +38521,9 @@ function createIdleMigrationQueue(options) {
         if (result.retry) retry();
         else retries = 0;
         requested ||= result.more || !canWrite();
-      }).catch((error62) => {
+      }).catch((error2) => {
         retry();
-        options.onError(error62);
+        options.onError(error2);
       }).finally(() => {
         running = void 0;
         schedule((options.delayMs ?? MORE_DELAY_MS) * 2 ** retries);
@@ -51870,7 +38618,7 @@ function createMigrationRuntime(ctx, options) {
       if (canWrite() && !result.retry) cursor = result.cursor;
       return result;
     },
-    onError: (error62) => options.logger.warn("等待区分配未完成；有限退避后等待下一次事件", { reason: messageOf8(error62) })
+    onError: (error2) => options.logger.warn("等待区分配未完成；有限退避后等待下一次事件", { reason: messageOf8(error2) })
   });
   const request = () => {
     if (closed || !options.enabled) return;
@@ -52148,8 +38896,8 @@ function applyRuntime(ctx, parsed) {
       migration.request();
       return migration.agentChanged;
     });
-  } catch (error62) {
-    logger.debug("等待区可选宿主服务未立即就绪", error62);
+  } catch (error2) {
+    logger.debug("等待区可选宿主服务未立即就绪", error2);
   }
   const statusDeps = {
     config: config2,
@@ -52261,8 +39009,8 @@ function applyRuntime(ctx, parsed) {
   if (typeof ctx.inject === "function") {
     try {
       ctx.inject(["webServer"], installRoutes);
-    } catch (error62) {
-      logger.warn("迁移路由注入失败", error62);
+    } catch (error2) {
+      logger.warn("迁移路由注入失败", error2);
     }
   } else {
     installRoutes(ctx);

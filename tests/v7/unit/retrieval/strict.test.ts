@@ -288,11 +288,20 @@ describe('严格召回候选匹配', () => {
     expect(assess('连接池泄', 1, 5)).toEqual([])
   })
 
-  it('词袋仍可证明单个完整双字词、拉丁词和错误码', () => {
+  it('正文能直接证明的切面无需读取词袋，多种回退共用同一份投影', () => {
     const { facets } = extract('灰度 timeout ECONNRESET')
-    const row = { snippet: '', searchText: searchText('灰度 timeout ECONNRESET') }
-    const result = assessAspects(facets, row, CONFIG, requiredFacetHits(facets.length, CONFIG))
-
+    let reads = 0
+    const assess = (snippet: string) => assessAspects(facets, {
+      snippet,
+      get searchText() {
+        reads++
+        return searchText('灰度 timeout ECONNRESET')
+      },
+    }, CONFIG, requiredFacetHits(facets.length, CONFIG))
+    expect(assess('灰度 timeout ECONNRESET').matched.map(item => item.via)).toEqual(['text', 'text', 'text'])
+    expect(reads).toBe(0)
+    const result = assess('')
+    expect(reads).toBe(1)
     expect(result.matched.map(item => item.via)).toEqual(['tokens', 'tokens', 'tokens'])
     expect(result.passed).toBe(true)
   })

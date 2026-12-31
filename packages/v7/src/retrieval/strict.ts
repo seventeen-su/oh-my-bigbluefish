@@ -454,14 +454,27 @@ export function requiredFacetHits(facetCount: number, config: StrictRecallConfig
 
 function buildSearchable(candidate: CandidateSearchText): Searchable {
   const raw = slash(normalizeText([candidate.title ?? '', candidate.snippet].filter(part => part.length > 0).join(' ')))
-  const tokens = new Set(tokenize(raw))
-  const extra = candidate.searchText?.trim()
-  if (extra !== undefined && extra.length > 0) {
-    for (const token of extra.split(/\s+/u)) {
-      if (token.length > 0) tokens.add(normalizeText(token))
-    }
+  // 一窗内的各意图复用回退证据。直接命中正文时无需分词或展开整篇投影。
+  let extra: string | undefined
+  let projection: string | undefined
+  let tokens: Set<string> | undefined
+  const searchText = (): string => extra ??= candidate.searchText?.trim() ?? ''
+  return {
+    raw,
+    get projection() {
+      const text = searchText()
+      return projection ??= text ? ` ${normalizeText(text)} ` : ''
+    },
+    get tokens() {
+      if (tokens) return tokens
+      tokens = new Set(tokenize(raw))
+      const text = searchText()
+      if (text) {
+        for (const token of text.split(/\s+/u)) tokens.add(normalizeText(token))
+      }
+      return tokens
+    },
   }
-  return { raw, tokens, projection: extra ? ` ${normalizeText(extra)} ` : '' }
 }
 
 function isCjkText(text: string): boolean {
@@ -539,17 +552,18 @@ export function anchorPattern(kind: FacetKind, text: string): RegExp {
 function matchAnchor(facet: RecallFacet, searchable: Searchable): FacetMatch | undefined {
   const text = slash(normalizeText(facet.text))
   if (text.length < 2) return undefined
-  const { raw, projection } = searchable
+  const { raw } = searchable
   if (raw.includes(text) || (facet.kind === 'error-code' && /^\d{3}$/u.test(text))) {
     return anchorPattern(facet.kind, text).test(raw)
       ? { facet, score: 1, via: 'text' } : undefined
   }
   // 摘要以外仍支持单 token 错误码和按原序连续出现的路径；多段 ID/版本拆开会失去语义。
   if ((facet.kind === 'error-code' || facet.kind === 'commit') && /^[a-z0-9]+$/u.test(text)
-    && projection.includes(` ${text} `)) return { facet, score: 1, via: 'tokens' }
+    && searchable.projection.includes(` ${text} `)) return { facet, score: 1, via: 'tokens' }
   if (facet.kind === 'path') {
+    if (!searchable.projection) return undefined
     const terms = tokenize(text)
-    if (terms.length >= 2 && projection.includes(` ${terms.join(' ')} `)) return { facet, score: 1, via: 'tokens' }
+    if (terms.length >= 2 && searchable.projection.includes(` ${terms.join(' ')} `)) return { facet, score: 1, via: 'tokens' }
   }
   return undefined
 }

@@ -1,4 +1,5 @@
-import { z } from 'zod'
+// 保持静态成员访问，让打包器移除未用的校验器和语言包。
+import * as z from 'zod'
 import type { LinkInput } from '../../domain/link.js'
 import { CATEGORIES, STATE_STATUSES, type WriteEntityInput } from '../../domain/entity.js'
 import { MAX_CHAIN_MEMBERS } from '../../domain/chain.js'
