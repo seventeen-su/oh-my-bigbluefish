@@ -11,17 +11,29 @@ export type DshAgentActivity = 'idle' | 'busy' | 'unavailable'
 /** 读工作区注册表的快照。服务未就绪或返回无效数据不等于空清单。 */
 export function readDshWorkspaceInventory(ctx: HostContextLike | undefined): readonly DshWorkspace[] | undefined {
   try {
-    const entries = methodOf(readService(ctx, 'workspaceRegistry'), 'list')?.()
+    const registry = asRecord(readService(ctx, 'workspaceRegistry'))
+    const entries = methodOf(registry, 'list')?.()
     if (!Array.isArray(entries)) return undefined
+    const environments = registry?.['environments']
+    const mainDirectory = methodOf(environments, 'mainDirectory') as ((id: string) => unknown) | undefined
     const workspaces: DshWorkspace[] = []
     const ids = new Set<string>()
     for (const entry of entries) {
       const record = asRecord(entry)
-      const id = record?.['id']
-      const path = record?.['path']
-      const title = record?.['title']
-      if (typeof id !== 'string' || id.trim().length === 0 || ids.has(id)
-        || typeof path !== 'string' || path.trim().length === 0 || typeof title !== 'string') return undefined
+      if (record === undefined) return undefined
+      const id = record['id']
+      const title = record['title']
+      if (typeof id !== 'string' || id.trim().length === 0 || ids.has(id) || typeof title !== 'string') return undefined
+      // 默认环境的主目录可变。只有旧宿主直接提供工作区路径，解析失败时不能沿用旧路径。
+      let path: unknown
+      if (environments !== undefined || 'defaultEnvironmentId' in record) {
+        const environmentId = record['defaultEnvironmentId']
+        if (typeof environmentId !== 'string' || environmentId.trim().length === 0) return undefined
+        path = mainDirectory?.(environmentId)
+      } else {
+        path = record['path']
+      }
+      if (typeof path !== 'string' || path.trim().length === 0) return undefined
       ids.add(id)
       workspaces.push({ id, path, title })
     }
@@ -72,7 +84,8 @@ export function watchDshMigrationEvents(ctx: HostContextLike | undefined, option
   }
   observe('domain/changed', payload => {
     const change = asRecord(payload)
-    if (change?.['domain'] === 'workspace' && (change['table'] === '' || change['table'] === 'workspaces')
+    if (change?.['domain'] === 'workspace'
+      && (change['table'] === '' || change['table'] === 'workspaces' || change['table'] === 'environments')
       && (change['operation'] === 'put' || change['operation'] === 'deleted')) options.workspaceChanged()
   })
   if (options.agentChanged !== undefined) {

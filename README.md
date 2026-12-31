@@ -76,7 +76,7 @@ T1 从合格候选中选至多三条互补证据，减少同一内容的多种�
 
 ## 安装
 
-宿主版本范围由 `engines.dsh` 声明为 `>=0.2.2-rc.2 <=0.3.1`；适配目标为 DSH `0.3.0-rc.5`。
+适配目标为 DSH `0.4.0-rc.2`，`engines.dsh` 声明的兼容范围为 `>=0.2.2-rc.2 <=0.5.0`。
 
 1. 在 DSH「插件」的市场找到 OMB，也可安装仓库 `https://github.com/seventeen-su/oh-my-bigbluefish`。
 2. 首次安装按[数据库连接](docs/SECURITY.md#数据库连接)用迁移角色初始化数据库，并配置运行连接 `databaseUrl` 或 `OMB_DATABASE_URL`；已有就绪数据库不需要初始化。

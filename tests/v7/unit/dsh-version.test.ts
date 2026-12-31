@@ -15,17 +15,26 @@ const patchPath = fileURLToPath(new URL('../../../cordis.patch.v7.yml', import.m
 // 普通单测不安装宿主。可显式传入一个或多个隔离 npm 安装根，直接跑发布物的检查器。
 const dshInstalls = (process.env.OMB_DSH_TEST_INSTALL_DIRS ?? '').split(delimiter).filter(Boolean)
 
+const targetVersion = '0.4.0-rc.2'
 const admittedVersions = [
   '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5',
   '0.2.3-alpha.1', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4',
   '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
-  // 比较器包含上界；构造版本值不代表该 Host 版本已发布或通过运行验证。
-  '0.3.1-rc.1', '0.3.1',
+  '0.3.1-rc.1', '0.3.1', '0.3.2-rc.1',
+  '0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1', targetVersion,
+  // 构造的边界值只验证比较器，不代表对应宿主已发布或通过运行验证。
+  '0.4.0', '0.4.1-alpha.1', '0.5.0-rc.1', '0.5.0',
 ] as const
 
 describe('DSH 声明兼容范围', () => {
   it('保持双端包含的版本要求，包括最低预发行版', () => {
-    expect(manifest.engines.dsh).toBe('>=0.2.2-rc.2 <=0.3.1')
+    expect(manifest.engines.dsh).toBe('>=0.2.2-rc.2 <=0.5.0')
+  })
+
+  it('安装说明与适配目标和包声明一致', () => {
+    const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8')
+    expect(readme).toContain(`DSH \`${targetVersion}\``)
+    expect(readme).toContain(`\`${manifest.engines.dsh}\``)
   })
 
   for (const location of dshInstalls) {
@@ -41,7 +50,7 @@ describe('DSH 声明兼容范围', () => {
       for (const version of admittedVersions) {
         expect(evaluatePluginCompatibility(manifest, {}, version), version).toBeUndefined()
       }
-      for (const version of ['0.2.2-rc.1', '0.3.2-rc.1', '0.4.0-alpha.1']) {
+      for (const version of ['0.2.2-rc.1', '0.5.1-alpha.1', '0.5.1']) {
         expect(evaluatePluginCompatibility(manifest, {}, version), version).toMatchObject({
           requirements: { 'engines.dsh': manifest.engines.dsh },
           exempted: false,
